@@ -6298,7 +6298,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     }
 
-    let workingStocks = [...stocks];
+    let workingStocks = deduplicateStocksList(stocks);
     const createdMovements: StockMovement[] = [];
     const affectedPairs = new Set<string>();
     const failedItems: Array<{ articleId: string; reason: string }> = [];
@@ -6352,6 +6352,26 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       const requestedBrand = item.brand?.trim();
+      if (
+        requestedBrand &&
+        sourceStockRecord?.brandBreakdown &&
+        Object.keys(sourceStockRecord.brandBreakdown).length > 0
+      ) {
+        const normReq = requestedBrand.toLowerCase();
+        const matchedKey = Object.keys(sourceStockRecord.brandBreakdown).find(
+          (k) => k.toLowerCase().trim() === normReq
+        );
+        if (matchedKey !== undefined) {
+          const brandAvail = Math.max(0, Number(sourceStockRecord.brandBreakdown[matchedKey]) || 0);
+          if (brandAvail > 0 && brandAvail < qty) {
+            failedItems.push({
+              articleId: item.articleId,
+              reason: `${article.mainReference} (${requestedBrand}) : stock insuffisant dans ${sourceWh.name} (${brandAvail} dispo, ${qty} demandé).`,
+            });
+            return;
+          }
+        }
+      }
       const transferredByBrand: Record<string, number> = {};
       const defaultBrandName = (
         requestedBrand ||

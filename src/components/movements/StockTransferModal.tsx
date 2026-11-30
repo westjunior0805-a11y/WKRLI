@@ -1,7 +1,18 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useStock } from '../../context/StockContext';
 import { Article, ArticleBrandOffer } from '../../types';
-import { X, ArrowLeftRight, AlertTriangle, ShieldCheck, MapPin, Building2, Tag } from 'lucide-react';
+import {
+  X,
+  ArrowLeftRight,
+  AlertTriangle,
+  ShieldCheck,
+  MapPin,
+  Building2,
+  Tag,
+  Plus,
+  Trash2,
+  Package,
+} from 'lucide-react';
 import { ArticleSearchSelect } from '../common/ArticleSearchSelect';
 import {
   getArticleBrandOffers,
@@ -18,6 +29,17 @@ interface StockTransferModalProps {
   onSuccess: (message: string) => void;
 }
 
+interface TransferCartItem {
+  key: string;
+  articleId: string;
+  mainReference: string;
+  designation: string;
+  unit: string;
+  brand?: string;
+  quantity: number;
+  targetLocation: string;
+}
+
 export const StockTransferModal: React.FC<StockTransferModalProps> = ({
   isOpen,
   preselectedArticleId,
@@ -29,20 +51,29 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     warehouses,
     stocks,
     getStockForArticleAndWarehouse,
-    recordTransfer,
+    recordBatchTransfer,
   } = useStock();
 
   const [sourceWhId, setSourceWhId] = useState('');
   const [targetWhId, setTargetWhId] = useState('');
+
+  // Composer fields for adding a piece
   const [articleId, setArticleId] = useState('');
   const [selectedBrand, setSelectedBrand] = useState<string>('');
   const [quantity, setQuantity] = useState<number>(1);
   const [targetLocation, setTargetLocation] = useState<string>('');
+
+  // Multi-piece transfer queue (all sharing sourceWhId -> targetWhId)
+  const [transferItems, setTransferItems] = useState<TransferCartItem[]>([]);
+
+  // Shared transfer metadata
   const [documentRef, setDocumentRef] = useState('');
   const [reason, setReason] = useState('Réapprovisionnement de dépôt');
   const [notes, setNotes] = useState('');
   const [isConfirming, setIsConfirming] = useState(false);
+  const [pendingConfirmItems, setPendingConfirmItems] = useState<TransferCartItem[]>([]);
   const [errorMessage, setErrorMessage] = useState('');
+  const [infoMessage, setInfoMessage] = useState('');
 
   useEffect(() => {
     if (isOpen) {
@@ -53,15 +84,18 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
       setSelectedBrand('');
       setQuantity(1);
       setTargetLocation('');
+      setTransferItems([]);
+      setPendingConfirmItems([]);
       setDocumentRef(`BT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`);
       setReason('Réapprovisionnement de dépôt régional');
       setNotes('');
       setIsConfirming(false);
       setErrorMessage('');
+      setInfoMessage('');
     }
-  }, [isOpen, preselectedArticleId, warehouses, articles]);
+  }, [isOpen, preselectedArticleId]);
 
-  // Pre-fill targetLocation with any existing location in targetWhId for this article/brand
+  // Pre-fill targetLocation with any existing location in targetWhId for the composer article/brand
   useEffect(() => {
     if (!articleId || !targetWhId) {
       setTargetLocation('');
@@ -99,6 +133,31 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
   const targetStockRecord = articleStocksForSelected.find(
     (s) => s.warehouseId === targetWhId
   );
+
+  // Helper: get exact available stock in sourceWhId for any (articleId, optional brand)
+  const getAvailableStockInSource = (artId: string, brand?: string): number => {
+    if (!sourceWhId || !artId) return 0;
+    const art = articles.find((a) => a.id === artId);
+    if (!art) return 0;
+    const srcRec = stocks.find((s) => s.articleId === artId && s.warehouseId === sourceWhId);
+    if (!srcRec) return 0;
+    if (brand && brand.trim()) {
+      return getBrandStockAcrossWarehouses([srcRec], art, brand.trim(), sourceWhId);
+    }
+    return getStockForArticleAndWarehouse(artId, sourceWhId);
+  };
+
+  // Helper: quantity already queued in transferItems for (artId, brand)
+  const getQueuedQuantity = (artId: string, brand?: string): number => {
+    const normB = (brand || '').toLowerCase().trim();
+    return transferItems.reduce((sum, item) => {
+      if (item.articleId !== artId) return sum;
+      if (normB) {
+        return (item.brand || '').toLowerCase().trim() === normB ? sum + item.quantity : sum;
+      }
+      return sum + item.quantity;
+    }, 0);
+  };
 
   // Collect all distinct brands for the selected article (from brandOffers + any stock brandBreakdown)
   const allArticleBrands = useMemo(() => {
@@ -198,13 +257,19 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     });
 
     return lines.sort((a, b) => {
+      // If a batch is already started, prioritize lines in the locked source warehouse
+      if (sourceWhId) {
+        const aInSrc = a.warehouseId === sourceWhId ? 1 : 0;
+        const bInSrc = b.warehouseId === sourceWhId ? 1 : 0;
+        if (aInSrc !== bInSrc) return bInSrc - aInSrc;
+      }
       if (a.qty > 0 && b.qty <= 0) return -1;
       if (a.qty <= 0 && b.qty > 0) return 1;
       return b.qty - a.qty;
     });
-  }, [selectedArticle, allArticleBrands, warehouses, articleStocksForSelected, sourceWh]);
+  }, [selectedArticle, allArticleBrands, warehouses, articleStocksForSelected, sourceWh, sourceWhId]);
 
-  // Extract brands available at source warehouse (and across all offers)
+  // Extract brands available at source warehouse
   const sourceBrandsList = useMemo(() => {
     if (!selectedArticle) return [];
     const list: Array<{ brand: string; qty: number; totalAllWh: number }> = [];
@@ -242,11 +307,50 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     ? selectedBrandEntry.qty
     : totalAvailableAtSource;
 
+  const effectiveComposerBrand =
+    selectedBrand ||
+    (sourceBrandsList.length === 1 ? sourceBrandsList[0].brand : undefined);
+
+  const alreadyQueuedForComposer = articleId
+    ? getQueuedQuantity(articleId, effectiveComposerBrand)
+    : 0;
+  const remainingAvailableForComposer = Math.max(0, availableAtSource - alreadyQueuedForComposer);
+
   const targetCurrentStock =
     targetWhId && articleId ? getStockForArticleAndWarehouse(articleId, targetWhId) : 0;
 
-  const isQuantityValid = quantity > 0 && quantity <= availableAtSource;
   const isWarehousesValid = sourceWhId !== targetWhId && !!sourceWhId && !!targetWhId;
+  const isComposerReadyToAdd =
+    !!selectedArticle &&
+    !!sourceWhId &&
+    quantity > 0 &&
+    quantity <= remainingAvailableForComposer;
+
+  // Validate every item in transferItems against current sourceWhId (accounting for shared article totals)
+  const queuedTotalByArticle = new Map<string, number>();
+  transferItems.forEach((it) => {
+    queuedTotalByArticle.set(
+      it.articleId,
+      (queuedTotalByArticle.get(it.articleId) || 0) + it.quantity
+    );
+  });
+
+  const itemValidationErrors = transferItems.map((it) => {
+    const brandAvail = getAvailableStockInSource(it.articleId, it.brand);
+    const totalArtAvail = getAvailableStockInSource(it.articleId);
+    const totalQueuedForArt = queuedTotalByArticle.get(it.articleId) || 0;
+    if (it.quantity <= 0) return 'Quantité invalide';
+    if (it.quantity > brandAvail) {
+      return `Stock dispo insuffisant (${brandAvail} max)`;
+    }
+    if (totalQueuedForArt > totalArtAvail) {
+      return `Cumul article > stock dépôt (${totalArtAvail} max)`;
+    }
+    return null;
+  });
+
+  const hasQueueValidationError = itemValidationErrors.some((err) => err !== null);
+  const totalQueuedUnits = transferItems.reduce((sum, it) => sum + it.quantity, 0);
 
   const handleSelectBrandAndWarehouseLine = (
     art: Article,
@@ -255,32 +359,119 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
   ) => {
     setArticleId(art.id);
     setSelectedBrand(brand);
+    setErrorMessage('');
+    setInfoMessage('');
+
+    // Only auto-switch source warehouse when the multi-piece list is empty,
+    // so an ongoing batch keeps its chosen Source -> Target route intact.
     if (whId) {
-      setSourceWhId(whId);
-      if (targetWhId === whId) {
-        const otherWh = warehouses.find((w) => w.id !== whId);
-        if (otherWh) setTargetWhId(otherWh.id);
+      if (transferItems.length === 0) {
+        setSourceWhId(whId);
+        if (targetWhId === whId) {
+          const otherWh = warehouses.find((w) => w.id !== whId);
+          if (otherWh) setTargetWhId(otherWh.id);
+        }
+      } else if (sourceWhId && whId !== sourceWhId) {
+        const pickedWh = warehouses.find((w) => w.id === whId);
+        setInfoMessage(
+          `Dépôt de départ verrouillé sur ${sourceWh?.name} pour ce transfert groupé (${pickedWh?.name || 'autre dépôt'} ignoré).`
+        );
       }
     }
+  };
+
+  const buildComposerItem = (): TransferCartItem | null => {
+    if (!selectedArticle) return null;
+    const cleanBrand = effectiveComposerBrand?.trim() || undefined;
+    const itemKey = `${selectedArticle.id}__${(cleanBrand || '').toLowerCase()}`;
+    return {
+      key: itemKey,
+      articleId: selectedArticle.id,
+      mainReference: selectedArticle.mainReference,
+      designation: selectedArticle.designation,
+      unit: selectedArticle.unit || 'U',
+      brand: cleanBrand,
+      quantity: Math.max(1, Math.floor(Number(quantity) || 0)),
+      targetLocation: targetLocation.trim(),
+    };
+  };
+
+  const handleAddPieceToQueue = () => {
     setErrorMessage('');
+    setInfoMessage('');
+
+    if (!sourceWhId) {
+      setErrorMessage('Veuillez d’abord sélectionner le magasin de départ (Source).');
+      return;
+    }
+    if (!selectedArticle) {
+      setErrorMessage('Veuillez sélectionner une pièce à ajouter.');
+      return;
+    }
+    const qtyToAdd = Math.floor(Number(quantity) || 0);
+    if (qtyToAdd <= 0) {
+      setErrorMessage('La quantité doit être supérieure à zéro.');
+      return;
+    }
+    if (qtyToAdd > remainingAvailableForComposer) {
+      setErrorMessage(
+        `Stock insuffisant dans ${sourceWh?.name}${effectiveComposerBrand ? ` (${effectiveComposerBrand})` : ''}. Reste disponible à ajouter : ${remainingAvailableForComposer}.`
+      );
+      return;
+    }
+
+    const newItem = buildComposerItem();
+    if (!newItem) return;
+
+    setTransferItems((prev) => {
+      const existingIdx = prev.findIndex((it) => it.key === newItem.key);
+      if (existingIdx >= 0) {
+        const updated = [...prev];
+        updated[existingIdx] = {
+          ...updated[existingIdx],
+          quantity: updated[existingIdx].quantity + newItem.quantity,
+          targetLocation: newItem.targetLocation || updated[existingIdx].targetLocation,
+        };
+        return updated;
+      }
+      return [...prev, newItem];
+    });
+
+    // Reset composer for fast next-piece addition
+    setArticleId('');
+    setSelectedBrand('');
+    setQuantity(1);
+    setTargetLocation('');
+    setInfoMessage(
+      `${newItem.mainReference} (+${newItem.quantity} ${newItem.unit}) ajouté à la liste de transfert.`
+    );
+  };
+
+  const handleUpdateQueueQty = (key: string, nextQty: number) => {
+    setTransferItems((prev) =>
+      prev.map((it) =>
+        it.key === key ? { ...it, quantity: Math.max(1, Math.floor(nextQty) || 1) } : it
+      )
+    );
+  };
+
+  const handleUpdateQueueLocation = (key: string, nextLoc: string) => {
+    setTransferItems((prev) =>
+      prev.map((it) => (it.key === key ? { ...it, targetLocation: nextLoc } : it))
+    );
+  };
+
+  const handleRemoveQueueItem = (key: string) => {
+    setTransferItems((prev) => prev.filter((it) => it.key !== key));
   };
 
   const handleSubmitStep1 = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
+    setInfoMessage('');
 
     if (!isWarehousesValid) {
       setErrorMessage('Le magasin de départ et le magasin d’arrivée doivent être différents.');
-      return;
-    }
-    if (quantity <= 0) {
-      setErrorMessage('La quantité doit être supérieure à zéro.');
-      return;
-    }
-    if (quantity > availableAtSource) {
-      setErrorMessage(
-        `Stock insuffisant au départ de ${sourceWh?.name}${selectedBrand ? ` pour la marque ${selectedBrand}` : ''}. Disponible : ${availableAtSource}, demandé : ${quantity}.`
-      );
       return;
     }
     if (!documentRef.trim()) {
@@ -288,23 +479,84 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
       return;
     }
 
+    // Build final items list: queued items + any valid piece currently selected in the composer
+    const finalItems: TransferCartItem[] = [...transferItems];
+    if (selectedArticle) {
+      const qtyToAdd = Math.floor(Number(quantity) || 0);
+      if (qtyToAdd <= 0) {
+        setErrorMessage('La quantité de la pièce sélectionnée doit être supérieure à zéro.');
+        return;
+      }
+      if (qtyToAdd > remainingAvailableForComposer) {
+        setErrorMessage(
+          `Stock insuffisant pour ${selectedArticle.mainReference} au départ de ${sourceWh?.name}${effectiveComposerBrand ? ` (${effectiveComposerBrand})` : ''}. Disponible restant : ${remainingAvailableForComposer}, demandé : ${qtyToAdd}.`
+        );
+        return;
+      }
+      const composerItem = buildComposerItem();
+      if (composerItem) {
+        const existingIdx = finalItems.findIndex((it) => it.key === composerItem.key);
+        if (existingIdx >= 0) {
+          finalItems[existingIdx] = {
+            ...finalItems[existingIdx],
+            quantity: finalItems[existingIdx].quantity + composerItem.quantity,
+            targetLocation: composerItem.targetLocation || finalItems[existingIdx].targetLocation,
+          };
+        } else {
+          finalItems.push(composerItem);
+        }
+      }
+    }
+
+    if (finalItems.length === 0) {
+      setErrorMessage('Veuillez ajouter au moins une pièce à transférer.');
+      return;
+    }
+
+    // Final stock check across all items in finalItems
+    const artTotals = new Map<string, number>();
+    for (const it of finalItems) {
+      const brandAvail = getAvailableStockInSource(it.articleId, it.brand);
+      if (it.quantity <= 0 || it.quantity > brandAvail) {
+        setErrorMessage(
+          `${it.mainReference}${it.brand ? ` (${it.brand})` : ''} : stock insuffisant dans ${sourceWh?.name} (${brandAvail} dispo, ${it.quantity} demandé).`
+        );
+        return;
+      }
+      const nextSum = (artTotals.get(it.articleId) || 0) + it.quantity;
+      const totalArtAvail = getAvailableStockInSource(it.articleId);
+      if (nextSum > totalArtAvail) {
+        setErrorMessage(
+          `${it.mainReference} : quantité cumulée (${nextSum}) supérieure au stock disponible dans ${sourceWh?.name} (${totalArtAvail}).`
+        );
+        return;
+      }
+      artTotals.set(it.articleId, nextSum);
+    }
+
+    setPendingConfirmItems(finalItems);
     setIsConfirming(true);
   };
 
   const handleExecuteTransfer = () => {
-    const effectiveBrand =
-      selectedBrand ||
-      (sourceBrandsList.length === 1 ? sourceBrandsList[0].brand : undefined);
+    const itemsToExecute = pendingConfirmItems;
+    if (itemsToExecute.length === 0) {
+      setErrorMessage('Aucune pièce à transférer.');
+      setIsConfirming(false);
+      return;
+    }
 
-    const result = recordTransfer({
-      articleId,
-      sourceWarehouseId: sourceWhId,
-      targetWarehouseId: targetWhId,
-      quantity: Number(quantity),
-      brand: effectiveBrand,
-      targetLocation: targetLocation.trim() || undefined,
+    const result = recordBatchTransfer({
+      items: itemsToExecute.map((it) => ({
+        articleId: it.articleId,
+        sourceWarehouseId: sourceWhId,
+        targetWarehouseId: targetWhId,
+        quantity: it.quantity,
+        brand: it.brand,
+        targetLocation: it.targetLocation.trim() || undefined,
+      })),
       documentRef: documentRef.trim(),
-      reason: reason.trim(),
+      reason: reason.trim() || `Transfert de ${sourceWh?.code} vers ${targetWh?.code}`,
       notes: notes.trim() || undefined,
     });
 
@@ -312,33 +564,44 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
       setErrorMessage(result.error || 'Erreur lors du transfert.');
       setIsConfirming(false);
     } else {
-      onSuccess(
-        `Transfert de ${quantity} ${selectedArticle?.unit || 'pièce(s)'}${effectiveBrand ? ` (${effectiveBrand})` : ''} de ${sourceWh?.code} vers ${targetWh?.code} exécuté avec succès.`
-      );
+      const msg =
+        result.transferredCount === 1
+          ? `Transfert de ${itemsToExecute[0].quantity} ${itemsToExecute[0].unit} (${itemsToExecute[0].mainReference}${itemsToExecute[0].brand ? ` · ${itemsToExecute[0].brand}` : ''}) de ${sourceWh?.code} vers ${targetWh?.code} exécuté avec succès.`
+          : `Transfert groupé de ${result.transferredCount} pièces (${result.totalUnits} unités au total) de ${sourceWh?.code} vers ${targetWh?.code} exécuté avec succès.`;
+      onSuccess(msg);
       onClose();
     }
   };
 
+  const canProceedToConfirm =
+    isWarehousesValid &&
+    !hasQueueValidationError &&
+    (transferItems.length > 0 || isComposerReadyToAdd);
+
+  const confirmTotalUnits = pendingConfirmItems.reduce((sum, it) => sum + it.quantity, 0);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white rounded-xl shadow-xl max-w-lg w-full border border-slate-200 overflow-hidden my-6 animate-in fade-in zoom-in-95 duration-150">
-        <div className="px-6 py-4 bg-amber-600 text-slate-950 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
+      <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full border border-slate-200 overflow-hidden my-6 animate-in fade-in zoom-in-95 duration-150">
+        {/* Header */}
+        <div className="px-6 py-4 bg-amber-500 text-slate-950 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 bg-amber-700/30 rounded-lg">
+            <div className="p-2 bg-amber-600/30 rounded-lg">
               <ArrowLeftRight className="w-5 h-5 text-slate-950" />
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-950">
-                Transfert Inter-Magasins
+                Transfert Inter-Magasins (Mono ou Multi-Pièces)
               </h2>
               <p className="text-xs text-slate-900 font-medium">
-                Déplacement physique et traçabilité bilatérale
+                Ajoutez une ou plusieurs pièces d&apos;une même source vers une même destination
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="text-slate-950/70 hover:text-slate-950 p-1"
+            className="text-slate-950/70 hover:text-slate-950 p-1 cursor-pointer"
             aria-label="Fermer"
           >
             <X className="w-5 h-5" />
@@ -346,14 +609,27 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
         </div>
 
         {!isConfirming ? (
-          <form onSubmit={handleSubmitStep1} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+          <form onSubmit={handleSubmitStep1} className="p-5 sm:p-6 space-y-4 max-h-[82vh] overflow-y-auto">
             {errorMessage && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-xs">
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-xs font-medium">
                 {errorMessage}
               </div>
             )}
 
-            {/* Warehouse Source & Destination Selection */}
+            {infoMessage && (
+              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-xs font-medium flex items-center justify-between gap-2">
+                <span>{infoMessage}</span>
+                <button
+                  type="button"
+                  onClick={() => setInfoMessage('')}
+                  className="text-emerald-700 hover:text-emerald-900"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* 1 & 2. Warehouse Source & Destination Selection */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
@@ -367,6 +643,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                     if (nextSrc && targetWhId === nextSrc) {
                       setTargetWhId('');
                     }
+                    setErrorMessage('');
                   }}
                   required
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 font-medium"
@@ -386,13 +663,16 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                 </label>
                 <select
                   value={targetWhId}
-                  onChange={(e) => setTargetWhId(e.target.value)}
+                  onChange={(e) => {
+                    setTargetWhId(e.target.value);
+                    setErrorMessage('');
+                  }}
                   required
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 font-medium"
                 >
                   <option value="">-- Choisir le magasin d&apos;arrivée --</option>
                   {warehouses.map((wh) => (
-                    <option key={wh.id} value={wh.id}>
+                    <option key={wh.id} value={wh.id} disabled={wh.id === sourceWhId}>
                       {wh.code} - {wh.name}
                     </option>
                   ))}
@@ -406,270 +686,372 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
               </div>
             )}
 
-            {/* Article Selection with multi-brand & multi-depot searchable combobox */}
-            <ArticleSearchSelect
-              articles={articles}
-              selectedArticleId={articleId}
-              selectedBrand={selectedBrand}
-              expandByBrandAndWarehouse={true}
-              onSelectBrandAndWarehouse={handleSelectBrandAndWarehouseLine}
-              onSelectArticle={(art) => {
-                setArticleId(art.id);
-                setSelectedBrand('');
-                const currentStockInSrc = getStockForArticleAndWarehouse(art.id, sourceWhId);
-                if (currentStockInSrc <= 0) {
-                  const whWithStock = warehouses.find(
-                    (w) => getStockForArticleAndWarehouse(art.id, w.id) > 0
-                  );
-                  if (whWithStock) {
-                    setSourceWhId(whWithStock.id);
-                    if (targetWhId === whWithStock.id) {
-                      const otherWh = warehouses.find((w) => w.id !== whWithStock.id);
-                      if (otherWh) setTargetWhId(otherWh.id);
+            {/* 3. Piece Selector & Add to Batch Section */}
+            <div className="p-4 bg-slate-50/80 border border-slate-200 rounded-xl space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                  3. Sélectionner et ajouter des pièces
+                </span>
+                {sourceWh && targetWh && (
+                  <span className="text-[11px] font-mono font-semibold text-slate-600">
+                    {sourceWh.code} ➔ {targetWh.code}
+                  </span>
+                )}
+              </div>
+
+              <ArticleSearchSelect
+                articles={articles}
+                selectedArticleId={articleId}
+                selectedBrand={selectedBrand}
+                expandByBrandAndWarehouse={true}
+                onSelectBrandAndWarehouse={handleSelectBrandAndWarehouseLine}
+                onSelectArticle={(art) => {
+                  setArticleId(art.id);
+                  setSelectedBrand('');
+                  setErrorMessage('');
+                  setInfoMessage('');
+                  if (transferItems.length === 0) {
+                    const currentStockInSrc = getStockForArticleAndWarehouse(art.id, sourceWhId);
+                    if (currentStockInSrc <= 0) {
+                      const whWithStock = warehouses.find(
+                        (w) => getStockForArticleAndWarehouse(art.id, w.id) > 0
+                      );
+                      if (whWithStock) {
+                        setSourceWhId(whWithStock.id);
+                        if (targetWhId === whWithStock.id) {
+                          const otherWh = warehouses.find((w) => w.id !== whWithStock.id);
+                          if (otherWh) setTargetWhId(otherWh.id);
+                        }
+                      }
                     }
                   }
+                }}
+                warehouseId={sourceWhId}
+                getStockForWarehouse={getStockForArticleAndWarehouse}
+                label="Rechercher une pièce (Référence, Marque & Dépôt)"
+                helperText={
+                  transferItems.length > 0 && sourceWh
+                    ? `Source fixée : ${sourceWh.name}`
+                    : 'Affiche toutes les marques et dépôts'
                 }
-              }}
-              warehouseId={sourceWhId}
-              getStockForWarehouse={getStockForArticleAndWarehouse}
-              label="3. Pièce à transférer (Référence, Marque & Dépôt)"
-              helperText="Affiche toutes les marques et dépôts"
-              placeholder="Tapez réf (ex: 6i2499, 1R-0716), désignation, marque..."
-            />
+                placeholder="Tapez réf (ex: 6i2499, 1R-0716), désignation, marque..."
+              />
 
-            {/* Interactive Multi-Brand & Multi-Depot availability table for the selected reference */}
-            {selectedArticle && allBrandWarehouseStockLines.length > 0 && (
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
-                  <span className="flex items-center gap-1.5">
-                    <Tag className="w-3.5 h-3.5 text-amber-600" />
-                    <span>
-                      Marques & Dépôts pour{' '}
-                      <strong className="font-mono text-slate-900">
-                        {selectedArticle.mainReference}
-                      </strong>{' '}
-                      ({allBrandWarehouseStockLines.length})
+              {/* Interactive Multi-Brand & Multi-Depot availability list for selected reference */}
+              {selectedArticle && allBrandWarehouseStockLines.length > 0 && (
+                <div className="p-2.5 bg-white border border-slate-200 rounded-lg space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                    <span className="flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-amber-600" />
+                      <span>
+                        Stocks disponibles pour{' '}
+                        <strong className="font-mono text-slate-900">
+                          {selectedArticle.mainReference}
+                        </strong>
+                      </span>
                     </span>
-                  </span>
-                  <span className="text-[10px] text-slate-500 font-normal">
-                    Cliquez sur une ligne pour la transférer
-                  </span>
+                    <span className="text-[10px] text-slate-500 font-normal">
+                      Cliquez pour choisir la marque
+                    </span>
+                  </div>
+
+                  <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+                    {allBrandWarehouseStockLines.map((line) => {
+                      const isOtherSourceLocked =
+                        transferItems.length > 0 && !!sourceWhId && line.warehouseId !== sourceWhId;
+                      const isCurrentSelection =
+                        sourceWhId === line.warehouseId &&
+                        (selectedBrand
+                          ? selectedBrand.toLowerCase().trim() === line.brand.toLowerCase().trim()
+                          : allArticleBrands.length === 1);
+
+                      return (
+                        <button
+                          key={line.key}
+                          type="button"
+                          disabled={isOtherSourceLocked}
+                          onClick={() =>
+                            handleSelectBrandAndWarehouseLine(
+                              selectedArticle,
+                              line.brand,
+                              line.warehouseId
+                            )
+                          }
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 transition-all ${
+                            isOtherSourceLocked
+                              ? 'bg-slate-50 border-slate-100 text-slate-400 opacity-60 cursor-not-allowed'
+                              : isCurrentSelection
+                              ? 'bg-amber-100/90 border-amber-400 text-slate-950 font-semibold cursor-pointer'
+                              : line.qty > 0
+                              ? 'bg-white hover:bg-amber-50/70 border-slate-200 text-slate-800 cursor-pointer'
+                              : 'bg-slate-50 border-slate-200/70 text-slate-500 cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
+                            <span className="font-semibold text-slate-900 shrink-0">
+                              {line.brand}
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span className="inline-flex items-center gap-1 text-slate-600 font-medium text-[11px] shrink-0">
+                              <Building2 className="w-3 h-3 text-amber-600" />
+                              {line.warehouseName}
+                            </span>
+                            {line.location && line.location !== 'Non renseigné' && (
+                              <span className="text-[10px] font-mono text-slate-500 truncate">
+                                ({line.location})
+                              </span>
+                            )}
+                          </div>
+
+                          <span
+                            className={`font-mono font-bold text-[11px] shrink-0 tabular-nums ${
+                              line.qty > 0 ? 'text-emerald-700' : 'text-rose-600'
+                            }`}
+                          >
+                            {line.qty} {selectedArticle.unit}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Brand selection dropdown if multiple brands */}
+              {selectedArticle && sourceBrandsList.length > 1 && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 uppercase mb-1">
+                    Marque à transférer ({sourceWh?.name || 'Source'})
+                  </label>
+                  <select
+                    value={selectedBrand}
+                    onChange={(e) => {
+                      const nextBrand = e.target.value;
+                      setSelectedBrand(nextBrand);
+                      if (nextBrand && transferItems.length === 0) {
+                        const entryInCurrentWh = sourceBrandsList.find(
+                          (b) => b.brand.toLowerCase().trim() === nextBrand.toLowerCase().trim()
+                        );
+                        if (!entryInCurrentWh || entryInCurrentWh.qty <= 0) {
+                          const lineWithStock = allBrandWarehouseStockLines.find(
+                            (l) =>
+                              l.brand.toLowerCase().trim() === nextBrand.toLowerCase().trim() &&
+                              l.qty > 0
+                          );
+                          if (lineWithStock) {
+                            setSourceWhId(lineWithStock.warehouseId);
+                            if (targetWhId === lineWithStock.warehouseId) {
+                              const otherWh = warehouses.find(
+                                (w) => w.id !== lineWithStock.warehouseId
+                              );
+                              if (otherWh) setTargetWhId(otherWh.id);
+                            }
+                          }
+                        }
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 font-medium"
+                  >
+                    <option value="">
+                      Toutes marques disponibles dans {sourceWh?.name || 'la source'} ({totalAvailableAtSource})
+                    </option>
+                    {sourceBrandsList.map((b) => (
+                      <option key={b.brand} value={b.brand}>
+                        {b.brand} — Dispo source : {b.qty}
+                        {b.qty === 0 && b.totalAllWh > 0 ? ` (Autre dépôt : ${b.totalAllWh})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Quantity + Target Location + Add Button */}
+              {selectedArticle && (
+                <div className="space-y-3 pt-1">
+                  {/* Compact Stock Preview */}
+                  {sourceWh && targetWh && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white border border-slate-200 rounded-lg text-[11px]">
+                      <div className="truncate">
+                        <span className="text-slate-500">{sourceWh.code} : </span>
+                        <strong className="font-mono text-slate-900 tabular-nums">
+                          {remainingAvailableForComposer}
+                        </strong>
+                        <span className="text-slate-400 mx-1">➔</span>
+                        <strong className="font-mono text-amber-700 tabular-nums">
+                          {Math.max(0, remainingAvailableForComposer - (Number(quantity) || 0))}
+                        </strong>
+                        {alreadyQueuedForComposer > 0 && (
+                          <span className="text-slate-400 ml-1">
+                            ({alreadyQueuedForComposer} déjà dans la liste)
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-right">
+                        <span className="text-slate-500">{targetWh.code} : </span>
+                        <strong className="font-mono text-slate-900 tabular-nums">
+                          {targetCurrentStock}
+                        </strong>
+                        <span className="text-slate-400 mx-1">➔</span>
+                        <strong className="font-mono text-emerald-700 tabular-nums">
+                          {targetCurrentStock + alreadyQueuedForComposer + (Number(quantity) || 0)}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                    <div className="sm:col-span-3">
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-semibold text-slate-700 uppercase">
+                          Quantité *
+                        </label>
+                        <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+                          Max {remainingAvailableForComposer}
+                        </span>
+                      </div>
+                      <NumericInput
+                        min={1}
+                        max={remainingAvailableForComposer}
+                        value={quantity}
+                        onChange={(val) => setQuantity(Math.max(1, Math.floor(val)))}
+                        placeholder="1"
+                        className="w-full px-3 py-2 text-sm font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 tabular-nums"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-5">
+                      <label className="text-[11px] font-semibold text-slate-700 uppercase mb-1 flex items-center gap-1">
+                        <MapPin className="w-3 h-3 text-amber-600" />
+                        <span className="truncate">Empl. {targetWh?.code || 'cible'}</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={targetLocation}
+                        onChange={(e) => setTargetLocation(e.target.value)}
+                        placeholder="Ex: Rayon A1 (optionnel)"
+                        className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-4">
+                      <button
+                        type="button"
+                        onClick={handleAddPieceToQueue}
+                        disabled={!isComposerReadyToAdd}
+                        className="w-full px-3 py-2 text-xs font-bold bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-4 h-4 text-amber-400" />
+                        Ajouter à la liste
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 4. Queued Multi-Piece Transfer List */}
+            {transferItems.length > 0 && (
+              <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+                <div className="px-4 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 font-bold">
+                    <Package className="w-4 h-4 text-amber-400" />
+                    <span>
+                      Pièces à transférer ({transferItems.length} réf. ·{' '}
+                      <span className="font-mono text-amber-300 tabular-nums">
+                        {totalQueuedUnits}
+                      </span>{' '}
+                      unité{totalQueuedUnits > 1 ? 's' : ''})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTransferItems([])}
+                    className="text-[11px] text-slate-300 hover:text-white underline cursor-pointer"
+                  >
+                    Tout vider
+                  </button>
                 </div>
 
-                <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
-                  {allBrandWarehouseStockLines.map((line) => {
-                    const isCurrentSelection =
-                      sourceWhId === line.warehouseId &&
-                      (selectedBrand
-                        ? selectedBrand.toLowerCase().trim() === line.brand.toLowerCase().trim()
-                        : allArticleBrands.length === 1);
-
+                <div className="divide-y divide-slate-200 max-h-60 overflow-y-auto">
+                  {transferItems.map((item, idx) => {
+                    const rowError = itemValidationErrors[idx];
+                    const availInSrc = getAvailableStockInSource(item.articleId, item.brand);
                     return (
-                      <button
-                        key={line.key}
-                        type="button"
-                        onClick={() =>
-                          handleSelectBrandAndWarehouseLine(
-                            selectedArticle,
-                            line.brand,
-                            line.warehouseId
-                          )
-                        }
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 transition-all cursor-pointer ${
-                          isCurrentSelection
-                            ? 'bg-amber-100/90 border-amber-400 text-slate-950 font-semibold shadow-2xs'
-                            : line.qty > 0
-                            ? 'bg-white hover:bg-amber-50/70 border-slate-200 text-slate-800'
-                            : 'bg-slate-100/70 hover:bg-slate-100 border-slate-200/70 text-slate-500'
+                      <div
+                        key={item.key}
+                        className={`px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                          rowError ? 'bg-rose-50/70' : 'bg-white'
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-900 text-amber-400 shrink-0">
-                            {line.brand}
-                          </span>
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px] shrink-0">
-                            <Building2 className="w-3 h-3 text-amber-600" />
-                            {line.warehouseName}
-                          </span>
-                          {line.location && line.location !== 'Non renseigné' && (
-                            <span className="text-[10px] font-mono text-slate-500 truncate">
-                              ({line.location})
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-bold text-slate-900">
+                              {item.mainReference}
                             </span>
+                            {item.brand && (
+                              <span className="text-[11px] text-slate-500">· {item.brand}</span>
+                            )}
+                            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                              (Dispo : {availInSrc})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-600 truncate">
+                            {item.designation}
+                          </div>
+                          {rowError && (
+                            <div className="text-[11px] font-semibold text-rose-700 mt-0.5">
+                              {rowError}
+                            </div>
                           )}
                         </div>
 
-                        <span
-                          className={`font-mono font-bold text-[11px] px-2 py-0.5 rounded shrink-0 ${
-                            line.qty > 0
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-rose-100 text-rose-700'
-                          }`}
-                        >
-                          Dispo : {line.qty} {selectedArticle.unit}
-                        </span>
-                      </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <input
+                            type="text"
+                            value={item.targetLocation}
+                            onChange={(e) =>
+                              handleUpdateQueueLocation(item.key, e.target.value)
+                            }
+                            placeholder="Empl. cible"
+                            className="w-28 px-2 py-1 text-[11px] font-mono border border-slate-200 rounded bg-slate-50 focus:bg-white focus:outline-none focus:border-amber-500"
+                            title="Emplacement dans le magasin d'arrivée"
+                          />
+
+                          <div className="flex items-center gap-1">
+                            <NumericInput
+                              min={1}
+                              max={Math.max(1, availInSrc)}
+                              value={item.quantity}
+                              onChange={(val) => handleUpdateQueueQty(item.key, val)}
+                              className={`w-16 px-2 py-1 text-right font-mono font-bold border rounded tabular-nums focus:outline-none ${
+                                rowError
+                                  ? 'border-rose-400 text-rose-800 bg-white'
+                                  : 'border-slate-300 text-slate-900 bg-white focus:border-amber-500'
+                              }`}
+                            />
+                            <span className="text-[10px] text-slate-500 w-6 truncate">
+                              {item.unit}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveQueueItem(item.key)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 transition-colors cursor-pointer"
+                            title="Retirer cette pièce"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
               </div>
             )}
 
-            {/* Brand selection dropdown */}
-            {sourceBrandsList.length > 0 && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                  Marque à transférer ({sourceWh?.code || sourceWh?.name})
-                </label>
-                <select
-                  value={selectedBrand}
-                  onChange={(e) => {
-                    const nextBrand = e.target.value;
-                    setSelectedBrand(nextBrand);
-                    if (nextBrand && selectedArticle) {
-                      const entryInCurrentWh = sourceBrandsList.find(
-                        (b) => b.brand.toLowerCase().trim() === nextBrand.toLowerCase().trim()
-                      );
-                      // If the chosen brand has 0 stock in the current source warehouse, but has stock in another warehouse, auto-select that warehouse!
-                      if (!entryInCurrentWh || entryInCurrentWh.qty <= 0) {
-                        const lineWithStock = allBrandWarehouseStockLines.find(
-                          (l) =>
-                            l.brand.toLowerCase().trim() === nextBrand.toLowerCase().trim() &&
-                            l.qty > 0
-                        );
-                        if (lineWithStock) {
-                          setSourceWhId(lineWithStock.warehouseId);
-                          if (targetWhId === lineWithStock.warehouseId) {
-                            const otherWh = warehouses.find(
-                              (w) => w.id !== lineWithStock.warehouseId
-                            );
-                            if (otherWh) setTargetWhId(otherWh.id);
-                          }
-                        }
-                      }
-                    }
-                  }}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 font-medium"
-                >
-                  <option value="">
-                    Toutes marques disponibles dans {sourceWh?.name} ({totalAvailableAtSource} en stock)
-                  </option>
-                  {sourceBrandsList.map((b) => (
-                    <option key={b.brand} value={b.brand}>
-                      {b.brand} — Disponible dans {sourceWh?.name} : {b.qty}
-                      {b.qty === 0 && b.totalAllWh > 0
-                        ? ` (Dispo autre dépôt : ${b.totalAllWh})`
-                        : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {/* Visual Transfer preview box */}
-            {selectedArticle && sourceWh && targetWh && (() => {
-              const bName =
-                selectedBrand ||
-                (sourceBrandsList.length === 1 ? sourceBrandsList[0].brand : selectedArticle.brand);
-              const srcLoc = getSingleWarehouseBrandLocation(
-                sourceStockRecord,
-                selectedArticle,
-                bName,
-                sourceWh.id,
-                warehouses,
-                articleStocksForSelected
-              );
-              const tgtLoc = targetLocation.trim()
-                ? `${targetWh.name} : ${targetLocation.trim()}`
-                : getSingleWarehouseBrandLocation(
-                    targetStockRecord,
-                    selectedArticle,
-                    bName,
-                    targetWh.id,
-                    warehouses,
-                    articleStocksForSelected
-                  );
-              return (
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="w-5/12 text-center p-2 bg-white rounded border border-slate-200">
-                      <span className="text-[10px] text-slate-500 block truncate font-bold">
-                        {sourceWh.name} ({bName})
-                      </span>
-                      <span className="font-mono text-xs text-slate-500 block">
-                        Dispo : <strong>{availableAtSource}</strong>
-                      </span>
-                      <span className="font-mono font-bold text-amber-700 block text-xs mt-0.5">
-                        Après : {Math.max(0, availableAtSource - (Number(quantity) || 0))}
-                      </span>
-                      <span className="font-mono text-[10px] text-slate-500 block truncate mt-1">
-                        Empl: {srcLoc}
-                      </span>
-                    </div>
-
-                    <div className="text-amber-600 font-bold text-base">➔</div>
-
-                    <div className="w-5/12 text-center p-2 bg-white rounded border border-slate-200">
-                      <span className="text-[10px] text-slate-500 block truncate font-bold">
-                        {targetWh.name} ({bName})
-                      </span>
-                      <span className="font-mono text-xs text-slate-500 block">
-                        Actuel : <strong>{targetCurrentStock}</strong>
-                      </span>
-                      <span className="font-mono font-bold text-emerald-700 block text-xs mt-0.5">
-                        Après : {targetCurrentStock + (Number(quantity) || 0)}
-                      </span>
-                      <span className="font-mono text-[10px] text-emerald-700 block truncate mt-1">
-                        Empl: {tgtLoc}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Quantity & Target Location */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-slate-700 uppercase">
-                    4. Quantité à transférer *
-                  </label>
-                  <span className="text-xs text-slate-500">
-                    Max : <strong className="font-mono text-slate-800">{availableAtSource}</strong>
-                  </span>
-                </div>
-                <NumericInput
-                  min={1}
-                  max={availableAtSource}
-                  value={quantity}
-                  onChange={(val) => setQuantity(Math.max(1, Math.floor(val)))}
-                  placeholder="1"
-                  className="w-full px-3 py-2 text-sm font-mono font-bold border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1 flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Empl. dans {targetWh?.name || 'arrivée'}</span>
-                </label>
-                <div className="flex items-stretch rounded-lg border border-slate-300 overflow-hidden focus-within:ring-2 focus-within:ring-amber-500/20 focus-within:border-amber-500">
-                  <span className="px-2 py-2 bg-slate-100 border-r border-slate-300 font-mono font-bold text-slate-700 text-xs flex items-center shrink-0">
-                    {targetWh?.name || 'Cible'} :
-                  </span>
-                  <input
-                    type="text"
-                    value={targetLocation}
-                    onChange={(e) => setTargetLocation(e.target.value)}
-                    placeholder="Ex: Rayon A1"
-                    className="w-full px-2.5 py-2 text-xs font-mono text-slate-900 focus:outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Document Ref & Reason */}
-            <div className="grid grid-cols-2 gap-4">
+            {/* 5. Document Ref & Reason */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
                   N° Bordereau de transfert *
@@ -692,7 +1074,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                   type="text"
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="Ex: Réapprovisionnement chantier..."
+                  placeholder="Ex: Réapprovisionnement boutique..."
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
@@ -712,54 +1094,113 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
               />
             </div>
 
-            {/* Next Step */}
-            <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
-              >
-                Annuler
-              </button>
-              <button
-                type="submit"
-                disabled={!isQuantityValid || !isWarehousesValid}
-                className="px-5 py-2 text-sm font-semibold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors inline-flex items-center gap-1.5"
-              >
-                Vérifier & Confirmer
-              </button>
+            {/* Footer Actions */}
+            <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-3">
+              <div className="text-xs text-slate-500">
+                {transferItems.length > 0 ? (
+                  <span>
+                    <strong className="text-slate-900 font-mono">{transferItems.length}</strong>{' '}
+                    pièce{transferItems.length > 1 ? 's' : ''} prête{transferItems.length > 1 ? 's' : ''}
+                    {selectedArticle && isComposerReadyToAdd ? ' (+1 en cours)' : ''}
+                  </span>
+                ) : (
+                  <span>Ajoutez plusieurs pièces ou validez directement la pièce sélectionnée.</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={!canProceedToConfirm}
+                  className="px-5 py-2 text-sm font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  Vérifier &amp; Confirmer
+                </button>
+              </div>
             </div>
           </form>
         ) : (
           /* Confirmation Step 2 */
-          <div className="p-6 space-y-4">
+          <div className="p-6 space-y-4 max-h-[82vh] overflow-y-auto">
             <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-amber-950 text-sm space-y-3">
               <div className="flex items-center gap-2 font-bold text-amber-900">
-                <AlertTriangle className="w-5 h-5 text-amber-600" />
-                Confirmation formelle du transfert
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                <span>
+                  Confirmation du transfert ({pendingConfirmItems.length} pièce
+                  {pendingConfirmItems.length > 1 ? 's' : ''} · {confirmTotalUnits} unité
+                  {confirmTotalUnits > 1 ? 's' : ''})
+                </span>
               </div>
-              <p className="text-xs text-amber-900 leading-relaxed">
-                Vous êtes sur le point d'effectuer un transfert officiel :
-              </p>
-              <div className="p-3 bg-white rounded-lg border border-amber-200 text-xs space-y-1.5 font-medium">
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-3 bg-white rounded-lg border border-amber-200 text-xs">
                 <div>
-                  Article : <strong>{selectedArticle?.mainReference}</strong> ({selectedArticle?.designation})
+                  <span className="text-slate-500 block text-[10px] uppercase font-semibold">
+                    Départ (Source)
+                  </span>
+                  <strong className="text-slate-900">
+                    {sourceWh?.name} ({sourceWh?.code})
+                  </strong>
                 </div>
                 <div>
-                  Quantité : <strong className="font-mono text-sm">{quantity} {selectedArticle?.unit}</strong>
+                  <span className="text-slate-500 block text-[10px] uppercase font-semibold">
+                    Destination (Cible)
+                  </span>
+                  <strong className="text-slate-900">
+                    {targetWh?.name} ({targetWh?.code})
+                  </strong>
                 </div>
                 <div>
-                  Départ : <strong>{sourceWh?.name}</strong> ({sourceWh?.code})
-                </div>
-                <div>
-                  Destination : <strong>{targetWh?.name}</strong> ({targetWh?.code})
-                </div>
-                <div>
-                  Bordereau : <strong className="font-mono">{documentRef}</strong>
+                  <span className="text-slate-500 block text-[10px] uppercase font-semibold">
+                    Bordereau
+                  </span>
+                  <strong className="font-mono text-slate-900">{documentRef}</strong>
                 </div>
               </div>
+
+              {/* Table of all pieces to transfer */}
+              <div className="bg-white rounded-lg border border-amber-200 overflow-hidden">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-semibold text-slate-500">
+                    <tr>
+                      <th className="py-2 px-3">Référence</th>
+                      <th className="py-2 px-3">Désignation</th>
+                      <th className="py-2 px-3">Empl. cible</th>
+                      <th className="py-2 px-3 text-right">Qté</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pendingConfirmItems.map((it) => (
+                      <tr key={it.key}>
+                        <td className="py-2 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                          {it.mainReference}
+                        </td>
+                        <td className="py-2 px-3">
+                          <div className="font-medium text-slate-900">{it.designation}</div>
+                          {it.brand && (
+                            <div className="text-[11px] text-slate-500">{it.brand}</div>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-slate-600">
+                          {it.targetLocation || '—'}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                          {it.quantity} {it.unit}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
               <p className="text-[11px] text-amber-800">
-                Règle ERP : Les stocks seront modifiés de manière atomique. Aucun élément ne sera créé ni supprimé artificiellement.
+                Les stocks des dépôts source et destination seront mis à jour de manière atomique sous le même bordereau <strong className="font-mono">{documentRef}</strong>.
               </p>
             </div>
 
@@ -767,14 +1208,14 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
               <button
                 type="button"
                 onClick={() => setIsConfirming(false)}
-                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
               >
                 Retour
               </button>
               <button
                 type="button"
                 onClick={handleExecuteTransfer}
-                className="px-5 py-2 text-sm font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs inline-flex items-center gap-2"
+                className="px-5 py-2 text-sm font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs inline-flex items-center gap-2 cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
                 Valider définitivement le transfert

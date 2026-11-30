@@ -128,310 +128,245 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
         <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-100/60 print:p-0 print:bg-white print:overflow-visible">
           {printPaperSize === 'A4' ? (
             /* ============================================================== */
-            /* FACTURE PROFORMA / DEVIS CLASSIQUE A4 (NOIR & BLANC + ORANGE)  */
+            /* FACTURE PROFORMA / DEVIS A4 — MISE EN PAGE ÉPURÉE              */
             /* ============================================================== */
-            <div
-              id="printable-a4-quote"
-              className="mx-auto bg-white text-black border border-black/80 shadow-md p-8 sm:p-12 w-full max-w-[210mm] min-h-[297mm] flex flex-col justify-between font-sans print:border-none print:shadow-none print:p-6 print:m-0 print:w-full print:max-w-none"
-              style={{
-                boxSizing: 'border-box',
-              }}
-            >
-              <div className="space-y-5">
-                {/* 1. Header Entreprise & Badge Document */}
-                <div className="flex flex-col sm:flex-row justify-between items-start gap-6">
-                  {/* Coordonnées Société */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-3">
-                      {companyInfo.logoUrl ? (
-                        <img
-                          src={companyInfo.logoUrl}
-                          alt={companyInfo.name}
-                          className="w-12 h-12 object-contain border border-neutral-300 bg-white p-0.5 shrink-0"
-                        />
-                      ) : (
-                        <div className="w-11 h-11 bg-black text-white border border-black font-black text-sm flex items-center justify-center shrink-0 shadow-2xs">
-                          {companyInfo.shortName || companyInfo.name?.slice(0, 4).toUpperCase() || 'WKRLI'}
+            (() => {
+              const hasItemDiscount = quote.items.some((it) => (it.discountPercent || 0) > 0);
+              return (
+                <div
+                  id="printable-a4-quote"
+                  className="mx-auto bg-white text-[#111111] border border-neutral-200 shadow-sm px-10 py-10 sm:px-14 sm:py-12 w-full max-w-[210mm] min-h-[297mm] flex flex-col justify-between font-sans print:border-none print:shadow-none print:px-8 print:py-8 print:m-0 print:w-full print:max-w-none"
+                  style={{ boxSizing: 'border-box' }}
+                >
+                  <div>
+                    {/* 1. En-tête épuré */}
+                    <div className="flex flex-col sm:flex-row justify-between items-start gap-8 pb-7 border-b border-neutral-200">
+                      <div className="space-y-2.5 max-w-sm">
+                        <div className="flex items-center gap-3">
+                          {companyInfo.logoUrl && (
+                            <img
+                              src={companyInfo.logoUrl}
+                              alt={companyInfo.name}
+                              className="h-11 w-auto max-w-[120px] object-contain shrink-0"
+                            />
+                          )}
+                          <div>
+                            <h1 className="text-xl font-bold tracking-tight text-[#111111] leading-tight">
+                              {companyInfo.name}
+                            </h1>
+                            {companyInfo.slogan && (
+                              <p className="text-xs text-neutral-500 mt-0.5">
+                                {companyInfo.slogan}
+                              </p>
+                            )}
+                          </div>
                         </div>
-                      )}
-                      <div>
-                        {/* Clé 1 : Nom de l'entreprise en Orange de l'application */}
-                        <h1 className="text-2xl font-black tracking-tight text-amber-500 uppercase leading-none">
-                          {companyInfo.name}
-                        </h1>
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-800 mt-1">
-                          {companyInfo.slogan}
-                        </p>
-                      </div>
-                    </div>
 
-                    <div className="text-xs text-neutral-800 space-y-0.5 pt-2">
-                      <p>{companyInfo.address}</p>
-                      <p>
-                        Tél : {companyInfo.phone}
-                        {companyInfo.email ? ` · ${companyInfo.email}` : ''}
-                      </p>
-                      {(companyInfo.ninea || companyInfo.rc) && (
-                        <p className="font-mono text-[11px] text-neutral-700">
-                          {companyInfo.ninea && (
-                            <>
-                              NINEA : <strong className="text-black">{companyInfo.ninea}</strong>
-                            </>
+                        <div className="text-xs text-neutral-600 leading-relaxed space-y-0.5">
+                          {companyInfo.address && <p>{companyInfo.address}</p>}
+                          {(companyInfo.phone || companyInfo.email) && (
+                            <p>
+                              {[companyInfo.phone, companyInfo.email].filter(Boolean).join(' · ')}
+                            </p>
                           )}
-                          {companyInfo.ninea && companyInfo.rc && ' · '}
-                          {companyInfo.rc && (
-                            <>
-                              RC : <strong className="text-black">{companyInfo.rc}</strong>
-                            </>
+                        </div>
+                      </div>
+
+                      <div className="sm:text-right shrink-0 space-y-3">
+                        <div>
+                          <div className="text-2xl font-bold tracking-tight text-[#111111] leading-none">
+                            PROFORMA
+                          </div>
+                          <div className="text-sm font-mono font-bold text-amber-700 mt-1.5">
+                            N° {quote.quoteNumber}
+                          </div>
+                        </div>
+
+                        <dl className="text-xs space-y-1 text-neutral-600">
+                          <div className="flex sm:justify-end gap-2">
+                            <dt className="text-neutral-400">Date</dt>
+                            <dd className="font-mono font-medium text-[#111111]">
+                              {formatDate(quote.date)}
+                            </dd>
+                          </div>
+                          {quote.validUntil && (
+                            <div className="flex sm:justify-end gap-2">
+                              <dt className="text-neutral-400">Validité</dt>
+                              <dd className="font-mono font-medium text-[#111111]">
+                                {quote.validUntil}
+                              </dd>
+                            </div>
                           )}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Bloc Titre FACTURE PROFORMA + Métadonnées */}
-                  <div className="sm:text-right shrink-0">
-                    {/* Clé 2 : Le mot FACTURE en grand avec la couleur orange de l'application */}
-                    <div className="text-3xl sm:text-4xl font-black uppercase tracking-tight text-amber-500 font-mono leading-none">
-                      FACTURE
-                    </div>
-                    <div className="text-[11px] font-black uppercase tracking-widest text-black mt-1">
-                      PROFORMA / DEVIS CLIENT
-                    </div>
-
-                    <div className="mt-3 space-y-1 text-xs">
-                      <p className="text-sm font-black font-mono text-black">
-                        N° <span className="text-amber-500">{quote.quoteNumber}</span>
-                      </p>
-                      <p className="text-neutral-800">
-                        Date d'émission : <strong className="text-black font-mono">{formatDate(quote.date)}</strong>
-                      </p>
-                      <p className="text-neutral-800">
-                        Offre valide jusqu'au : <strong className="text-black font-mono">{quote.validUntil}</strong>
-                      </p>
-                      <p className="text-neutral-800">
-                        Magasin : <strong className="text-black">{quote.warehouseName}</strong>
-                      </p>
-                      <p className="text-neutral-800">
-                        Conseiller : <strong className="text-black">{quote.createdByName}</strong>
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Ligne de séparation classique noire avec accent orange */}
-                <div className="h-0.5 bg-black w-full relative">
-                  <div className="absolute left-0 top-0 h-1 bg-amber-500 w-28 -translate-y-[1px]" />
-                </div>
-
-                {/* 2. Bloc Destinataire / Client & Modalités */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                  <div className="p-3.5 border border-black bg-white space-y-1">
-                    <span className="text-[10px] uppercase font-black tracking-wider text-black block pb-1 border-b border-black">
-                      Destinataire / Client
-                    </span>
-                    <h3 className="font-black text-sm text-black pt-1">{quote.customerName}</h3>
-                    {quote.customerPhone && (
-                      <p className="text-neutral-800">Téléphone : {quote.customerPhone}</p>
-                    )}
-                    {quote.customerEmail && (
-                      <p className="text-neutral-800">Email : {quote.customerEmail}</p>
-                    )}
-                    <p className="text-neutral-600 text-[11px] pt-0.5">
-                      Compte Client : <strong className="text-black">{quote.customerId ? quote.customerId.slice(-6).toUpperCase() : 'COMPTOIR'}</strong>
-                    </p>
-                  </div>
-
-                  <div className="p-3.5 border border-black bg-white space-y-1">
-                    <span className="text-[10px] uppercase font-black tracking-wider text-black block pb-1 border-b border-black">
-                      Conditions de délivrance & Règlement
-                    </span>
-                    <p className="text-neutral-900 pt-1">
-                      Disponibilité : <strong className="text-black">En stock immédiat à {quote.warehouseName}</strong>
-                    </p>
-                    <p className="text-neutral-900">
-                      Règlement : <strong className="text-black">Virement, Chèque, Espèces, Wave ou Orange Money</strong>
-                    </p>
-                    <p className="text-neutral-900">
-                      Délai d'enlèvement : <strong className="text-black">Sous 48 heures ouvrées après validation</strong>
-                    </p>
-                    <p className="text-neutral-600 text-[11px] pt-0.5">
-                      Statut de l'offre : <strong className="font-mono text-black font-bold">{quote.status}</strong>
-                    </p>
-                  </div>
-                </div>
-
-                {/* 3. Tableau Détaillé des Articles (Format A4 Noir & Blanc Structuré) */}
-                <div className="border-2 border-black overflow-hidden">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-black text-white font-black uppercase tracking-wider text-[10px]">
-                      <tr>
-                        <th className="py-2.5 px-3 w-8 text-center text-white">#</th>
-                        <th className="py-2.5 px-3 w-36">Référence</th>
-                        <th className="py-2.5 px-3">Désignation & Marque</th>
-                        <th className="py-2.5 px-3 text-center w-20">Qté</th>
-                        <th className="py-2.5 px-3 text-right w-28">P.U. (FCFA)</th>
-                        <th className="py-2.5 px-3 text-right w-20">Remise</th>
-                        <th className="py-2.5 px-3 text-right w-32">Total Net (FCFA)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-neutral-300">
-                      {quote.items.map((item, idx) => (
-                        <tr key={item.articleId} className="bg-white">
-                          <td className="py-2 px-3 text-center font-mono text-neutral-500 font-bold">
-                            {idx + 1}
-                          </td>
-                          <td className="py-2 px-3 font-mono font-black text-black">
-                            {item.mainReference}
-                          </td>
-                          <td className="py-2 px-3">
-                            <div className="font-bold text-black">{item.designation}</div>
-                            {item.brand && (
-                              <div className="text-[11px] text-neutral-600 font-medium">
-                                Marque : {item.brand}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-black">
-                            {item.quantity}{' '}
-                            <span className="text-[10px] font-normal text-neutral-600">{item.unit}</span>
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono text-black tabular-nums">
-                            {formatFCFA(item.unitPrice)}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono text-black">
-                            {item.discountPercent > 0 ? (
-                              <span className="font-bold">-{item.discountPercent}%</span>
-                            ) : (
-                              '-'
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono font-black text-black tabular-nums">
-                            {formatFCFA(item.totalLine)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* 4. Totaux & Arrêté Financier */}
-                <div className="flex flex-col sm:flex-row justify-between items-start gap-6 pt-1">
-                  {/* Gauche: Observations & Conditions */}
-                  <div className="flex-1 space-y-2 text-xs text-neutral-800">
-                    <div className="p-2.5 border border-black bg-white space-y-1">
-                      <span className="font-black uppercase tracking-wider text-black text-[10px] block">
-                        Conditions & Validité :
-                      </span>
-                      <p className="leading-relaxed">
-                        {quote.terms ||
-                          `Offre valable 30 jours à compter de la date d’émission. Les prix s’entendent départ magasin ${companyInfo.name || 'WKRLI'}. En cas d’acceptation, merci de retourner le présent document signé et revêtu du cachet de votre société.`}
-                      </p>
-                      {quote.notes && (
-                        <p className="text-[11px] text-neutral-600 italic pt-1 border-t border-neutral-300 mt-1">
-                          Observations : {quote.notes}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Mention légale d'arrêté */}
-                    <div className="border border-black p-3 bg-white">
-                      <span className="text-neutral-700">Arrêté le présent devis proforma à la somme de : </span>
-                      <strong className="block text-xs uppercase font-black text-black mt-1">
-                        {formatFCFA(quote.totalAmount)}
-                      </strong>
-                    </div>
-
-                    {companyInfo.bankInfo && (
-                      <div className="text-[11px] text-neutral-600 space-y-0.5">
-                        <p>Règlement bancaire / Mobile Money :</p>
-                        <p className="font-mono font-bold text-black">
-                          {companyInfo.bankInfo}
-                        </p>
+                          {quote.warehouseName && (
+                            <div className="flex sm:justify-end gap-2">
+                              <dt className="text-neutral-400">Magasin</dt>
+                              <dd className="font-medium text-[#111111]">{quote.warehouseName}</dd>
+                            </div>
+                          )}
+                        </dl>
                       </div>
-                    )}
-                  </div>
-
-                  {/* Droite: Tableau Récapitulatif Financier */}
-                  <div className="w-full sm:w-80 border-2 border-black text-xs shrink-0 bg-white">
-                    <div className="p-2 flex justify-between border-b border-black text-neutral-800">
-                      <span>Sous-total brut HT :</span>
-                      <span className="font-mono font-bold text-black tabular-nums">
-                        {formatFCFA(quote.subtotal)}
-                      </span>
                     </div>
 
-                    {quote.totalDiscount > 0 && (
-                      <div className="p-2 flex justify-between border-b border-black text-black font-semibold">
-                        <span>Remise commerciale :</span>
-                        <span className="font-mono tabular-nums">
-                          -{formatFCFA(quote.totalDiscount)}
-                        </span>
+                    {/* 2. Destinataire & Conditions */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 py-6 border-b border-neutral-100 text-xs">
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-semibold text-neutral-400">
+                          Destinataire
+                        </div>
+                        <div className="text-sm font-bold text-[#111111]">
+                          {quote.customerName}
+                        </div>
+                        {(quote.customerPhone || quote.customerEmail) && (
+                          <div className="text-neutral-600">
+                            {[quote.customerPhone, quote.customerEmail].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
                       </div>
-                    )}
 
-                    <div className="p-2 flex justify-between border-b border-black text-neutral-800">
-                      <span>Total Net HT :</span>
-                      <span className="font-mono font-bold text-black tabular-nums">
-                        {formatFCFA(quote.totalAmount)}
-                      </span>
+                      <div className="sm:text-right space-y-1">
+                        <div className="text-[11px] font-semibold text-neutral-400">
+                          Conseiller
+                        </div>
+                        <div className="font-medium text-[#111111]">{quote.createdByName}</div>
+                        <div className="text-neutral-500">
+                          Paiement : Espèces, Wave, Orange Money, Chèque ou Virement
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="p-2 flex justify-between border-b border-black text-neutral-600 text-[11px]">
-                      <span>TVA (Régime franchise) :</span>
-                      <span className="font-mono">Exonéré (0 FCFA)</span>
+                    {/* 3. Tableau des articles — ouvert & aéré */}
+                    <div className="pt-6">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b-2 border-[#111111] text-[11px] font-semibold text-neutral-500">
+                            <th className="py-2.5 pr-3 w-32">Référence</th>
+                            <th className="py-2.5 px-2">Désignation</th>
+                            <th className="py-2.5 px-2 text-right w-16">Qté</th>
+                            <th className="py-2.5 px-2 text-right w-28">P.U.</th>
+                            {hasItemDiscount && (
+                              <th className="py-2.5 px-2 text-right w-20">Remise</th>
+                            )}
+                            <th className="py-2.5 pl-3 text-right w-32">Montant</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-200">
+                          {quote.items.map((item) => (
+                            <tr key={item.articleId}>
+                              <td className="py-3 pr-3 font-mono font-semibold text-[#111111] align-top">
+                                {item.mainReference}
+                              </td>
+                              <td className="py-3 px-2 align-top">
+                                <div className="font-medium text-[#111111] leading-snug">
+                                  {item.designation}
+                                </div>
+                                {item.brand && (
+                                  <div className="text-[11px] text-neutral-500 mt-0.5">
+                                    {item.brand}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-2 text-right font-mono text-[#111111] tabular-nums align-top whitespace-nowrap">
+                                {item.quantity}
+                                {item.unit && (
+                                  <span className="text-[10px] text-neutral-400 ml-1">
+                                    {item.unit}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-2 text-right font-mono text-neutral-700 tabular-nums align-top whitespace-nowrap">
+                                {formatFCFA(item.unitPrice)}
+                              </td>
+                              {hasItemDiscount && (
+                                <td className="py-3 px-2 text-right font-mono text-neutral-600 tabular-nums align-top whitespace-nowrap">
+                                  {item.discountPercent > 0 ? `-${item.discountPercent}%` : '—'}
+                                </td>
+                              )}
+                              <td className="py-3 pl-3 text-right font-mono font-semibold text-[#111111] tabular-nums align-top whitespace-nowrap">
+                                {formatFCFA(item.totalLine)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
 
-                    {/* Grand Total Net à Payer : Blanc sur Noir */}
-                    <div className="p-3 bg-black text-white flex justify-between items-center">
-                      <span className="font-black text-xs uppercase text-white">
-                        Net à Payer (TTC) :
-                      </span>
-                      <span className="font-mono font-black text-lg text-white tabular-nums">
-                        {formatFCFA(quote.totalAmount)}
-                      </span>
+                    {/* 4. Totaux & Conditions */}
+                    <div className="mt-8 pt-6 border-t border-neutral-200 flex flex-col sm:flex-row justify-between items-start gap-8">
+                      <div className="flex-1 text-xs text-neutral-600 space-y-2 max-w-sm">
+                        <p className="leading-relaxed">
+                          {quote.terms ||
+                            `Offre valable 30 jours, départ magasin ${companyInfo.name || 'WKRLI'}.`}
+                        </p>
+                        {quote.notes && (
+                          <p className="text-neutral-500 italic">{quote.notes}</p>
+                        )}
+                      </div>
+
+                      <div className="w-full sm:w-72 text-xs space-y-2 shrink-0">
+                        {quote.totalDiscount > 0 && (
+                          <>
+                            <div className="flex justify-between text-neutral-600">
+                              <span>Sous-total</span>
+                              <span className="font-mono tabular-nums text-[#111111]">
+                                {formatFCFA(quote.subtotal)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between text-neutral-600">
+                              <span>Remise</span>
+                              <span className="font-mono tabular-nums text-[#111111]">
+                                -{formatFCFA(quote.totalDiscount)}
+                              </span>
+                            </div>
+                          </>
+                        )}
+
+                        <div className="pt-2.5 mt-2 border-t-2 border-[#111111] flex justify-between items-baseline">
+                          <span className="text-xs font-bold uppercase tracking-wide text-[#111111]">
+                            Total Proforma
+                          </span>
+                          <span className="font-mono font-bold text-lg text-[#111111] tabular-nums">
+                            {formatFCFA(quote.totalAmount)}
+                          </span>
+                        </div>
+                      </div>
                     </div>
+
+                    {/* 5. Signatures légères */}
+                    <div className="mt-14 grid grid-cols-2 gap-12 text-xs text-neutral-500">
+                      <div className="space-y-12">
+                        <div className="font-medium text-neutral-600">
+                          Bon pour accord (Client)
+                        </div>
+                        <div className="border-b border-neutral-300 w-48" />
+                      </div>
+                      <div className="space-y-12 sm:text-right flex flex-col sm:items-end">
+                        <div className="font-medium text-neutral-600">
+                          Pour {companyInfo.name}
+                        </div>
+                        <div className="border-b border-neutral-300 w-48" />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 6. Pied de page discret */}
+                  <div className="mt-10 pt-4 border-t border-neutral-200 text-center text-[10px] text-neutral-500 space-y-1">
+                    <p>
+                      {[
+                        companyInfo.name,
+                        companyInfo.ninea ? `NINEA ${companyInfo.ninea}` : '',
+                        companyInfo.rc ? `RC ${companyInfo.rc}` : '',
+                        companyInfo.bankInfo || '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                    <p className="text-neutral-400">
+                      {companyInfo.invoiceFooter || 'Offre proforma valable 30 jours.'}
+                    </p>
                   </div>
                 </div>
-
-                {/* 5. Cadres Signatures & Cachets */}
-                <div className="pt-4 grid grid-cols-2 gap-6 text-xs">
-                  <div className="p-3.5 border border-black h-28 flex flex-col justify-between bg-white">
-                    <span className="font-black text-black uppercase text-[11px]">
-                      Bon pour Accord & Mention « Bon pour commande »
-                    </span>
-                    <span className="text-[10px] text-neutral-500 italic">
-                      Date, Nom, Signature et Cachet du Client
-                    </span>
-                  </div>
-
-                  <div className="p-3.5 border border-black h-28 flex flex-col justify-between bg-white">
-                    <div className="flex items-center justify-between">
-                      <span className="font-black text-black uppercase text-[11px]">Pour {companyInfo.name}</span>
-                      <span className="text-[10px] font-mono font-semibold text-neutral-700">
-                        Direction Commerciale
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-neutral-700">
-                      Conseiller : <span className="font-bold text-black">{quote.createdByName}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* 6. Bas de Page Légal A4 */}
-              <div className="pt-5 border-t border-black text-center text-[10px] text-neutral-600 space-y-0.5">
-                <p className="font-semibold text-black">
-                  {companyInfo.name}
-                  {companyInfo.capital ? ` · Capital de ${companyInfo.capital}` : ''}
-                  {companyInfo.ninea ? ` · NINEA : ${companyInfo.ninea}` : ''}
-                  {companyInfo.rc ? ` · RC : ${companyInfo.rc}` : ''}
-                </p>
-                <p>
-                  {companyInfo.invoiceFooter || 'Offre proforma valable 30 jours'} · Page 1/1
-                </p>
-              </div>
-            </div>
+              );
+            })()
           ) : (
             /* ============================================================== */
             /* MODÈLE TICKET COMPACT (80mm)                                  */

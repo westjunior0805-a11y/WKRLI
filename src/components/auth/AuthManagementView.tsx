@@ -894,79 +894,63 @@ export const AuthManagementView: React.FC = () => {
               </div>
 
               {/* Miniature A4 Header Preview */}
-              <div className="p-5 bg-white border-2 border-black text-black space-y-4 shadow-xs">
-                <div className="flex items-start justify-between gap-3">
+              <div className="p-5 bg-white border border-neutral-200 rounded-lg text-[#111111] space-y-4 shadow-2xs">
+                <div className="flex items-start justify-between gap-4 pb-4 border-b border-neutral-200">
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2.5">
-                      {companyForm.logoUrl ? (
+                      {companyForm.logoUrl && (
                         <img
                           src={companyForm.logoUrl}
                           alt={companyForm.name}
-                          className="w-10 h-10 object-contain border border-neutral-300 bg-white p-0.5 shrink-0"
+                          className="h-9 w-auto max-w-[96px] object-contain shrink-0"
                         />
-                      ) : (
-                        <div className="w-10 h-10 bg-black text-amber-500 border border-amber-500 font-black text-sm flex items-center justify-center shrink-0">
-                          {companyForm.shortName || companyForm.name?.slice(0, 5) || 'WKRLI'}
-                        </div>
                       )}
                       <div>
-                        <h4 className="text-base font-black tracking-tight text-amber-500 uppercase leading-none">
-                          {companyForm.name || 'NOM DE VOTRE ENTREPRISE'}
+                        <h4 className="text-sm font-bold tracking-tight text-[#111111] leading-tight">
+                          {companyForm.name || 'Nom de votre entreprise'}
                         </h4>
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-800 mt-1">
-                          {companyForm.slogan || 'Activité de votre entreprise'}
-                        </p>
+                        {companyForm.slogan && (
+                          <p className="text-[10px] text-neutral-500 mt-0.5">
+                            {companyForm.slogan}
+                          </p>
+                        )}
                       </div>
                     </div>
 
-                    <div className="text-[11px] text-neutral-800 space-y-0.5 pt-1">
-                      <p>{companyForm.address}</p>
-                      <p>
-                        Tél : {companyForm.phone}
-                        {companyForm.email ? ` · ${companyForm.email}` : ''}
-                      </p>
-                      {(companyForm.ninea || companyForm.rc) && (
-                        <p className="font-mono text-[10px] text-neutral-700">
-                          {companyForm.ninea && (
-                            <>
-                              NINEA : <strong>{companyForm.ninea}</strong>
-                            </>
-                          )}
-                          {companyForm.ninea && companyForm.rc && ' · '}
-                          {companyForm.rc && (
-                            <>
-                              RC : <strong>{companyForm.rc}</strong>
-                            </>
-                          )}
+                    <div className="text-[10px] text-neutral-600 space-y-0.5 pt-1">
+                      {companyForm.address && <p>{companyForm.address}</p>}
+                      {(companyForm.phone || companyForm.email) && (
+                        <p>
+                          {[companyForm.phone, companyForm.email].filter(Boolean).join(' · ')}
                         </p>
                       )}
                     </div>
                   </div>
 
                   <div className="text-right shrink-0">
-                    <div className="text-xl font-black uppercase tracking-tight text-amber-500 font-mono leading-none">
+                    <div className="text-base font-bold tracking-tight text-[#111111] leading-none">
                       FACTURE
                     </div>
-                    <div className="text-[9px] font-black uppercase tracking-widest text-black mt-0.5">
-                      DE VENTE
+                    <div className="text-[11px] font-mono font-bold text-amber-700 mt-1">
+                      N° FAC-0001
                     </div>
                   </div>
                 </div>
 
-                <div className="h-0.5 bg-black w-full relative">
-                  <div className="absolute left-0 top-0 h-1 bg-amber-500 w-20 -translate-y-[1px]" />
-                </div>
-
-                <div className="pt-2 border-t border-neutral-200 text-center text-[9px] text-neutral-600 space-y-0.5">
-                  <p className="font-semibold text-black">
-                    {companyForm.name}
-                    {companyForm.ninea ? ` · NINEA : ${companyForm.ninea}` : ''}
-                    {companyForm.rc ? ` · RC : ${companyForm.rc}` : ''}
+                <div className="pt-1 text-center text-[9px] text-neutral-500 space-y-0.5">
+                  <p>
+                    {[
+                      companyForm.name,
+                      companyForm.ninea ? `NINEA ${companyForm.ninea}` : '',
+                      companyForm.rc ? `RC ${companyForm.rc}` : '',
+                      companyForm.bankInfo || '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </p>
-                  {companyForm.bankInfo && (
-                    <p className="font-mono text-neutral-700">{companyForm.bankInfo}</p>
-                  )}
-                  <p className="italic">{companyForm.invoiceFooter}</p>
+                  <p className="text-neutral-400">
+                    {companyForm.invoiceFooter || 'Merci pour votre confiance.'}
+                  </p>
                 </div>
               </div>
             </div>
