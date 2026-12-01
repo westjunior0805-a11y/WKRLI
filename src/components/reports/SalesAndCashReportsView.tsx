@@ -376,11 +376,18 @@ export const SalesAndCashReportsView: React.FC = () => {
       if (m.type !== 'ACOMPTE_CLIENT' && m.type !== 'REGLEMENT_CREANCE') return;
       if (m.direction !== 'IN' || (Number(m.amount) || 0) <= 0) return;
       if (m.documentRef && recordedIds.has(m.documentRef)) return;
-      const cust = m.customerId ? customers.find((c) => c.id === m.customerId) : undefined;
+      const cust =
+        (m.customerId ? customers.find((c) => c.id === m.customerId) : undefined) ||
+        customers.find(
+          (c) =>
+            c.name &&
+            c.name.trim().length >= 3 &&
+            (m.reason || '').toLowerCase().includes(c.name.trim().toLowerCase())
+        );
       allOrphans.push({
         id: m.documentRef || m.id,
         date: m.date,
-        customerId: m.customerId,
+        customerId: m.customerId || cust?.id,
         customerName: cust?.name || m.reason,
         paymentType: m.type === 'ACOMPTE_CLIENT' ? 'ACOMPTE_CLIENT' : 'REGLEMENT_CREANCE',
         cashSessionId: m.cashSessionId,
@@ -1566,7 +1573,13 @@ export const SalesAndCashReportsView: React.FC = () => {
                               <div className={`text-xs font-bold mt-0.5 ${
                                 isFullyPaid ? 'text-emerald-700' : 'text-rose-700'
                               }`}>
-                                {isFullyPaid ? 'Payé' : `Reste ${formatFCFA(creditInfo.effectiveRemainingDue)}`}
+                                {isFullyPaid
+                                  ? creditInfo.allocatedSettlement > 0
+                                    ? 'Crédit soldé'
+                                    : 'Payé'
+                                  : creditInfo.effectivePaid > 0
+                                  ? `Partiel · Reste ${formatFCFA(creditInfo.effectiveRemainingDue)}`
+                                  : `Reste ${formatFCFA(creditInfo.effectiveRemainingDue)}`}
                               </div>
                             </div>
                           </div>
@@ -1669,14 +1682,34 @@ export const SalesAndCashReportsView: React.FC = () => {
                             {/* Settlement Status */}
                             <td className="py-2.5 px-2 text-center">
                               {isFullyPaid ? (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 max-w-full truncate">
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 max-w-full truncate"
+                                  title={
+                                    creditInfo.allocatedSettlement > 0
+                                      ? `Crédit initial de ${formatFCFA(creditInfo.initialCreditGranted)} soldé par règlement client`
+                                      : 'Payé intégralement lors de la vente'
+                                  }
+                                >
                                   <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
-                                  <span className="truncate">Payé</span>
+                                  <span className="truncate">
+                                    {creditInfo.allocatedSettlement > 0 ? 'Soldé' : 'Payé'}
+                                  </span>
                                 </span>
                               ) : (
                                 <div className="inline-flex flex-col items-center max-w-full">
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-300">
-                                    <span>Crédit</span>
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                      creditInfo.effectivePaid > 0
+                                        ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                        : 'bg-rose-50 text-rose-800 border-rose-200'
+                                    }`}
+                                    title={
+                                      creditInfo.effectivePaid > 0
+                                        ? `Déjà réglé : ${formatFCFA(creditInfo.effectivePaid)} sur ${formatFCFA(creditInfo.netSaleAmount)}`
+                                        : 'Aucun versement enregistré sur cette vente'
+                                    }
+                                  >
+                                    <span>{creditInfo.effectivePaid > 0 ? 'Partiel' : 'Crédit'}</span>
                                   </span>
                                   <span className="text-[10px] font-mono font-bold text-rose-600 mt-0.5 truncate">
                                     {formatFCFA(creditInfo.effectiveRemainingDue)}

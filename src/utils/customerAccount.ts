@@ -383,8 +383,24 @@ export function computeEffectiveSaleCreditMap(
 ): Map<string, EffectiveSaleCreditInfo> {
   const result = new Map<string, EffectiveSaleCreditInfo>();
   const customerById = new Map<string, Customer>();
+  const customerIdsByNormalizedName = new Map<string, string[]>();
+
+  const normalizeName = (str?: string) =>
+    (str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toLowerCase();
+
   (customers || []).forEach((c) => {
-    if (c?.id) customerById.set(c.id, c);
+    if (!c?.id) return;
+    customerById.set(c.id, c);
+    const norm = normalizeName(c.name);
+    if (norm) {
+      const list = customerIdsByNormalizedName.get(norm) || [];
+      list.push(c.id);
+      customerIdsByNormalizedName.set(norm, list);
+    }
   });
 
   // 1. Calcul de base pour toutes les ventes + regroupement des ventes à crédit par client
@@ -405,6 +421,12 @@ export function computeEffectiveSaleCreditMap(
         effectiveRemainingDue: 0,
         effectivePaymentStatus: 'PAID',
       });
+      // Une vente REFUNDED en AVOIR_CLIENT génère un avoir utilisable sur les autres créances (cohérent avec getCustomerCreditSummary)
+      if (s.status === 'REFUNDED' && s.customerId) {
+        const list = nonCreditSalesByCustomer.get(s.customerId) || [];
+        list.push(s);
+        nonCreditSalesByCustomer.set(s.customerId, list);
+      }
       continue;
     }
 
@@ -430,39 +452,99 @@ export function computeEffectiveSaleCreditMap(
     };
     result.set(s.id, baseInfo);
 
-    if (s.customerId) {
+    const resolvedCustomerId =
+      s.customerId ||
+      (() => {
+        const matches = customerIdsByNormalizedName.get(normalizeName(s.customerName));
+        return matches && matches.length === 1 ? matches[0] : undefined;
+      })();
+
+    if (resolvedCustomerId) {
       if (isCreditPurchase(s)) {
-        const list = creditSalesByCustomer.get(s.customerId) || [];
+        const list = creditSalesByCustomer.get(resolvedCustomerId) || [];
         list.push(s);
-        creditSalesByCustomer.set(s.customerId, list);
+        creditSalesByCustomer.set(resolvedCustomerId, list);
       } else {
-        const list = nonCreditSalesByCustomer.get(s.customerId) || [];
+        const list = nonCreditSalesByCustomer.get(resolvedCustomerId) || [];
         list.push(s);
-        nonCreditSalesByCustomer.set(s.customerId, list);
+        nonCreditSalesByCustomer.set(resolvedCustomerId, list);
       }
     }
   }
 
-  // 2. Agréger les acomptes / règlements autonomes (!p.saleId) par client
-  const standalonePaymentsByCustomer = new Map<string, number>();
+  // 2. Collecter les acomptes / règlements autonomes (!p.saleId) par client (avec repli par nom exact unique si customerId manquant)
+  const standalonePaymentRecordsByCustomer = new Map<string, PaymentRecord[]>();
   for (const p of payments || []) {
-    if (!p || p.saleId || !p.customerId) continue;
+    if (!p || p.saleId) continue;
     const amt = Number(p.amount) || 0;
     if (amt <= 0) continue;
-    standalonePaymentsByCustomer.set(
-      p.customerId,
-      (standalonePaymentsByCustomer.get(p.customerId) || 0) + amt
-    );
+
+    let targetCustomerId = p.customerId;
+    if (!targetCustomerId && p.customerName) {
+      const matches = customerIdsByNormalizedName.get(normalizeName(p.customerName));
+      if (matches && matches.length === 1) {
+        targetCustomerId = matches[0];
+      }
+    }
+    if (!targetCustomerId) continue;
+
+    const list = standalonePaymentRecordsByCustomer.get(targetCustomerId) || [];
+    list.push(p);
+    standalonePaymentRecordsByCustomer.set(targetCustomerId, list);
   }
 
-  // 3. Imputation FIFO pour chaque client ayant au moins une vente à crédit
+  // 3. Imputation ciblée (si référence/note mentionne explicitement un N° de reçu) puis FIFO pour chaque client
   for (const [customerId, custCreditSales] of creditSalesByCustomer.entries()) {
     const customer = customerById.get(customerId);
+    const custStandalonePayments = standalonePaymentRecordsByCustomer.get(customerId) || [];
 
-    // Somme des acomptes/règlements autonomes
-    let standalonePool = standalonePaymentsByCustomer.get(customerId) || 0;
+    // Construire un index rapide pour détecter les règlements ciblant explicitement une facture (par receiptNumber ou id)
+    const remainingToAllocateBySaleId = new Map<string, number>();
+    for (const s of custCreditSales) {
+      const info = result.get(s.id);
+      if (info && info.initialCreditGranted > 0) {
+        remainingToAllocateBySaleId.set(s.id, info.initialCreditGranted);
+      }
+    }
 
-    // Ajouter les avoirs clients (AVOIR_CLIENT) issus des ventes hors crédit (cohérent avec getCustomerCreditSummary)
+    const allocatedBySaleId = new Map<string, number>();
+    let generalPool = 0;
+
+    // Passe A : règlements autonomes citant explicitement une facture -> imputés en priorité sur cette facture
+    for (const p of custStandalonePayments) {
+      let amt = Number(p.amount) || 0;
+      if (amt <= 0) continue;
+
+      const haystack = `${p.reference || ''} ${p.notes || ''}`.toUpperCase();
+      if (haystack.trim()) {
+        const matchedSale = custCreditSales.find((s) => {
+          const rem = remainingToAllocateBySaleId.get(s.id) || 0;
+          if (rem <= 0) return false;
+          const rec = (s.receiptNumber || '').trim().toUpperCase();
+          const sid = (s.id || '').trim().toUpperCase();
+          return (rec.length >= 4 && haystack.includes(rec)) || (sid.length >= 4 && haystack.includes(sid));
+        });
+
+        if (matchedSale) {
+          const rem = remainingToAllocateBySaleId.get(matchedSale.id) || 0;
+          const directAlloc = Math.min(rem, amt);
+          if (directAlloc > 0) {
+            allocatedBySaleId.set(
+              matchedSale.id,
+              (allocatedBySaleId.get(matchedSale.id) || 0) + directAlloc
+            );
+            remainingToAllocateBySaleId.set(matchedSale.id, rem - directAlloc);
+            amt -= directAlloc;
+          }
+        }
+      }
+
+      if (amt > 0) {
+        generalPool += amt;
+      }
+    }
+
+    // Ajouter les avoirs clients (AVOIR_CLIENT) issus des ventes hors crédit (y compris ventes 100% REFUNDED en avoir)
     const nonCreditSales = nonCreditSalesByCustomer.get(customerId) || [];
     for (const s of nonCreditSales) {
       for (const ret of s.returns || []) {
@@ -472,7 +554,7 @@ export function computeEffectiveSaleCreditMap(
             ? Number(ret.cashRefunded) || 0
             : Math.max(0, (Number(ret.totalRefundAmount) || 0) - (Number(ret.debtDeducted) || 0));
         if (avoirSurplus > 0) {
-          standalonePool += avoirSurplus;
+          generalPool += avoirSurplus;
         }
       }
     }
@@ -482,40 +564,50 @@ export function computeEffectiveSaleCreditMap(
       const netAmt = getNetSaleAmount(s);
       const rawPaid = Math.max(0, Number(s.totalPaid) || 0);
       if (rawPaid > netAmt) {
-        standalonePool += rawPaid - netAmt;
+        generalPool += rawPaid - netAmt;
       }
     }
 
-    // Tenir compte des ajustements manuels de dette (solde antérieur positif réglé en priorité, ou remise négative réduisant la dette)
+    // Tenir compte des ajustements manuels de dette (solde antérieur positif réglé en priorité sur le pool général, ou remise négative réduisant la dette)
     const totalAdjustments = (customer?.debtAdjustments || []).reduce(
       (sum, adj) => sum + (Number(adj.amount) || 0),
       0
     );
 
-    let poolForSales = standalonePool;
+    let poolForSales = generalPool;
     if (totalAdjustments > 0) {
-      const settledOnAdjustments = Math.min(totalAdjustments, standalonePool);
-      poolForSales = Math.max(0, standalonePool - settledOnAdjustments);
+      const settledOnAdjustments = Math.min(totalAdjustments, generalPool);
+      poolForSales = Math.max(0, generalPool - settledOnAdjustments);
     } else if (totalAdjustments < 0) {
-      poolForSales = standalonePool + Math.abs(totalAdjustments);
+      poolForSales = generalPool + Math.abs(totalAdjustments);
     }
 
-    if (poolForSales <= 0) continue;
+    // Passe B : imputer le reste du pool en ordre chronologique FIFO (plus ancienne vente à crédit réglée en premier)
+    if (poolForSales > 0) {
+      const sortedCreditSales = [...custCreditSales].sort((a, b) => {
+        const diff = new Date(a.date).getTime() - new Date(b.date).getTime();
+        if (diff !== 0) return diff;
+        return (a.id || '').localeCompare(b.id || '');
+      });
 
-    // Ordre chronologique FIFO (plus ancienne vente à crédit réglée en premier)
-    const sortedCreditSales = [...custCreditSales].sort((a, b) => {
-      const diff = new Date(a.date).getTime() - new Date(b.date).getTime();
-      if (diff !== 0) return diff;
-      return (a.id || '').localeCompare(b.id || '');
-    });
+      for (const s of sortedCreditSales) {
+        if (poolForSales <= 0) break;
+        const rem = remainingToAllocateBySaleId.get(s.id) || 0;
+        if (rem <= 0) continue;
 
-    for (const s of sortedCreditSales) {
-      if (poolForSales <= 0) break;
+        const fifoAlloc = Math.min(rem, poolForSales);
+        poolForSales -= fifoAlloc;
+        allocatedBySaleId.set(s.id, (allocatedBySaleId.get(s.id) || 0) + fifoAlloc);
+        remainingToAllocateBySaleId.set(s.id, rem - fifoAlloc);
+      }
+    }
+
+    // Appliquer les allocations finales à chaque vente à crédit du client
+    for (const s of custCreditSales) {
+      const allocatedSettlement = allocatedBySaleId.get(s.id) || 0;
+      if (allocatedSettlement <= 0) continue;
       const info = result.get(s.id);
-      if (!info || info.initialCreditGranted <= 0) continue;
-
-      const allocatedSettlement = Math.min(info.initialCreditGranted, poolForSales);
-      poolForSales -= allocatedSettlement;
+      if (!info) continue;
 
       const effectivePaid = info.paidAtSale + allocatedSettlement;
       const effectiveRemainingDue = Math.max(0, info.initialCreditGranted - allocatedSettlement);
