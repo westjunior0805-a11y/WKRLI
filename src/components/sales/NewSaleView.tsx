@@ -62,6 +62,37 @@ import { NumericInput } from '../common/NumericInput';
 import { VoiceSearchButton } from '../common/VoiceSearchButton';
 import { OrderStatusBadge } from '../common/OrderStatusBadge';
 
+function getCompatibleMachinesDisplay(art: Article): string[] {
+  const coveredModels = new Set<string>();
+  const labels: string[] = [];
+  const seenLabels = new Set<string>();
+
+  for (const app of art.machineApplications || []) {
+    const model = app.model?.trim();
+    if (!model) continue;
+    const prefix = app.serialPrefix?.trim();
+    const label = prefix ? `${model} (${prefix})` : model;
+    const labelKey = label.toUpperCase();
+    coveredModels.add(model.toUpperCase());
+    coveredModels.add(labelKey);
+    if (!seenLabels.has(labelKey)) {
+      seenLabels.add(labelKey);
+      labels.push(label);
+    }
+  }
+
+  for (const raw of art.compatibleMachines || []) {
+    const clean = raw?.trim();
+    if (!clean) continue;
+    const key = clean.toUpperCase();
+    if (coveredModels.has(key) || seenLabels.has(key)) continue;
+    seenLabels.add(key);
+    labels.push(clean);
+  }
+
+  return labels;
+}
+
 interface CartItem {
   article: Article;
   quantity: number;
@@ -1810,6 +1841,10 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                 const saleStats = salesStatsByArticleId.get(art.id);
                 const saleCount = saleStats?.saleCount || 0;
                 const soldQty = saleStats?.totalQtySold || 0;
+                const cleanMachines = getCompatibleMachinesDisplay(art);
+                const cleanEquivalents = (art.equivalentReferences || [])
+                  .map((ref) => ref?.trim())
+                  .filter((ref): ref is string => Boolean(ref));
 
                 return (
                   <div
@@ -1819,8 +1854,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                     }`}
                   >
                     {/* En-tête éditorial */}
-                    <div className="flex flex-wrap items-start sm:items-end justify-between gap-2.5 sm:gap-4">
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-start justify-between gap-2.5 sm:gap-4">
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
                         {showProductImages && (
                           <div
                             onClick={(e) => {
@@ -1871,6 +1906,37 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                           >
                             {art.designation}
                           </h3>
+                          {cleanMachines.length > 0 && (
+                            <div
+                              className="flex items-baseline gap-1.5 flex-wrap mt-1 text-[11px] text-[#595959]"
+                              title={`Engins compatibles : ${cleanMachines.join(', ')}`}
+                            >
+                              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-[#595959] shrink-0">
+                                Engins :
+                              </span>
+                              <span className="text-[11px] font-medium text-[#333333]">
+                                {cleanMachines.slice(0, 6).join(' · ')}
+                                {cleanMachines.length > 6 && (
+                                  <span className="font-mono text-[10px] text-[#7A5C00] font-bold ml-1">
+                                    +{cleanMachines.length - 6}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                          )}
+                          {cleanEquivalents.length > 0 && (
+                            <div
+                              className="flex items-baseline gap-1.5 flex-wrap mt-0.5 text-[11px] text-[#595959]"
+                              title={`Équivalences : ${cleanEquivalents.join(', ')}`}
+                            >
+                              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-[#7A5C00] shrink-0">
+                                Équiv. :
+                              </span>
+                              <span className="font-mono text-[11px] text-[#333333] break-all sm:break-normal">
+                                {cleanEquivalents.join(' · ')}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -2426,6 +2492,10 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                         const saleStats = salesStatsByArticleId.get(art.id);
                         const saleCount = saleStats?.saleCount || 0;
                         const soldQty = saleStats?.totalQtySold || 0;
+                        const cleanMachines = getCompatibleMachinesDisplay(art);
+                        const cleanEquivalents = (art.equivalentReferences || [])
+                          .map((ref) => ref?.trim())
+                          .filter((ref): ref is string => Boolean(ref));
 
                         return (
                           <div
@@ -2489,6 +2559,33 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                                 </button>
                               </div>
                             </div>
+
+                            {(cleanMachines.length > 0 || cleanEquivalents.length > 0) && (
+                              <div className="space-y-0.5 text-[11px] text-[#595959]">
+                                {cleanMachines.length > 0 && (
+                                  <p
+                                    className="text-[11px] text-[#333333] truncate"
+                                    title={`Engins compatibles : ${cleanMachines.join(', ')}`}
+                                  >
+                                    <span className="font-mono text-[10px] font-bold uppercase tracking-[0.05em] text-[#595959] mr-1">
+                                      Engins :
+                                    </span>
+                                    {cleanMachines.join(' · ')}
+                                  </p>
+                                )}
+                                {cleanEquivalents.length > 0 && (
+                                  <p
+                                    className="font-mono text-[10px] text-[#333333] truncate"
+                                    title={`Équivalences : ${cleanEquivalents.join(', ')}`}
+                                  >
+                                    <span className="font-bold uppercase tracking-[0.05em] text-[#7A5C00] mr-1">
+                                      Équiv. :
+                                    </span>
+                                    {cleanEquivalents.join(' · ')}
+                                  </p>
+                                )}
+                              </div>
+                            )}
 
                             {!isOutOfStock && (
                               <div className="space-y-1">
