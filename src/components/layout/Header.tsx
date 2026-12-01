@@ -112,6 +112,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Caisse du jour';
       case 'customers':
         return 'Clients & Créances';
+      case 'customer_loyalty':
+        return 'Politique & Fidélisation';
       case 'sales_reports':
         return 'Rapports Financiers';
       case 'catalog':

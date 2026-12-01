@@ -39,7 +39,13 @@ import {
   QuoteStatus,
   CreateInventoryOptions,
   ReplenishmentQueueItem,
+  LoyaltyPolicyConfig,
 } from '../types';
+import {
+  DEFAULT_LOYALTY_POLICY,
+  getEffectiveLoyaltyPolicy,
+  normalizeLoyaltyPolicy,
+} from '../utils/customerLoyalty';
 import {
   getCustomerCreditSummary,
   getNetSaleAmount,
@@ -192,6 +198,9 @@ interface StockContextType {
   companyInfo: CompanyInfo;
   updateCompanyInfo: (updates: Partial<CompanyInfo>) => void;
   resetCompanyInfo: () => void;
+  loyaltyPolicy: LoyaltyPolicyConfig;
+  updateLoyaltyPolicy: (updates: Partial<LoyaltyPolicyConfig>) => void;
+  resetLoyaltyPolicy: () => void;
   loginWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
   registerWithEmail: (name: string, email: string, pass: string, role?: UserRole) => Promise<void>;
@@ -1605,6 +1614,44 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     safeSetLocalStorage('company_info', resetVal);
     saveCompanyInfoToFirebase(resetVal).catch(console.warn);
   }, []);
+
+  const loyaltyPolicy = useMemo(
+    () => getEffectiveLoyaltyPolicy(companyInfo),
+    [companyInfo]
+  );
+
+  const updateLoyaltyPolicy = useCallback(
+    (updates: Partial<LoyaltyPolicyConfig>) => {
+      setCompanyInfo((prev) => {
+        const currentPolicy = getEffectiveLoyaltyPolicy(prev);
+        const mergedPolicy = normalizeLoyaltyPolicy({
+          ...currentPolicy,
+          ...updates,
+          tiers: updates.tiers
+            ? {
+                STANDARD: { ...currentPolicy.tiers.STANDARD, ...(updates.tiers.STANDARD || {}) },
+                SILVER: { ...currentPolicy.tiers.SILVER, ...(updates.tiers.SILVER || {}) },
+                GOLD: { ...currentPolicy.tiers.GOLD, ...(updates.tiers.GOLD || {}) },
+              }
+            : currentPolicy.tiers,
+          updatedAt: new Date().toISOString(),
+        });
+        const next: CompanyInfo = {
+          ...prev,
+          loyaltyPolicy: mergedPolicy,
+          updatedAt: new Date().toISOString(),
+        };
+        safeSetLocalStorage('company_info', next);
+        saveCompanyInfoToFirebase(next).catch(console.warn);
+        return next;
+      });
+    },
+    []
+  );
+
+  const resetLoyaltyPolicy = useCallback(() => {
+    updateLoyaltyPolicy({ ...DEFAULT_LOYALTY_POLICY });
+  }, [updateLoyaltyPolicy]);
 
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string | null>(null);
 
@@ -12696,6 +12743,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         companyInfo,
         updateCompanyInfo,
         resetCompanyInfo,
+        loyaltyPolicy,
+        updateLoyaltyPolicy,
+        resetLoyaltyPolicy,
         loginWithGoogle,
         loginWithEmail,
         registerWithEmail,

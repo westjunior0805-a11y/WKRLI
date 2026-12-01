@@ -139,9 +139,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {
                 id: 'mod_customers',
                 defaultView: 'customers',
-                matchViews: ['customers'],
-                label: 'Clients & Créances',
-                subLabel: 'Comptes & règlements',
+                matchViews: ['customers', 'customer_loyalty'],
+                label: 'Clients & Fidélité',
+                subLabel: 'Comptes, créances & relances',
                 icon: Users,
                 count: customersWithDebtCount > 0 ? customersWithDebtCount : undefined,
                 countTone: 'amber' as const,

@@ -25,7 +25,12 @@ import { QuoteListView } from './components/quotes/QuoteListView';
 import { PurchaseOrderListView } from './components/orders/PurchaseOrderListView';
 import { CashRegisterView } from './components/cash/CashRegisterView';
 import { CustomerListView } from './components/customers/CustomerListView';
+import { CustomerLoyaltyView } from './components/customers/CustomerLoyaltyView';
 import { SalesAndCashReportsView } from './components/reports/SalesAndCashReportsView';
+import {
+  computeAllCustomersLoyalty,
+  getStaleQuotesToFollowUp,
+} from './utils/customerLoyalty';
 import { StockInModal } from './components/movements/StockInModal';
 import { StockOutModal } from './components/movements/StockOutModal';
 import { StockTransferModal } from './components/movements/StockTransferModal';
@@ -48,6 +53,8 @@ import {
   Database,
   Download,
   Store,
+  Users,
+  Award,
 } from 'lucide-react';
 
 interface ModuleSubTab {
@@ -62,6 +69,9 @@ function AppContent() {
     clearAllData,
     isAuthenticated,
     articles,
+    customers,
+    sales,
+    payments,
     quotes,
     cashSessions,
     warehouses,
@@ -71,6 +81,7 @@ function AppContent() {
     boutiqueWarehouseId,
     getBoutiqueMinThreshold,
     companyInfo,
+    loyaltyPolicy,
     currentPermissions,
   } = useStock();
 
@@ -348,8 +359,37 @@ function AppContent() {
       }).length
     : 0;
 
+  const loyaltyAlertsCount = React.useMemo(() => {
+    if (!loyaltyPolicy.enabled) return 0;
+    const map = computeAllCustomersLoyalty(customers, sales, payments, loyaltyPolicy);
+    let count = 0;
+    map.forEach((m) => {
+      if (m.isInactiveAlert || m.isOverCreditLimit) count += 1;
+    });
+    count += getStaleQuotesToFollowUp(quotes, loyaltyPolicy).length;
+    return count;
+  }, [customers, sales, payments, quotes, loyaltyPolicy]);
+
   // Determine if the active view belongs to a multi-tab module hub
   const getModuleSubTabs = (): { tabs: ModuleSubTab[]; rightAction?: React.ReactNode } | null => {
+    if (['customers', 'customer_loyalty'].includes(activeView)) {
+      return {
+        tabs: [
+          {
+            id: 'customers',
+            label: 'Répertoire & Créances',
+            icon: Users,
+            count: customers.length > 0 ? customers.length : undefined,
+          },
+          {
+            id: 'customer_loyalty',
+            label: 'Politique & Fidélisation',
+            icon: Award,
+            count: loyaltyAlertsCount > 0 ? loyaltyAlertsCount : undefined,
+          },
+        ],
+      };
+    }
     if (['sales_history', 'quotes', 'cash_register'].includes(activeView)) {
       return {
         tabs: [
@@ -564,6 +604,13 @@ function AppContent() {
             )}
             {activeView === 'cash_register' && <CashRegisterView />}
             {activeView === 'customers' && <CustomerListView />}
+            {activeView === 'customer_loyalty' && (
+              <CustomerLoyaltyView
+                onNavigateToCustomers={() => setActiveView('customers')}
+                onNavigateToQuotes={() => setActiveView('quotes')}
+                onNotify={(type, title, msg) => addToast(type, title, msg)}
+              />
+            )}
 
             {/* Catalogue, Stocks & Logistique */}
             {activeView === 'catalog' && (

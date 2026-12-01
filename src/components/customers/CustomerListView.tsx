@@ -1,8 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useStock, getNextCustomerCode } from '../../context/StockContext';
-import { Customer, PaymentMethod, PaymentRecord, Sale } from '../../types';
+import { Customer, CustomerMachine, LoyaltyTierId, PaymentMethod, PaymentRecord, Sale } from '../../types';
 import { formatFCFA, formatDate, exportToCSV } from '../../utils/formatters';
 import { getCustomerCreditSummary, getNetSaleAmount } from '../../utils/customerAccount';
+import {
+  computeAllCustomersLoyalty,
+  getTierVisualMeta,
+} from '../../utils/customerLoyalty';
 import { fuzzyFilter } from '../../utils/fuzzySearch';
 import {
   Plus,
@@ -18,6 +22,8 @@ import {
   Trash2,
   Calendar,
   SlidersHorizontal,
+  Wrench,
+  Phone,
 } from 'lucide-react';
 import { ReceiptModal } from '../sales/ReceiptModal';
 import { PaymentReceiptModal } from './PaymentReceiptModal';
@@ -70,11 +76,15 @@ export const CustomerListView: React.FC = () => {
     deleteCustomerPayment,
     adjustCustomerDebt,
     deleteCustomerDebtAdjustment,
+    loyaltyPolicy,
     currentUser,
   } = useStock();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterDebtOnly, setFilterDebtOnly] = useState(false);
+  const [loyaltyFilter, setLoyaltyFilter] = useState<
+    'ALL' | 'GOLD' | 'SILVER' | 'STANDARD' | 'INACTIVE' | 'OVER_LIMIT'
+  >('ALL');
   const [sortField, setSortField] = useState<CustomerSortField>('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -98,6 +108,9 @@ export const CustomerListView: React.FC = () => {
   const [customerAddress, setCustomerAddress] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   const [creditLimit, setCreditLimit] = useState<number>(1000000);
+  const [manualTier, setManualTier] = useState<'AUTO' | LoyaltyTierId>('AUTO');
+  const [customDiscountInput, setCustomDiscountInput] = useState<string>('');
+  const [paymentTermsInput, setPaymentTermsInput] = useState<string>('');
   const [initialDebtInput, setInitialDebtInput] = useState<number>(0);
   const [customerNotes, setCustomerNotes] = useState('');
   const [formError, setFormError] = useState('');
@@ -147,8 +160,14 @@ export const CustomerListView: React.FC = () => {
   const inspectingCustomer = inspectingCustomerState
     ? customers.find((c) => c.id === inspectingCustomerState.id) || inspectingCustomerState
     : null;
-  const [activeHistoryTab, setActiveHistoryTab] = useState<'SALES' | 'PAYMENTS'>('SALES');
+  const [activeHistoryTab, setActiveHistoryTab] = useState<'SALES' | 'PAYMENTS' | 'MACHINES'>('SALES');
   const [viewingReceiptSale, setViewingReceiptSale] = useState<Sale | null>(null);
+
+  // Add machine form inside customer drawer
+  const [newMachineBrand, setNewMachineBrand] = useState('');
+  const [newMachineModel, setNewMachineModel] = useState('');
+  const [newMachineSerial, setNewMachineSerial] = useState('');
+  const [newMachineNotes, setNewMachineNotes] = useState('');
 
   // Precompute credit summary for every customer:
   // Montant de la créance = Somme des achats (à crédit, hors achats payés directement) - Somme des acomptes
@@ -160,12 +179,30 @@ export const CustomerListView: React.FC = () => {
     return map;
   }, [customers, sales, payments]);
 
+  // Precompute loyalty metrics for every customer
+  const customerLoyaltyMap = useMemo(
+    () => computeAllCustomersLoyalty(customers, sales, payments, loyaltyPolicy),
+    [customers, sales, payments, loyaltyPolicy]
+  );
+
   // Filtered customer list with Fuzzy Search
   const filteredCustomers = useMemo(() => {
     const base = customers.filter((c) => {
       const summary = customerSummaryMap.get(c.id);
       const creance = summary ? summary.creance : 0;
       if (filterDebtOnly && creance <= 0) return false;
+      if (loyaltyFilter !== 'ALL') {
+        const lm = customerLoyaltyMap.get(c.id);
+        if (!lm) return false;
+        if (loyaltyFilter === 'INACTIVE' && !lm.isInactiveAlert) return false;
+        if (loyaltyFilter === 'OVER_LIMIT' && !lm.isOverCreditLimit) return false;
+        if (
+          (loyaltyFilter === 'GOLD' || loyaltyFilter === 'SILVER' || loyaltyFilter === 'STANDARD') &&
+          lm.tierId !== loyaltyFilter
+        ) {
+          return false;
+        }
+      }
       return true;
     });
     const matched = fuzzyFilter(base, searchQuery, (c) => [
@@ -175,6 +212,7 @@ export const CustomerListView: React.FC = () => {
       c.address,
       c.email,
       c.notes,
+      ...(c.machines || []).map((m) => `${m.brand} ${m.model} ${m.serialNumber || ''}`),
     ]);
     return [...matched].sort((a, b) => {
       const sA = customerSummaryMap.get(a.id);
@@ -207,7 +245,7 @@ export const CustomerListView: React.FC = () => {
       }
       return sortDir === 'asc' ? cmp : -cmp;
     });
-  }, [customers, customerSummaryMap, filterDebtOnly, searchQuery, sortField, sortDir]);
+  }, [customers, customerSummaryMap, customerLoyaltyMap, filterDebtOnly, loyaltyFilter, searchQuery, sortField, sortDir]);
 
   const {
     currentPage,
@@ -253,6 +291,9 @@ export const CustomerListView: React.FC = () => {
     setCustomerAddress('');
     setCustomerEmail('');
     setCreditLimit(1000000);
+    setManualTier('AUTO');
+    setCustomDiscountInput('');
+    setPaymentTermsInput('');
     setInitialDebtInput(0);
     setCustomerNotes('');
     setFormError('');
@@ -267,6 +308,17 @@ export const CustomerListView: React.FC = () => {
     setCustomerAddress(c.address || '');
     setCustomerEmail(c.email || '');
     setCreditLimit(c.creditLimit || 0);
+    setManualTier(c.manualTier || 'AUTO');
+    setCustomDiscountInput(
+      c.customDiscountPercent !== undefined && c.customDiscountPercent !== null
+        ? String(c.customDiscountPercent)
+        : ''
+    );
+    setPaymentTermsInput(
+      c.paymentTermsDays !== undefined && c.paymentTermsDays !== null
+        ? String(c.paymentTermsDays)
+        : ''
+    );
     setInitialDebtInput(0);
     setCustomerNotes(c.notes || '');
     setFormError('');
@@ -286,6 +338,15 @@ export const CustomerListView: React.FC = () => {
       return;
     }
 
+    const parsedCustomDiscount =
+      customDiscountInput.trim() === ''
+        ? undefined
+        : Math.min(50, Math.max(0, Number(customDiscountInput) || 0));
+    const parsedPaymentTerms =
+      paymentTermsInput.trim() === ''
+        ? undefined
+        : Math.min(180, Math.max(0, Math.round(Number(paymentTermsInput) || 0)));
+
     if (editingCustomer) {
       const summary = customerSummaryMap.get(editingCustomer.id);
       const result = updateCustomer(editingCustomer.id, {
@@ -294,6 +355,9 @@ export const CustomerListView: React.FC = () => {
         address: customerAddress.trim() || undefined,
         email: customerEmail.trim() || undefined,
         creditLimit: Number(creditLimit) || 0,
+        manualTier,
+        customDiscountPercent: parsedCustomDiscount,
+        paymentTermsDays: parsedPaymentTerms,
         outstandingBalance: summary ? summary.creance : 0,
         depositBalance: summary ? summary.avanceDisponible : 0,
         notes: customerNotes.trim() || undefined,
@@ -313,6 +377,9 @@ export const CustomerListView: React.FC = () => {
         address: customerAddress.trim() || undefined,
         email: customerEmail.trim() || undefined,
         creditLimit: Number(creditLimit) || 0,
+        manualTier,
+        customDiscountPercent: parsedCustomDiscount,
+        paymentTermsDays: parsedPaymentTerms,
         outstandingBalance: initDebt,
         depositBalance: 0,
         debtAdjustments:
@@ -339,6 +406,39 @@ export const CustomerListView: React.FC = () => {
         setIsCustomerModalOpen(false);
       }
     }
+  };
+
+  const handleAddCustomerMachine = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspectingCustomer) return;
+    if (!newMachineBrand.trim() && !newMachineModel.trim()) return;
+    const nextMachine: CustomerMachine = {
+      id: `MCH-${Date.now().toString(36)}`,
+      brand: newMachineBrand.trim() || 'Caterpillar',
+      model: newMachineModel.trim(),
+      serialNumber: newMachineSerial.trim() || undefined,
+      notes: newMachineNotes.trim() || undefined,
+      addedAt: new Date().toISOString(),
+    };
+    const nextList = [nextMachine, ...(inspectingCustomer.machines || [])];
+    updateCustomer(inspectingCustomer.id, { machines: nextList });
+    setNewMachineBrand('');
+    setNewMachineModel('');
+    setNewMachineSerial('');
+    setNewMachineNotes('');
+  };
+
+  const handleRemoveCustomerMachine = (machineId: string) => {
+    if (!inspectingCustomer) return;
+    const nextList = (inspectingCustomer.machines || []).filter((m) => m.id !== machineId);
+    updateCustomer(inspectingCustomer.id, { machines: nextList });
+  };
+
+  const handleQuickMarkFollowedUp = (customer: Customer) => {
+    updateCustomer(customer.id, {
+      lastFollowUpAt: new Date().toISOString(),
+      lastFollowUpNote: `Relance effectuée par ${currentUser.name}`,
+    });
   };
 
   // Open Acompte / Règlement Modal
@@ -543,54 +643,85 @@ export const CustomerListView: React.FC = () => {
   return (
     <div className="space-y-4">
       {/* Search, Filter & Actions Bar — Immédiatement visible dès l'accès à la page */}
-      <div className="bg-white border border-[#E5E5E5] rounded-lg p-4 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 text-xs">
-        <SearchField
-          value={searchQuery}
-          onChange={setSearchQuery}
-          className="flex-1"
-          placeholder="Nom, code ou téléphone..."
-        />
+      <div className="bg-white border border-[#E5E5E5] rounded-lg p-4 space-y-3 text-xs">
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+          <SearchField
+            value={searchQuery}
+            onChange={setSearchQuery}
+            className="flex-1"
+            placeholder="Nom, code, téléphone ou engin (ex: 320D)..."
+          />
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <label className="flex items-center gap-1.5 cursor-pointer font-medium text-[#1B1B1B]/80 mr-1">
-            <input
-              type="checkbox"
-              checked={filterDebtOnly}
-              onChange={(e) => setFilterDebtOnly(e.target.checked)}
-              className="rounded accent-[#111111]"
-            />
-            <span>Avec créance uniquement</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label className="flex items-center gap-1.5 cursor-pointer font-medium text-[#1B1B1B]/80 mr-1">
+              <input
+                type="checkbox"
+                checked={filterDebtOnly}
+                onChange={(e) => setFilterDebtOnly(e.target.checked)}
+                className="rounded accent-[#111111]"
+              />
+              <span>Avec créance uniquement</span>
+            </label>
 
-          <button
-            type="button"
-            onClick={handleOpenCreateModal}
-            className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-[#111111] bg-[#FFCD11] hover:bg-[#E5B700] rounded transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Nouveau client
-          </button>
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-[#111111] bg-[#FFCD11] hover:bg-[#E5B700] rounded transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Nouveau client
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setIsImportModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-[#1B1B1B] bg-white hover:bg-[#F8F7F4] border border-[#E5E5E5] rounded transition-colors cursor-pointer"
-            title="Importer une liste de clients depuis Excel ou CSV"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-[#7A5C00]" />
-            Importer
-          </button>
+            <button
+              type="button"
+              onClick={() => setIsImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-[#1B1B1B] bg-white hover:bg-[#F8F7F4] border border-[#E5E5E5] rounded transition-colors cursor-pointer whitespace-nowrap"
+              title="Importer une liste de clients depuis Excel ou CSV"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#7A5C00]" />
+              Importer
+            </button>
 
-          <button
-            type="button"
-            onClick={handleExportCSV}
-            className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-[#1B1B1B] bg-white hover:bg-[#F8F7F4] border border-[#E5E5E5] rounded transition-colors cursor-pointer"
-            title="Exporter le répertoire en CSV"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </button>
+            <button
+              type="button"
+              onClick={handleExportCSV}
+              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-[#1B1B1B] bg-white hover:bg-[#F8F7F4] border border-[#E5E5E5] rounded transition-colors cursor-pointer whitespace-nowrap"
+              title="Exporter le répertoire en CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          </div>
         </div>
+
+        {loyaltyPolicy.enabled && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#EFEFEF]">
+            <span className="text-[11px] font-semibold text-[#595959] mr-1">Palier / Alerte :</span>
+            {(
+              [
+                { id: 'ALL', label: 'Tous' },
+                { id: 'GOLD', label: 'Or (Pro)' },
+                { id: 'SILVER', label: 'Argent' },
+                { id: 'STANDARD', label: 'Standard' },
+                { id: 'INACTIVE', label: 'Inactifs à relancer' },
+                { id: 'OVER_LIMIT', label: 'Plafond dépassé' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setLoyaltyFilter(f.id)}
+                className={`px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  loyaltyFilter === f.id
+                    ? 'bg-[#111111] text-white'
+                    : 'bg-[#F4F4F4] text-[#595959] hover:text-[#111111]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Summary KPI Strip */}
@@ -813,6 +944,31 @@ export const CustomerListView: React.FC = () => {
                         >
                           {c.name}
                         </button>
+                        {loyaltyPolicy.enabled && (() => {
+                          const lm = customerLoyaltyMap.get(c.id);
+                          if (!lm) return null;
+                          const meta = getTierVisualMeta(lm.tierId);
+                          return (
+                            <div className="text-[10.5px] font-normal text-[#595959] flex items-center gap-1.5 truncate mt-0.5">
+                              <span className={`font-semibold ${meta.textClass}`}>
+                                {meta.shortLabel}
+                              </span>
+                              {lm.effectiveDiscountPercent > 0 && (
+                                <span className="font-mono tabular-nums text-emerald-700 font-semibold">
+                                  · -{lm.effectiveDiscountPercent}%
+                                </span>
+                              )}
+                              {lm.isOverCreditLimit && (
+                                <span className="text-rose-700 font-semibold">· Plafond dépassé</span>
+                              )}
+                              {lm.isInactiveAlert && (
+                                <span className="text-[#7A5C00] font-semibold">
+                                  · Inactif {lm.daysSinceLastSale}j
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td className="hidden lg:table-cell py-2.5 px-2.5 text-[#1B1B1B]/70">
@@ -1033,6 +1189,60 @@ export const CustomerListView: React.FC = () => {
                   placeholder="Adresse ou localisation..."
                   className="w-full px-3 py-2 text-xs bg-[#F9FAFB] border border-[#E5E5E5] rounded focus:outline-none focus:border-[#FFCD11]"
                 />
+              </div>
+
+              {/* Politique clientèle & fidélité par client */}
+              <div className="pt-2 border-t border-[#EFEFEF] space-y-2.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-[#595959]">
+                  Conditions Fidélité & Paiement
+                </span>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#595959] mb-1">
+                      Palier fidélité
+                    </label>
+                    <select
+                      value={manualTier}
+                      onChange={(e) => setManualTier(e.target.value as 'AUTO' | LoyaltyTierId)}
+                      className="w-full px-2.5 py-2 text-xs bg-[#F9FAFB] border border-[#E5E5E5] rounded focus:outline-none focus:border-[#FFCD11]"
+                    >
+                      <option value="AUTO">Automatique</option>
+                      <option value="STANDARD">Forcer Standard</option>
+                      <option value="SILVER">Forcer Argent</option>
+                      <option value="GOLD">Forcer Or (Pro)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#595959] mb-1">
+                      Remise spéc. (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      step={0.5}
+                      value={customDiscountInput}
+                      onChange={(e) => setCustomDiscountInput(e.target.value)}
+                      placeholder="Selon palier"
+                      className="w-full px-2.5 py-2 text-xs font-mono bg-[#F9FAFB] border border-[#E5E5E5] rounded focus:outline-none focus:border-[#FFCD11]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#595959] mb-1">
+                      Échéance (jours)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={180}
+                      step={5}
+                      value={paymentTermsInput}
+                      onChange={(e) => setPaymentTermsInput(e.target.value)}
+                      placeholder="Selon palier"
+                      className="w-full px-2.5 py-2 text-xs font-mono bg-[#F9FAFB] border border-[#E5E5E5] rounded focus:outline-none focus:border-[#FFCD11]"
+                    />
+                  </div>
+                </div>
               </div>
 
               {!editingCustomer && (
@@ -1405,12 +1615,65 @@ export const CustomerListView: React.FC = () => {
               </div>
             </div>
 
+            {/* Synthèse Fidélité & Engins */}
+            {loyaltyPolicy.enabled && (() => {
+              const lm = customerLoyaltyMap.get(inspectingCustomer.id);
+              if (!lm) return null;
+              const tierMeta = getTierVisualMeta(lm.tierId);
+              return (
+                <div className="p-3 bg-white border border-[#E0E0E0] text-xs space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className={`font-bold ${tierMeta.textClass}`}>
+                        Palier {lm.tierLabel}
+                      </span>
+                      {lm.effectiveDiscountPercent > 0 && (
+                        <span className="font-mono tabular-nums font-bold text-emerald-700">
+                          · Remise -{lm.effectiveDiscountPercent}%
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono text-[11px] text-[#595959] tabular-nums">
+                      {lm.loyaltyPoints.toLocaleString('fr-FR')} pts
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-1 border-t border-[#EFEFEF] font-mono tabular-nums text-[11px]">
+                    <div>
+                      <span className="block text-[10px] font-sans text-[#595959]">CA 12 mois</span>
+                      <strong className="text-[#111111]">{formatFCFA(lm.annualSpend12m)}</strong>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-sans text-[#595959]">Fréquence 12m</span>
+                      <strong className="text-[#111111]">{lm.salesCount12m} ventes</strong>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-sans text-[#595959]">RFA estimée</span>
+                      <strong className="text-[#7A5C00]">
+                        {lm.estimatedRfaAmount > 0 ? formatFCFA(lm.estimatedRfaAmount) : '—'}
+                      </strong>
+                    </div>
+                  </div>
+                  {inspectingCustomer.lastFollowUpAt && (
+                    <div className="text-[11px] text-[#595959] pt-1 border-t border-[#EFEFEF]">
+                      Dernière relance :{' '}
+                      <strong className="font-mono text-[#111111]">
+                        {formatDate(inspectingCustomer.lastFollowUpAt)}
+                      </strong>
+                      {inspectingCustomer.lastFollowUpNote
+                        ? ` — ${inspectingCustomer.lastFollowUpNote}`
+                        : ''}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Tab selector */}
-            <div className="flex border-b border-[#E5E5E5] text-xs font-semibold">
+            <div className="flex border-b border-[#E5E5E5] text-xs font-semibold overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setActiveHistoryTab('SALES')}
-                className={`py-2 px-3 border-b-2 transition-colors cursor-pointer ${
+                className={`py-2 px-3 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                   activeHistoryTab === 'SALES'
                     ? 'border-[#FFCD11] text-[#7A5C00]'
                     : 'border-transparent text-[#1B1B1B]/60 hover:text-[#1B1B1B]'
@@ -1422,18 +1685,116 @@ export const CustomerListView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveHistoryTab('PAYMENTS')}
-                className={`py-2 px-3 border-b-2 transition-colors cursor-pointer ${
+                className={`py-2 px-3 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                   activeHistoryTab === 'PAYMENTS'
                     ? 'border-[#FFCD11] text-[#7A5C00]'
                     : 'border-transparent text-[#1B1B1B]/60 hover:text-[#1B1B1B]'
                 }`}
               >
-                Acomptes versés ({inspectedSummary.acomptePayments.length})
+                Acomptes ({inspectedSummary.acomptePayments.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveHistoryTab('MACHINES')}
+                className={`py-2 px-3 border-b-2 transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
+                  activeHistoryTab === 'MACHINES'
+                    ? 'border-[#FFCD11] text-[#7A5C00]'
+                    : 'border-transparent text-[#1B1B1B]/60 hover:text-[#1B1B1B]'
+                }`}
+              >
+                <Wrench className="w-3 h-3" />
+                <span>Parc engins ({(inspectingCustomer.machines || []).length})</span>
               </button>
             </div>
 
             <div className="flex-1 overflow-y-auto space-y-3">
-              {activeHistoryTab === 'SALES' ? (
+              {activeHistoryTab === 'MACHINES' ? (
+                <div className="space-y-4">
+                  <form
+                    onSubmit={handleAddCustomerMachine}
+                    className="p-3 bg-[#F8F7F4] border border-[#E0E0E0] space-y-2.5 text-xs"
+                  >
+                    <span className="font-bold text-[#111111] block">
+                      Ajouter un engin au carnet client
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={newMachineBrand}
+                        onChange={(e) => setNewMachineBrand(e.target.value)}
+                        placeholder="Marque (ex: Caterpillar)"
+                        className="px-2.5 py-1.5 bg-white border border-[#D4D4D4] text-xs focus:outline-none focus:border-[#111111]"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={newMachineModel}
+                        onChange={(e) => setNewMachineModel(e.target.value)}
+                        placeholder="Modèle (ex: 320D, 966H) *"
+                        className="px-2.5 py-1.5 bg-white border border-[#D4D4D4] text-xs focus:outline-none focus:border-[#111111]"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={newMachineSerial}
+                        onChange={(e) => setNewMachineSerial(e.target.value)}
+                        placeholder="N° série / Préfixe (facultatif)"
+                        className="px-2.5 py-1.5 bg-white border border-[#D4D4D4] font-mono text-xs focus:outline-none focus:border-[#111111]"
+                      />
+                      <input
+                        type="text"
+                        value={newMachineNotes}
+                        onChange={(e) => setNewMachineNotes(e.target.value)}
+                        placeholder="Cycle entretien / filtres..."
+                        className="px-2.5 py-1.5 bg-white border border-[#D4D4D4] text-xs focus:outline-none focus:border-[#111111]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="w-full py-1.5 bg-[#111111] hover:bg-[#2a2a2a] text-white font-semibold text-xs cursor-pointer"
+                    >
+                      Enregistrer cet engin
+                    </button>
+                  </form>
+
+                  {(inspectingCustomer.machines || []).length === 0 ? (
+                    <div className="text-center py-8 text-xs text-[#595959]">
+                      Aucun engin enregistré pour ce client. Ajoutez ses machines pour filtrer
+                      rapidement ses pièces au comptoir.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#EBEBEB] border border-[#E0E0E0]">
+                      {(inspectingCustomer.machines || []).map((m) => (
+                        <div
+                          key={m.id}
+                          className="p-3 bg-white flex items-start justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-[#111111]">
+                              {m.brand} {m.model}
+                            </div>
+                            <div className="text-[11px] text-[#595959] font-mono">
+                              {m.serialNumber ? `S/N : ${m.serialNumber}` : 'Sans n° série'}
+                            </div>
+                            {m.notes && (
+                              <div className="text-[11px] text-[#595959] mt-0.5">{m.notes}</div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCustomerMachine(m.id)}
+                            className="p-1 text-[#595959] hover:text-rose-600 cursor-pointer shrink-0"
+                            title="Retirer cet engin"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : activeHistoryTab === 'SALES' ? (
                 inspectedSummary.creditSales.length === 0 &&
                 inspectedSummary.debtAdjustments.length === 0 ? (
                   <div className="text-center py-12 text-[#1B1B1B]/40 text-xs">
@@ -1607,14 +1968,25 @@ export const CustomerListView: React.FC = () => {
 
             {/* Quick actions inside drawer */}
             <div className="pt-3 border-t border-[#E5E5E5] flex flex-wrap justify-between items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleOpenAdjustDebtModal(inspectingCustomer)}
-                className="px-3 py-2 text-xs font-semibold text-[#1B1B1B] bg-white hover:border-[#FFCD11] border border-[#E5E5E5] rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 text-[#7A5C00]" />
-                <span>Ajuster créance</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleOpenAdjustDebtModal(inspectingCustomer)}
+                  className="px-3 py-2 text-xs font-semibold text-[#1B1B1B] bg-white hover:border-[#FFCD11] border border-[#E5E5E5] rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#7A5C00]" />
+                  <span>Ajuster créance</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickMarkFollowedUp(inspectingCustomer)}
+                  className="px-3 py-2 text-xs font-semibold text-[#1B1B1B] bg-white hover:border-[#111111] border border-[#E5E5E5] rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Enregistrer une relance commerciale aujourd'hui"
+                >
+                  <Phone className="w-3.5 h-3.5 text-[#595959]" />
+                  <span>Relancé</span>
+                </button>
+              </div>
 
               <button
                 type="button"

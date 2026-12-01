@@ -19,6 +19,10 @@ import {
   SEARCH_SCOPE_OPTIONS,
 } from '../../utils/fuzzySearch';
 import {
+  computeAllCustomersLoyalty,
+  getTierVisualMeta,
+} from '../../utils/customerLoyalty';
+import {
   Search,
   ShoppingCart,
   Trash2,
@@ -52,6 +56,7 @@ import {
   FileText,
   Layers,
   ShoppingBag,
+  Wrench,
 } from 'lucide-react';
 import { ReceiptModal } from './ReceiptModal';
 import { QuotePrintModal } from '../quotes/QuotePrintModal';
@@ -180,6 +185,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     warehouses,
     customers,
     sales,
+    payments,
+    loyaltyPolicy,
     users,
     getTotalStockForArticle,
     getActiveOrderForArticle,
@@ -713,6 +720,28 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     }
     return map;
   }, [sales]);
+
+  const customerLoyaltyMap = useMemo(
+    () => computeAllCustomersLoyalty(customers, sales, payments, loyaltyPolicy),
+    [customers, sales, payments, loyaltyPolicy]
+  );
+
+  const handleSelectRegisteredCustomer = useCallback(
+    (customerId: string) => {
+      setSelectedCustomerId(customerId);
+      setCustomerSearchQuery('');
+      setIsCustomerDropdownOpen(false);
+      if (loyaltyPolicy.enabled && loyaltyPolicy.autoApplyDiscountInPos) {
+        const lm = customerLoyaltyMap.get(customerId);
+        if (lm && lm.effectiveDiscountPercent > 0) {
+          setGlobalDiscountMode('PERCENT');
+          setGlobalDiscountPercent(lm.effectiveDiscountPercent);
+          setGlobalDiscountManual(0);
+        }
+      }
+    },
+    [loyaltyPolicy.enabled, loyaltyPolicy.autoApplyDiscountInPos, customerLoyaltyMap]
+  );
 
   const customersByFrequency = useMemo(() => {
     return [...customers].sort((a, b) => {
@@ -1549,6 +1578,28 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       return;
     }
 
+    if (
+      loyaltyPolicy.enabled &&
+      loyaltyPolicy.creditLimitMode === 'BLOCK' &&
+      remainingBalanceDue > 0 &&
+      customerType === 'REGISTERED' &&
+      selectedCustomerId
+    ) {
+      const lm = customerLoyaltyMap.get(selectedCustomerId);
+      if (lm && lm.creditLimit > 0 && lm.creance + remainingBalanceDue > lm.creditLimit) {
+        setErrorMessage(
+          `Plafond de crédit dépassé pour ce client : encours actuel ${formatFCFA(
+            lm.creance
+          )} + nouveau crédit ${formatFCFA(remainingBalanceDue)} = ${formatFCFA(
+            lm.creance + remainingBalanceDue
+          )} (Plafond autorisé : ${formatFCFA(
+            lm.creditLimit
+          )}). Encaissez un acompte supérieur ou ajustez le plafond dans Clients & Fidélité.`
+        );
+        return;
+      }
+    }
+
     setIsConfirmSaleModalOpen(true);
   };
 
@@ -1658,6 +1709,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
   };
 
   const selectedCustObj = customers.find((c) => c.id === selectedCustomerId);
+  const selectedCustLoyalty = selectedCustObj
+    ? customerLoyaltyMap.get(selectedCustObj.id) || null
+    : null;
   const canBackdateDirectly =
     currentUser.role === 'ADMIN' ||
     currentPermissions.canBackdateTransactions ||
@@ -2282,39 +2336,146 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
               ) : (
                 <div className="space-y-2 text-xs">
                   {selectedCustObj ? (
-                    <div className="p-3.5 bg-[#FFF9DF] border border-[#E5C130] flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="font-bold text-[#111111] text-xs sm:text-sm truncate">
-                          {selectedCustObj.name}{' '}
-                          <span className="font-mono text-[11px] text-[#595959]">
-                            ({selectedCustObj.code})
-                          </span>
+                    <div className="p-3.5 bg-[#FFF9DF] border border-[#E5C130] space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-[#111111] text-xs sm:text-sm truncate">
+                            {selectedCustObj.name}{' '}
+                            <span className="font-mono text-[11px] text-[#595959]">
+                              ({selectedCustObj.code})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#595959] mt-0.5 font-mono flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                            <span>
+                              Solde dû :{' '}
+                              <strong
+                                className={
+                                  (selectedCustLoyalty?.creance ?? selectedCustObj.outstandingBalance) > 0
+                                    ? 'text-rose-600'
+                                    : 'text-emerald-700'
+                                }
+                              >
+                                {formatFCFA(
+                                  selectedCustLoyalty?.creance ?? selectedCustObj.outstandingBalance
+                                )}
+                              </strong>
+                            </span>
+                            {selectedCustLoyalty && selectedCustLoyalty.creditLimit > 0 && (
+                              <span>
+                                · Plafond :{' '}
+                                <strong className="text-[#111111]">
+                                  {formatFCFA(selectedCustLoyalty.creditLimit)}
+                                </strong>
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-[#595959] mt-0.5 font-mono">
-                          Solde dû :{' '}
-                          <strong
-                            className={
-                              selectedCustObj.outstandingBalance > 0
-                                ? 'text-rose-600'
-                                : 'text-emerald-700'
-                            }
-                          >
-                            {formatFCFA(selectedCustObj.outstandingBalance)}
-                          </strong>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCustomerId('');
+                            setCustomerSearchQuery('');
+                            setIsCustomerDropdownOpen(true);
+                          }}
+                          title="Changer de client en compte"
+                          className="px-3 py-1.5 bg-white border border-[#E0E0E0] hover:border-[#111111] font-semibold text-[#111111] cursor-pointer shrink-0"
+                        >
+                          Changer
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedCustomerId('');
-                          setCustomerSearchQuery('');
-                          setIsCustomerDropdownOpen(true);
-                        }}
-                        title="Changer de client en compte"
-                        className="px-3 py-1.5 bg-white border border-[#E0E0E0] hover:border-[#111111] font-semibold text-[#111111] cursor-pointer shrink-0"
-                      >
-                        Changer
-                      </button>
+
+                      {/* Politique fidélité : palier, remise applicable et contrôle plafond */}
+                      {loyaltyPolicy.enabled && selectedCustLoyalty && (
+                        <div className="pt-2 border-t border-[#E5C130]/50 space-y-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`font-bold ${
+                                  getTierVisualMeta(selectedCustLoyalty.tierId).textClass
+                                }`}
+                              >
+                                Palier {selectedCustLoyalty.tierLabel}
+                              </span>
+                              <span className="text-[#595959] font-mono tabular-nums">
+                                · {selectedCustLoyalty.loyaltyPoints.toLocaleString('fr-FR')} pts
+                              </span>
+                            </div>
+
+                            {selectedCustLoyalty.effectiveDiscountPercent > 0 && (
+                              globalDiscountMode === 'PERCENT' &&
+                              globalDiscountPercent === selectedCustLoyalty.effectiveDiscountPercent ? (
+                                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                                  Remise -{selectedCustLoyalty.effectiveDiscountPercent}% appliquée
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setGlobalDiscountMode('PERCENT');
+                                    setGlobalDiscountPercent(
+                                      selectedCustLoyalty.effectiveDiscountPercent
+                                    );
+                                    setGlobalDiscountManual(0);
+                                  }}
+                                  className="px-2 py-0.5 bg-[#111111] text-white font-semibold hover:bg-[#2a2a2a] cursor-pointer whitespace-nowrap"
+                                >
+                                  Appliquer -{selectedCustLoyalty.effectiveDiscountPercent}%
+                                </button>
+                              )
+                            )}
+                          </div>
+
+                          {/* Alerte dépassement plafond de crédit */}
+                          {loyaltyPolicy.creditLimitMode !== 'OFF' &&
+                            selectedCustLoyalty.creditLimit > 0 &&
+                            selectedCustLoyalty.creance + remainingBalanceDue >
+                              selectedCustLoyalty.creditLimit && (
+                              <div className="p-2 bg-rose-50 border border-rose-200 text-rose-800 font-semibold flex items-start gap-1.5">
+                                <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                                <span>
+                                  {loyaltyPolicy.creditLimitMode === 'BLOCK'
+                                    ? 'Plafond crédit dépassé (vente à crédit bloquée) : '
+                                    : 'Attention plafond crédit dépassé : '}
+                                  <span className="font-mono tabular-nums">
+                                    {formatFCFA(
+                                      selectedCustLoyalty.creance + remainingBalanceDue
+                                    )}{' '}
+                                    / {formatFCFA(selectedCustLoyalty.creditLimit)}
+                                  </span>
+                                </span>
+                              </div>
+                            )}
+
+                          {/* Raccourcis parc d'engins client pour filtrer les pièces compatibles */}
+                          {selectedCustObj.machines && selectedCustObj.machines.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <span className="inline-flex items-center gap-1 text-[#595959] font-medium">
+                                <Wrench className="w-3 h-3 text-[#7A5C00]" />
+                                Engins :
+                              </span>
+                              {selectedCustObj.machines.slice(0, 5).map((m) => {
+                                const queryLabel = m.model || m.brand;
+                                return (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setSearchQuery(queryLabel);
+                                      setIsStep2SearchOpen(true);
+                                      setTimeout(() => step2SearchInputRef.current?.focus(), 40);
+                                    }}
+                                    title={`Rechercher les pièces compatibles avec ${m.brand} ${m.model}`}
+                                    className="px-2 py-0.5 bg-white border border-[#D4D4D4] hover:border-[#111111] text-[#111111] font-mono text-[10.5px] font-semibold cursor-pointer transition-colors"
+                                  >
+                                    {m.brand ? `${m.brand} ` : ''}
+                                    {m.model}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     /* Champ unique fusionné : Recherche + Sélection dans la liste (Variation 8 underline) */
@@ -2375,15 +2536,13 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                           ) : (
                             filteredCustomers.map((c) => {
                               const cSaleCount = customerSalesStatsById.get(c.id)?.saleCount || 0;
+                              const cLoyalty = customerLoyaltyMap.get(c.id);
+                              const cTierMeta = cLoyalty ? getTierVisualMeta(cLoyalty.tierId) : null;
                               return (
                                 <button
                                   key={c.id}
                                   type="button"
-                                  onClick={() => {
-                                    setSelectedCustomerId(c.id);
-                                    setCustomerSearchQuery('');
-                                    setIsCustomerDropdownOpen(false);
-                                  }}
+                                  onClick={() => handleSelectRegisteredCustomer(c.id)}
                                   className="w-full text-left px-3.5 py-2.5 hover:bg-[#FFFDF2] bg-white! text-[#111111]! border-0! flex items-center justify-between gap-2 transition-colors cursor-pointer"
                                 >
                                   <div className="min-w-0">
@@ -2400,6 +2559,13 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                                     <div className="text-[10px] font-mono text-[#595959] truncate">
                                       {c.code}
                                       {c.phone ? ` · ${c.phone}` : ''}
+                                      {loyaltyPolicy.enabled && cLoyalty && cTierMeta && cLoyalty.tierId !== 'STANDARD'
+                                        ? ` · ${cTierMeta.shortLabel}${
+                                            cLoyalty.effectiveDiscountPercent > 0
+                                              ? ` -${cLoyalty.effectiveDiscountPercent}%`
+                                              : ''
+                                          }`
+                                        : ''}
                                     </div>
                                   </div>
                                   <span

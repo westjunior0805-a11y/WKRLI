@@ -93,6 +93,13 @@
         "phone": { "type": "string", "maxLength": 50 },
         "email": { "type": "string", "maxLength": 150 },
         "outstandingBalance": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "manualTier": { "type": "string", "enum": ["AUTO", "STANDARD", "SILVER", "GOLD"] },
+        "customDiscountPercent": { "type": "number" },
+        "paymentTermsDays": { "type": "number" },
+        "lastFollowUpAt": { "type": "string", "maxLength": 64 },
+        "lastFollowUpNote": { "type": "string", "maxLength": 300 },
+        "referralCount": { "type": "number" },
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "code", "name", "outstandingBalance", "createdAt"]
@@ -276,7 +283,8 @@
         "email": { "type": "string", "maxLength": 150 },
         "ninea": { "type": "string", "maxLength": 100 },
         "rc": { "type": "string", "maxLength": 100 },
-        "currency": { "type": "string", "maxLength": 20 }
+        "currency": { "type": "string", "maxLength": 20 },
+        "loyaltyPolicy": { "type": "object", "description": "Customer loyalty tiers, discounts, RFA, credit guardrails and follow-up thresholds" }
       },
       "required": ["name", "currency"]
     },

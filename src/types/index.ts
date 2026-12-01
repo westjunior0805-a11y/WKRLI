@@ -35,6 +35,7 @@ export interface CompanyInfo {
   invoiceFooter: string; // Mentions légales et conditions au bas des factures et reçus
   logoUrl?: string;      // Logo optionnel (dataURI ou URL)
   currency: string;      // Devise par défaut (ex: FCFA)
+  loyaltyPolicy?: LoyaltyPolicyConfig; // Politique clientèle, paliers, remises, RFA & relances
   updatedAt?: string;
 }
 
@@ -311,8 +312,54 @@ export interface Customer {
   depositBalance?: number; // Acomptes reçus / avances en compte / crédits disponibles
   debtAdjustments?: CustomerDebtAdjustment[]; // Historique des ajustements manuels de créances (solde initial, remises, régularisations)
   creditLimit?: number; // Plafond crédit
+  manualTier?: LoyaltyTierId | 'AUTO'; // 'AUTO' (selon politique) ou forçage manuel d'un palier
+  customDiscountPercent?: number; // Remise négociée spécifique (%) remplaçant le palier si définie
+  paymentTermsDays?: number; // Délai de règlement autorisé (jours: 0 comptant, 15, 30)
+  machines?: CustomerMachine[]; // Parc d'engins / machines enregistrées pour ce client
+  lastFollowUpAt?: string; // Date ISO de la dernière relance commerciale / entretien
+  lastFollowUpNote?: string; // Compte-rendu de la dernière relance
+  referralCount?: number; // Nombre de clients parrainés (B2B)
   notes?: string;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export type LoyaltyTierId = 'STANDARD' | 'SILVER' | 'GOLD';
+
+export interface CustomerMachine {
+  id: string;
+  brand: string; // Ex: Caterpillar, Komatsu, Volvo
+  model: string; // Ex: 320D, 966H, D6R
+  serialNumber?: string;
+  notes?: string; // Ex: Kit filtres tous les 2 mois
+  addedAt: string;
+}
+
+export interface LoyaltyTierRule {
+  id: LoyaltyTierId;
+  label: string;
+  minSalesCount12m: number; // Fréquence min de ventes sur 12 mois glissants
+  minAnnualSpend: number; // OU CA net min sur 12 mois glissants (FCFA)
+  discountPercent: number; // Remise permanente comptoir (%)
+  rfaPercent: number; // Ristourne fin de période / annuelle (%)
+  paymentTermsDays: number; // Délai de paiement recommandé (jours)
+  suggestedCreditLimit: number; // Plafond crédit recommandé (FCFA)
+}
+
+export interface LoyaltyPolicyConfig {
+  enabled: boolean;
+  autoApplyDiscountInPos: boolean; // Appliquer auto la remise en Nouvelle Vente
+  creditLimitMode: 'OFF' | 'WARN' | 'BLOCK'; // Contrôle plafond de crédit en vente
+  cashPromptDiscountPercent: number; // Escompte paiement comptant (%)
+  pointsPerAmount: number; // Montant en FCFA pour gagner 1 point fidélité (ex: 10000)
+  inactiveAlertDays: number; // Jours sans achat avant alerte relance (ex: 45)
+  quoteFollowUpDays: number; // Jours avant relance devis en attente (ex: 3)
+  returnPolicyDays: number; // Politique d'échange pièce non montée (jours, ex: 14)
+  tiers: {
+    STANDARD: LoyaltyTierRule;
+    SILVER: LoyaltyTierRule;
+    GOLD: LoyaltyTierRule;
+  };
   updatedAt?: string;
 }
 
