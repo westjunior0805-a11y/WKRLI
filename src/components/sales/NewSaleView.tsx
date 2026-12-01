@@ -697,11 +697,40 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     selectedCategory,
   ]);
 
+  // Aggregate sales frequency per customer to surface most frequent customers at top of dropdown
+  const customerSalesStatsById = useMemo(() => {
+    const map = new Map<string, { saleCount: number; lastSaleTime: number }>();
+    for (const sale of sales) {
+      if (sale.status === 'CANCELLED' || sale.status === 'REFUNDED') continue;
+      if (!sale.customerId) continue;
+      const prev = map.get(sale.customerId) || { saleCount: 0, lastSaleTime: 0 };
+      prev.saleCount += 1;
+      const ts = Date.parse(sale.date || '');
+      if (!Number.isNaN(ts) && ts > prev.lastSaleTime) {
+        prev.lastSaleTime = ts;
+      }
+      map.set(sale.customerId, prev);
+    }
+    return map;
+  }, [sales]);
+
+  const customersByFrequency = useMemo(() => {
+    return [...customers].sort((a, b) => {
+      const statsA = customerSalesStatsById.get(a.id);
+      const statsB = customerSalesStatsById.get(b.id);
+      const countDiff = (statsB?.saleCount || 0) - (statsA?.saleCount || 0);
+      if (countDiff !== 0) return countDiff;
+      const recencyDiff = (statsB?.lastSaleTime || 0) - (statsA?.lastSaleTime || 0);
+      if (recencyDiff !== 0) return recencyDiff;
+      return a.name.localeCompare(b.name, 'fr');
+    });
+  }, [customers, customerSalesStatsById]);
+
   const filteredCustomers = useMemo(() => {
     if (!customerSearchQuery.trim()) {
-      return customers.slice(0, 30);
+      return customersByFrequency.slice(0, 30);
     }
-    return fuzzyFilter(customers, customerSearchQuery.trim(), (c) => [
+    return fuzzyFilter(customersByFrequency, customerSearchQuery.trim(), (c) => [
       c.name,
       c.code,
       c.phone,
@@ -709,7 +738,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       c.address,
       c.notes,
     ]).slice(0, 25);
-  }, [customers, customerSearchQuery]);
+  }, [customersByFrequency, customerSearchQuery]);
 
   // Cart & Discount Calculations
   const subtotal = useMemo(() => {
@@ -2344,37 +2373,47 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                               Aucun client trouvé pour « {customerSearchQuery} »
                             </div>
                           ) : (
-                            filteredCustomers.map((c) => (
-                              <button
-                                key={c.id}
-                                type="button"
-                                onClick={() => {
-                                  setSelectedCustomerId(c.id);
-                                  setCustomerSearchQuery('');
-                                  setIsCustomerDropdownOpen(false);
-                                }}
-                                className="w-full text-left px-3.5 py-2.5 hover:bg-[#FFFDF2] bg-white! text-[#111111]! border-0! flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-semibold text-xs text-[#111111] truncate">
-                                    {c.name}
-                                  </div>
-                                  <div className="text-[10px] font-mono text-[#595959] truncate">
-                                    {c.code}
-                                    {c.phone ? ` · ${c.phone}` : ''}
-                                  </div>
-                                </div>
-                                <span
-                                  className={`font-mono text-[11px] font-semibold shrink-0 tabular-nums ${
-                                    c.outstandingBalance > 0
-                                      ? 'text-rose-600'
-                                      : 'text-emerald-700'
-                                  }`}
+                            filteredCustomers.map((c) => {
+                              const cSaleCount = customerSalesStatsById.get(c.id)?.saleCount || 0;
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedCustomerId(c.id);
+                                    setCustomerSearchQuery('');
+                                    setIsCustomerDropdownOpen(false);
+                                  }}
+                                  className="w-full text-left px-3.5 py-2.5 hover:bg-[#FFFDF2] bg-white! text-[#111111]! border-0! flex items-center justify-between gap-2 transition-colors cursor-pointer"
                                 >
-                                  Dû: {formatFCFA(c.outstandingBalance)}
-                                </span>
-                              </button>
-                            ))
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="font-semibold text-xs text-[#111111] truncate">
+                                        {c.name}
+                                      </span>
+                                      {cSaleCount > 0 && (
+                                        <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 bg-[#FFF9DF] border border-[#E5C130] text-[#7A5C00] tabular-nums shrink-0">
+                                          {cSaleCount} vente{cSaleCount > 1 ? 's' : ''}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-[#595959] truncate">
+                                      {c.code}
+                                      {c.phone ? ` · ${c.phone}` : ''}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`font-mono text-[11px] font-semibold shrink-0 tabular-nums ${
+                                      c.outstandingBalance > 0
+                                        ? 'text-rose-600'
+                                        : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    Dû: {formatFCFA(c.outstandingBalance)}
+                                  </span>
+                                </button>
+                              );
+                            })
                           )}
                         </div>
                       )}

@@ -32,6 +32,43 @@ service cloud.firestore {
       );
     }
 
+    function isValidReplenishmentQueueItem(data) {
+      return data.keys().hasAll([
+          'id',
+          'targetWarehouseId',
+          'sourceWarehouseId',
+          'articleId',
+          'quantity',
+          'addedByUserId',
+          'addedByUserName',
+          'addedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'targetWarehouseId',
+          'sourceWarehouseId',
+          'articleId',
+          'quantity',
+          'addedByUserId',
+          'addedByUserName',
+          'addedAt',
+          'updatedAt',
+          'notes'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.targetWarehouseId is string && data.targetWarehouseId.size() > 0 && data.targetWarehouseId.size() <= 128
+        && data.sourceWarehouseId is string && data.sourceWarehouseId.size() > 0 && data.sourceWarehouseId.size() <= 128
+        && data.targetWarehouseId != data.sourceWarehouseId
+        && data.articleId is string && data.articleId.size() > 0 && data.articleId.size() <= 128
+        && data.quantity is number && data.quantity >= 1 && data.quantity <= 999999
+        && data.addedByUserId is string && data.addedByUserId.size() <= 128
+        && data.addedByUserName is string && data.addedByUserName.size() <= 120
+        && data.addedAt is string && data.addedAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300));
+    }
+
     // Connection Health Check collection (used by testConnection())
     match /test/{testId} {
       allow read, write: if true;
@@ -137,6 +174,13 @@ service cloud.firestore {
     match /companyInfo/{docId} {
       allow read, list: if true;
       allow create, update, delete: if isValidId(docId);
+    }
+
+    // Real-time shared boutique replenishment transfer queue
+    match /replenishmentQueue/{itemId} {
+      allow read, list: if true;
+      allow create, update: if isValidId(itemId) && isValidReplenishmentQueueItem(incoming());
+      allow delete: if isValidId(itemId);
     }
   }
 }

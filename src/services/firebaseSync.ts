@@ -34,6 +34,7 @@ import {
   SaleReturn,
   CompanyInfo,
   UserProfile,
+  ReplenishmentQueueItem,
 } from '../types';
 
 export { testFirestoreConnection };
@@ -532,6 +533,68 @@ export async function saveCompanyInfoToFirebase(info: CompanyInfo): Promise<void
   }
 }
 
+export async function saveReplenishmentQueueItemToFirebase(
+  item: ReplenishmentQueueItem
+): Promise<void> {
+  if (!db || !isFirebaseSyncAllowed() || !item?.id) return;
+  try {
+    const safeId = item.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+    await setDoc(doc(db, 'replenishmentQueue', safeId), cleanForFirestore({ ...item, id: safeId }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `replenishmentQueue/${item.id}`);
+  }
+}
+
+export async function saveMultipleReplenishmentQueueItemsToFirebase(
+  items: ReplenishmentQueueItem[]
+): Promise<void> {
+  if (!db || !isFirebaseSyncAllowed() || !items || items.length === 0) return;
+  try {
+    await commitBatchedItems(
+      'replenishmentQueue',
+      items.map((it) => ({
+        ...it,
+        id: it.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120),
+      })),
+      (it) => it.id,
+      { replaceDoc: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'replenishmentQueue');
+  }
+}
+
+export async function deleteReplenishmentQueueItemFromFirebase(itemId: string): Promise<void> {
+  if (!db || !isFirebaseSyncAllowed() || !itemId) return;
+  try {
+    const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+    await deleteDoc(doc(db, 'replenishmentQueue', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `replenishmentQueue/${itemId}`);
+  }
+}
+
+export async function deleteMultipleReplenishmentQueueItemsFromFirebase(
+  itemIds: string[]
+): Promise<void> {
+  if (!db || !isFirebaseSyncAllowed() || !itemIds || itemIds.length === 0) return;
+  try {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < itemIds.length; i += CHUNK_SIZE) {
+      const chunk = itemIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const rawId of chunk) {
+        if (!rawId) continue;
+        const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+        batch.delete(doc(db, 'replenishmentQueue', safeId));
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'replenishmentQueue');
+  }
+}
+
 export function subscribeToCollection<T>(
   collectionName: string,
   onData: (items: T[]) => void,
@@ -704,6 +767,7 @@ export async function wipeAllFromFirebase(options?: {
       'supplierOrders',
       'quotes',
       'returns',
+      'replenishmentQueue',
     ];
     if (!options?.keepWarehouses) cols.push('warehouses');
 

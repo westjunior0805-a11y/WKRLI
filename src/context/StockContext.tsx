@@ -38,6 +38,7 @@ import {
   QuoteItem,
   QuoteStatus,
   CreateInventoryOptions,
+  ReplenishmentQueueItem,
 } from '../types';
 import {
   getCustomerCreditSummary,
@@ -110,6 +111,10 @@ import {
   deleteInventoryFromFirebase,
   saveReturnToFirebase,
   saveCompanyInfoToFirebase,
+  saveReplenishmentQueueItemToFirebase,
+  saveMultipleReplenishmentQueueItemsToFirebase,
+  deleteReplenishmentQueueItemFromFirebase,
+  deleteMultipleReplenishmentQueueItemsFromFirebase,
 } from '../services/firebaseSync';
 import { idbSetItem, idbGetAllItems } from '../utils/indexedDbStorage';
 import {
@@ -220,6 +225,7 @@ interface StockContextType {
   suppliers: Supplier[];
   supplierOrders: SupplierOrder[];
   quotes: Quote[];
+  replenishmentQueue: ReplenishmentQueueItem[];
 
   // Stock getters
   getStockForArticleAndWarehouse: (articleId: string, warehouseId: string) => number;
@@ -423,6 +429,23 @@ interface StockContextType {
     totalUnits: number;
     failedItems?: Array<{ articleId: string; reason: string }>;
   };
+
+  // Real-time Shared Boutique Replenishment Transfer Queue
+  addToReplenishmentQueue: (
+    entries: Array<{
+      articleId: string;
+      sourceWarehouseId: string;
+      targetWarehouseId: string;
+      quantity: number;
+      notes?: string;
+    }>
+  ) => { addedCount: number; updatedCount: number };
+  updateReplenishmentQueueItem: (
+    itemId: string,
+    updates: { quantity?: number; sourceWarehouseId?: string; notes?: string }
+  ) => void;
+  removeFromReplenishmentQueue: (itemIds: string[]) => void;
+  clearReplenishmentQueueForTarget: (targetWarehouseId: string, sourceWarehouseId?: string) => void;
 
   // Stock vs Movements Audit & Correction
   auditStockDiscrepancies: () => StockAuditDiscrepancy[];
@@ -1674,6 +1697,35 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [boutiqueWarehouseId]
   );
 
+  // Real-time shared boutique replenishment transfer queue (cached locally for instant boot, synced via Firestore)
+  const [replenishmentQueue, setReplenishmentQueue] = useState<ReplenishmentQueueItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_PREFIX + 'replenishment_queue');
+      if (saved) {
+        const parsed = JSON.parse(saved) as ReplenishmentQueueItem[];
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (it) =>
+              it &&
+              typeof it.id === 'string' &&
+              typeof it.articleId === 'string' &&
+              typeof it.sourceWarehouseId === 'string' &&
+              typeof it.targetWarehouseId === 'string' &&
+              Number(it.quantity) > 0
+          );
+        }
+      }
+    } catch {
+      // ignore localStorage read error
+    }
+    return [];
+  });
+
+  const replenishmentQueueRef = useRef<ReplenishmentQueueItem[]>(replenishmentQueue);
+  useEffect(() => {
+    replenishmentQueueRef.current = replenishmentQueue;
+  }, [replenishmentQueue]);
+
   const [stocks, setStocks] = useState<WarehouseStock[]>(() => {
     const saved = localStorage.getItem(STORAGE_KEY_PREFIX + 'stocks');
     if (saved) {
@@ -2403,6 +2455,26 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             return prev;
           });
         }
+      }),
+      subscribeToCollection<ReplenishmentQueueItem>('replenishmentQueue', (remoteItems) => {
+        if (!isMounted) return;
+        const validRemote = (remoteItems || [])
+          .filter(
+            (it) =>
+              it &&
+              typeof it.id === 'string' &&
+              typeof it.articleId === 'string' &&
+              typeof it.sourceWarehouseId === 'string' &&
+              typeof it.targetWarehouseId === 'string' &&
+              Number(it.quantity) > 0
+          )
+          .sort((a, b) =>
+            (b.updatedAt || b.addedAt || '').localeCompare(a.updatedAt || a.addedAt || '')
+          );
+        setReplenishmentQueue(validRemote);
+        replenishmentQueueRef.current = validRemote;
+        safeSetLocalStorage('replenishment_queue', validRemote);
+        markCloudSyncedThrottled();
       }),
     ];
 
@@ -6561,6 +6633,211 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       failedItems: failedItems.length > 0 ? failedItems : undefined,
     };
   };
+
+  // Real-time Shared Boutique Replenishment Transfer Queue Operations
+  const makeReplenishmentQueueId = (
+    targetWarehouseId: string,
+    sourceWarehouseId: string,
+    articleId: string
+  ): string => {
+    const cleanPart = (val: string) => val.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `rq_${cleanPart(targetWarehouseId)}_${cleanPart(sourceWarehouseId)}_${cleanPart(articleId)}`.slice(
+      0,
+      120
+    );
+  };
+
+  const addToReplenishmentQueue = useCallback(
+    (
+      entries: Array<{
+        articleId: string;
+        sourceWarehouseId: string;
+        targetWarehouseId: string;
+        quantity: number;
+        notes?: string;
+      }>
+    ): { addedCount: number; updatedCount: number } => {
+      if (!entries || entries.length === 0) return { addedCount: 0, updatedCount: 0 };
+
+      const nowIso = new Date().toISOString();
+      const existingById = new Map(replenishmentQueueRef.current.map((it) => [it.id, it]));
+      const upsertedMap = new Map<string, ReplenishmentQueueItem>();
+      let addedCount = 0;
+      let updatedCount = 0;
+
+      for (const entry of entries) {
+        if (
+          !entry.articleId ||
+          !entry.sourceWarehouseId ||
+          !entry.targetWarehouseId ||
+          entry.sourceWarehouseId === entry.targetWarehouseId
+        ) {
+          continue;
+        }
+        const qty = Math.max(1, Math.min(999999, Math.floor(Number(entry.quantity) || 1)));
+        const id = makeReplenishmentQueueId(
+          entry.targetWarehouseId,
+          entry.sourceWarehouseId,
+          entry.articleId
+        );
+        const existing = upsertedMap.get(id) || existingById.get(id);
+        const nextItem: ReplenishmentQueueItem = {
+          id,
+          targetWarehouseId: entry.targetWarehouseId,
+          sourceWarehouseId: entry.sourceWarehouseId,
+          articleId: entry.articleId,
+          quantity: qty,
+          addedByUserId: existing?.addedByUserId || currentUser.id || 'system',
+          addedByUserName: (existing?.addedByUserName || currentUser.name || 'Opérateur').slice(0, 120),
+          addedAt: existing?.addedAt || nowIso,
+          updatedAt: nowIso,
+          ...(entry.notes?.trim() ? { notes: entry.notes.trim().slice(0, 300) } : {}),
+        };
+
+        if (!upsertedMap.has(id)) {
+          if (existingById.has(id)) updatedCount += 1;
+          else addedCount += 1;
+        }
+        upsertedMap.set(id, nextItem);
+        existingById.set(id, nextItem);
+      }
+
+      const upsertedList = Array.from(upsertedMap.values());
+      if (upsertedList.length === 0) return { addedCount: 0, updatedCount: 0 };
+
+      const nextQueue = Array.from(existingById.values()).sort((a, b) =>
+        (b.updatedAt || b.addedAt || '').localeCompare(a.updatedAt || a.addedAt || '')
+      );
+      replenishmentQueueRef.current = nextQueue;
+      setReplenishmentQueue(nextQueue);
+      safeSetLocalStorage('replenishment_queue', nextQueue);
+
+      if (upsertedList.length === 1) {
+        saveReplenishmentQueueItemToFirebase(upsertedList[0]).catch(console.warn);
+      } else {
+        saveMultipleReplenishmentQueueItemsToFirebase(upsertedList).catch(console.warn);
+      }
+
+      return { addedCount, updatedCount };
+    },
+    [currentUser.id, currentUser.name]
+  );
+
+  const updateReplenishmentQueueItem = useCallback(
+    (
+      itemId: string,
+      updates: { quantity?: number; sourceWarehouseId?: string; notes?: string }
+    ) => {
+      const currentList = replenishmentQueueRef.current;
+      const existing = currentList.find((it) => it.id === itemId);
+      if (!existing) return;
+
+      const nowIso = new Date().toISOString();
+      const nextSourceId =
+        updates.sourceWarehouseId && updates.sourceWarehouseId !== existing.targetWarehouseId
+          ? updates.sourceWarehouseId
+          : existing.sourceWarehouseId;
+      const nextQty = Math.max(
+        1,
+        Math.min(999999, Math.floor(Number(updates.quantity ?? existing.quantity) || 1))
+      );
+      const nextNotes =
+        updates.notes !== undefined
+          ? updates.notes.trim().slice(0, 300)
+          : existing.notes?.trim().slice(0, 300);
+
+      if (nextSourceId !== existing.sourceWarehouseId) {
+        const newId = makeReplenishmentQueueId(
+          existing.targetWarehouseId,
+          nextSourceId,
+          existing.articleId
+        );
+        const existingTarget = currentList.find((it) => it.id === newId);
+        const mergedItem: ReplenishmentQueueItem = {
+          id: newId,
+          targetWarehouseId: existing.targetWarehouseId,
+          sourceWarehouseId: nextSourceId,
+          articleId: existing.articleId,
+          quantity: existingTarget
+            ? Math.min(999999, existingTarget.quantity + nextQty)
+            : nextQty,
+          addedByUserId: existing.addedByUserId || currentUser.id || 'system',
+          addedByUserName: (existing.addedByUserName || currentUser.name || 'Opérateur').slice(0, 120),
+          addedAt: existingTarget?.addedAt || existing.addedAt || nowIso,
+          updatedAt: nowIso,
+          ...(nextNotes ? { notes: nextNotes } : {}),
+        };
+
+        const nextQueue = currentList
+          .filter((it) => it.id !== itemId && it.id !== newId)
+          .concat(mergedItem)
+          .sort((a, b) =>
+            (b.updatedAt || b.addedAt || '').localeCompare(a.updatedAt || a.addedAt || '')
+          );
+
+        replenishmentQueueRef.current = nextQueue;
+        setReplenishmentQueue(nextQueue);
+        safeSetLocalStorage('replenishment_queue', nextQueue);
+
+        deleteReplenishmentQueueItemFromFirebase(itemId).catch(console.warn);
+        saveReplenishmentQueueItemToFirebase(mergedItem).catch(console.warn);
+        return;
+      }
+
+      const updatedItem: ReplenishmentQueueItem = {
+        ...existing,
+        quantity: nextQty,
+        updatedAt: nowIso,
+        ...(nextNotes ? { notes: nextNotes } : {}),
+      };
+      if (!nextNotes) {
+        delete updatedItem.notes;
+      }
+
+      const nextQueue = currentList
+        .map((it) => (it.id === itemId ? updatedItem : it))
+        .sort((a, b) =>
+          (b.updatedAt || b.addedAt || '').localeCompare(a.updatedAt || a.addedAt || '')
+        );
+
+      replenishmentQueueRef.current = nextQueue;
+      setReplenishmentQueue(nextQueue);
+      safeSetLocalStorage('replenishment_queue', nextQueue);
+      saveReplenishmentQueueItemToFirebase(updatedItem).catch(console.warn);
+    },
+    [currentUser.id, currentUser.name]
+  );
+
+  const removeFromReplenishmentQueue = useCallback((itemIds: string[]) => {
+    if (!itemIds || itemIds.length === 0) return;
+    const idSet = new Set(itemIds);
+    const nextQueue = replenishmentQueueRef.current.filter((it) => !idSet.has(it.id));
+    replenishmentQueueRef.current = nextQueue;
+    setReplenishmentQueue(nextQueue);
+    safeSetLocalStorage('replenishment_queue', nextQueue);
+
+    if (itemIds.length === 1) {
+      deleteReplenishmentQueueItemFromFirebase(itemIds[0]).catch(console.warn);
+    } else {
+      deleteMultipleReplenishmentQueueItemsFromFirebase(itemIds).catch(console.warn);
+    }
+  }, []);
+
+  const clearReplenishmentQueueForTarget = useCallback(
+    (targetWarehouseId: string, sourceWarehouseId?: string) => {
+      const toRemove = replenishmentQueueRef.current
+        .filter(
+          (it) =>
+            it.targetWarehouseId === targetWarehouseId &&
+            (!sourceWarehouseId || it.sourceWarehouseId === sourceWarehouseId)
+        )
+        .map((it) => it.id);
+      if (toRemove.length > 0) {
+        removeFromReplenishmentQueue(toRemove);
+      }
+    },
+    [removeFromReplenishmentQueue]
+  );
 
   // Stock vs Movements & Sales Audit (detects any discrepancy like sold pieces not deducted)
   const auditStockDiscrepancies = useCallback((): StockAuditDiscrepancy[] => {
@@ -12444,6 +12721,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         suppliers,
         supplierOrders,
         quotes,
+        replenishmentQueue,
         getStockForArticleAndWarehouse,
         getTotalStockForArticle,
         getStockValueTotal,
@@ -12459,6 +12737,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         recordStockOut,
         recordTransfer,
         recordBatchTransfer,
+        addToReplenishmentQueue,
+        updateReplenishmentQueueItem,
+        removeFromReplenishmentQueue,
+        clearReplenishmentQueueForTarget,
         auditStockDiscrepancies,
         applyStockAuditCorrections,
         createArticle,

@@ -279,6 +279,24 @@
         "currency": { "type": "string", "maxLength": 20 }
       },
       "required": ["name", "currency"]
+    },
+    "replenishmentQueueItem": {
+      "title": "ReplenishmentQueueItem",
+      "description": "Queued spare part awaiting internal transfer from a source depot to the target boutique",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "targetWarehouseId": { "type": "string", "maxLength": 128 },
+        "sourceWarehouseId": { "type": "string", "maxLength": 128 },
+        "articleId": { "type": "string", "maxLength": 128 },
+        "quantity": { "type": "number" },
+        "addedByUserId": { "type": "string", "maxLength": 128 },
+        "addedByUserName": { "type": "string", "maxLength": 120 },
+        "addedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["id", "targetWarehouseId", "sourceWarehouseId", "articleId", "quantity", "addedByUserId", "addedByUserName", "addedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -349,6 +367,10 @@
     "/admins/{adminId}": {
       "schema": "admin",
       "description": "Designated administrator UIDs"
+    },
+    "/replenishmentQueue/{itemId}": {
+      "schema": "replenishmentQueueItem",
+      "description": "Real-time shared boutique replenishment transfer queue items"
     }
   }
 }

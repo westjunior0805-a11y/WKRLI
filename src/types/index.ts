@@ -718,4 +718,19 @@ export interface Quote {
   convertedSaleId?: string;
 }
 
+// ====================================================================
+// FILE D'ATTENTE DE RÉAPPROVISIONNEMENT BOUTIQUE (TEMPS RÉEL)
+// ====================================================================
 
+export interface ReplenishmentQueueItem {
+  id: string;
+  targetWarehouseId: string;
+  sourceWarehouseId: string;
+  articleId: string;
+  quantity: number;
+  addedByUserId: string;
+  addedByUserName: string;
+  addedAt: string;
+  updatedAt: string;
+  notes?: string;
+}
