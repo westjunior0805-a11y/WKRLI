@@ -5931,16 +5931,26 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
 
         if (existingIdx === -1) {
-          currentOffers.push({
-            id: `bo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-            brand: targetBrand,
-            brandReference: art.mainReference,
-            purchasePrice: unitPrice,
-            salePrice: art.salePrice,
-            location: formattedInLoc || art.defaultLocation || 'Non renseigné',
-            preferredSupplier: params.supplier?.trim() || art.preferredSupplier,
-            isDefault: currentOffers.length === 0,
-          });
+          if (currentOffers.length === 1 && !cleanBrandName(currentOffers[0].brand)) {
+            currentOffers[0] = {
+              ...currentOffers[0],
+              brand: targetBrand,
+              purchasePrice: unitPrice > 0 ? unitPrice : currentOffers[0].purchasePrice,
+              ...(formattedInLoc ? { location: formattedInLoc } : {}),
+            };
+          } else {
+            const hasOtherNamedBrand = currentOffers.some((o) => Boolean(cleanBrandName(o.brand)));
+            currentOffers.push({
+              id: `bo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+              brand: targetBrand,
+              brandReference: art.mainReference,
+              purchasePrice: unitPrice,
+              salePrice: hasOtherNamedBrand ? 0 : art.salePrice,
+              location: formattedInLoc || art.defaultLocation || 'Non renseigné',
+              preferredSupplier: params.supplier?.trim() || art.preferredSupplier,
+              isDefault: currentOffers.length === 0,
+            });
+          }
         } else {
           currentOffers[existingIdx] = {
             ...currentOffers[existingIdx],
@@ -6968,12 +6978,19 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       );
     }
 
-    const updatedArticle = { ...existing, ...normalizedUpdates, updatedAt: new Date().toISOString() };
-    const nextArticles = articles.map((a) => (a.id === id ? updatedArticle : a));
-    setArticles(nextArticles);
-    safeSetLocalStorage('articles', nextArticles);
+    const nowIso = new Date().toISOString();
+    let savedArticle: Article = { ...existing, ...normalizedUpdates, updatedAt: nowIso };
+    setArticles((prev) => {
+      const nextArticles = prev.map((a) => {
+        if (a.id !== id) return a;
+        savedArticle = { ...a, ...normalizedUpdates, updatedAt: nowIso };
+        return savedArticle;
+      });
+      safeSetLocalStorage('articles', nextArticles);
+      return nextArticles;
+    });
 
-    saveArticleToFirebase(updatedArticle).catch(console.warn);
+    saveArticleToFirebase(savedArticle).catch(console.warn);
 
     return { success: true };
   };
@@ -8087,13 +8104,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             (o) => cleanBrandName(o.brand).toLowerCase() === ck.toLowerCase()
           );
           if (!existsInOffers) {
+            const hasOtherNamedBrand = currentOffers.some((o) => Boolean(cleanBrandName(o.brand)));
             currentOffers.push({
               id: `bo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
               brand: ck,
               brandReference: existing.mainReference,
-              purchasePrice: existing.purchasePrice || 0,
-              salePrice: existing.salePrice || 0,
-              isDefault: false,
+              purchasePrice: hasOtherNamedBrand ? 0 : existing.purchasePrice || 0,
+              salePrice: hasOtherNamedBrand ? 0 : existing.salePrice || 0,
+              isDefault: currentOffers.length === 0,
             });
           }
         }
@@ -8760,13 +8778,24 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             const newInvs = Array.from(acc.invoicesSet);
 
             if (offerIdx === -1) {
-              // New brand offer to attach to this existing article
+              // New brand offer to attach to this existing article (never inherit another brand's price)
+              const hasOtherNamedBrand = existingOffers.some((o) =>
+                Boolean(cleanBrandName(o.brand))
+              );
               existingOffers.push({
                 id: `bo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
                 brand: acc.brandName,
                 brandReference: existing.mainReference,
-                purchasePrice: acc.hasPurchasePrice ? acc.purchasePrice : existing.purchasePrice || 0,
-                salePrice: acc.hasSalePrice ? acc.salePrice : existing.salePrice || 0,
+                purchasePrice: acc.hasPurchasePrice
+                  ? acc.purchasePrice
+                  : hasOtherNamedBrand
+                  ? 0
+                  : existing.purchasePrice || 0,
+                salePrice: acc.hasSalePrice
+                  ? acc.salePrice
+                  : hasOtherNamedBrand
+                  ? 0
+                  : existing.salePrice || 0,
                 location:
                   newLocs.length > 0
                     ? newLocs.join(' • ')
@@ -9480,6 +9509,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       >();
 
+      const isMultiBrandArticle = offers.length > 1;
       for (const o of offers) {
         const cleanB = cleanBrandName(o.brand) || cleanBrandName(art.brand);
         const normB = cleanB.toLowerCase();
@@ -9487,8 +9517,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           brandMap.set(normB, {
             brand: cleanB,
             brandReference: o.brandReference || art.mainReference,
-            purchasePrice: o.purchasePrice > 0 ? o.purchasePrice : art.purchasePrice,
-            salePrice: o.salePrice > 0 ? o.salePrice : art.salePrice,
+            purchasePrice:
+              o.purchasePrice > 0 ? o.purchasePrice : isMultiBrandArticle ? 0 : art.purchasePrice,
+            salePrice:
+              o.salePrice > 0 ? o.salePrice : isMultiBrandArticle ? 0 : art.salePrice,
           });
         }
       }
@@ -9499,11 +9531,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (!cleanB) continue;
           const normB = cleanB.toLowerCase();
           if (!brandMap.has(normB)) {
+            const hasNamedBrandAlready = Array.from(brandMap.keys()).some((k) => Boolean(k));
             brandMap.set(normB, {
               brand: cleanB,
               brandReference: art.mainReference,
-              purchasePrice: art.purchasePrice,
-              salePrice: art.salePrice,
+              purchasePrice: hasNamedBrandAlready ? 0 : art.purchasePrice,
+              salePrice: hasNamedBrandAlready ? 0 : art.salePrice,
             });
           }
         }
@@ -9515,11 +9548,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (!cleanB) continue;
           const normB = cleanB.toLowerCase();
           if (!brandMap.has(normB)) {
+            const hasNamedBrandAlready = Array.from(brandMap.keys()).some((k) => Boolean(k));
             brandMap.set(normB, {
               brand: cleanB,
               brandReference: art.mainReference,
-              purchasePrice: art.purchasePrice,
-              salePrice: art.salePrice,
+              purchasePrice: hasNamedBrandAlready ? 0 : art.purchasePrice,
+              salePrice: hasNamedBrandAlready ? 0 : art.salePrice,
             });
           }
         }
@@ -10274,9 +10308,28 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     if (existing) {
       const currentOffers = getArticleBrandOffers(existing);
-      const hasBrandOffer = currentOffers.some(
+      const matchedExistingOffer = currentOffers.find(
         (o) => cleanBrandName(o.brand).toLowerCase() === targetBrand.toLowerCase()
       );
+      const hasBrandOffer = Boolean(matchedExistingOffer);
+      const hasOtherNamedBrand = currentOffers.some((o) => Boolean(cleanBrandName(o.brand)));
+
+      const resolvedNewPurchasePrice =
+        articleData.purchasePrice > 0
+          ? articleData.purchasePrice
+          : matchedExistingOffer
+          ? matchedExistingOffer.purchasePrice
+          : hasOtherNamedBrand
+          ? 0
+          : existing.purchasePrice;
+      const resolvedNewSalePrice =
+        articleData.salePrice > 0
+          ? articleData.salePrice
+          : matchedExistingOffer
+          ? matchedExistingOffer.salePrice
+          : hasOtherNamedBrand
+          ? 0
+          : existing.salePrice;
 
       if (targetBrand && !hasBrandOffer) {
         const nextOffers: ArticleBrandOffer[] = [
@@ -10285,12 +10338,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             id: `bo_${existing.id}_${Date.now()}`,
             brand: targetBrand,
             brandReference: existing.mainReference,
-            purchasePrice:
-              articleData.purchasePrice > 0
-                ? articleData.purchasePrice
-                : existing.purchasePrice,
-            salePrice:
-              articleData.salePrice > 0 ? articleData.salePrice : existing.salePrice,
+            purchasePrice: resolvedNewPurchasePrice,
+            salePrice: resolvedNewSalePrice,
             location: cleanLoc,
             isDefault: false,
           },
@@ -10313,8 +10362,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         targetBrand,
         session.warehouseId
       );
-      const unitCost =
-        articleData.purchasePrice > 0 ? articleData.purchasePrice : existing.purchasePrice;
+      const unitCost = resolvedNewPurchasePrice;
       const variance = safeCounted - theoBrandQty;
 
       setInventories((prev) =>
@@ -10349,7 +10397,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               countedQty: safeCounted,
               variance,
               unitCost,
-              salePrice: articleData.salePrice > 0 ? articleData.salePrice : existing.salePrice,
+              salePrice: resolvedNewSalePrice,
               varianceValue: variance * unitCost,
               notes: targetBrand
                 ? `Marque ${targetBrand} ajoutée en cours d’inventaire`
@@ -10544,12 +10592,20 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 preferredSupplier: params.supplierName.trim() || currentOffers[0].preferredSupplier,
               };
             } else {
+              const hasOtherNamedBrand = currentOffers.some((o) =>
+                Boolean(cleanBrandName(o.brand))
+              );
               currentOffers.push({
                 id: `bo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
                 brand: cleanB,
                 brandReference: art.mainReference,
-                purchasePrice: line.purchasePrice > 0 ? line.purchasePrice : art.purchasePrice,
-                salePrice: art.salePrice,
+                purchasePrice:
+                  line.purchasePrice > 0
+                    ? line.purchasePrice
+                    : hasOtherNamedBrand
+                    ? 0
+                    : art.purchasePrice,
+                salePrice: hasOtherNamedBrand ? 0 : art.salePrice,
                 location: art.defaultLocation || 'Non renseigné',
                 preferredSupplier: params.supplierName.trim() || art.preferredSupplier,
                 isDefault: currentOffers.length === 0,
@@ -10707,12 +10763,20 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 preferredSupplier: params.supplierName.trim() || currentOffers[0].preferredSupplier,
               };
             } else {
+              const hasOtherNamedBrand = currentOffers.some((o) =>
+                Boolean(cleanBrandName(o.brand))
+              );
               currentOffers.push({
                 id: `bo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
                 brand: cleanB,
                 brandReference: art.mainReference,
-                purchasePrice: line.purchasePrice > 0 ? line.purchasePrice : art.purchasePrice,
-                salePrice: art.salePrice,
+                purchasePrice:
+                  line.purchasePrice > 0
+                    ? line.purchasePrice
+                    : hasOtherNamedBrand
+                    ? 0
+                    : art.purchasePrice,
+                salePrice: hasOtherNamedBrand ? 0 : art.salePrice,
                 location: art.defaultLocation || 'Non renseigné',
                 preferredSupplier: params.supplierName.trim() || art.preferredSupplier,
                 isDefault: currentOffers.length === 0,

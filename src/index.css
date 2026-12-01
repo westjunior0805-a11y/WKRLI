@@ -45,6 +45,11 @@
     letter-spacing: -0.02em;
   }
 
+  .font-cormorant {
+    font-family: 'Cormorant Garamond', Georgia, serif !important;
+    letter-spacing: -0.01em;
+  }
+
   code, kbd, samp, pre, .font-mono, .mono {
     font-family: 'Space Mono', monospace;
   }
@@ -139,11 +144,12 @@
 }
 
 .stat-val {
-  font-family: 'Cormorant Garamond', Georgia, serif;
-  font-size: 2.5rem;
-  font-weight: 600;
-  line-height: 0.95;
-  letter-spacing: -0.02em;
+  font-family: 'Space Mono', monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
   color: var(--ink);
 }
 
@@ -639,7 +645,7 @@ html:not(.dark):not(.soft) #root textarea:focus {
 }
 
 /* ========================================================================= */
-/* VARIATION 8 SIGNATURE SEARCH FIELDS (Editorial Underline + Italic Serif)  */
+/* VARIATION 8 SIGNATURE SEARCH FIELDS (Editorial Underline + Inter)         */
 /* Applied globally to all search bars with SIS 2.0 focus underline          */
 /* ========================================================================= */
 html:not(.dark):not(.soft) #root input[data-search-input="true"],
@@ -650,29 +656,31 @@ html:not(.dark):not(.soft) #root input.search-input-prominent {
   border-right: none !important;
   border-bottom: 2px solid #CCCCCC !important;
   color: #111111 !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-style: normal !important;
   box-shadow: none !important;
   border-radius: 0px !important;
   transition: border-color 0.18s ease, background-color 0.18s ease !important;
 }
 
 html:not(.dark):not(.soft) #root input[data-search-input="true"].hero-search-input {
-  font-family: 'Cormorant Garamond', Georgia, serif !important;
-  font-style: italic !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-style: normal !important;
   font-weight: 500 !important;
 }
 
 html:not(.dark):not(.soft) #root input[data-search-input="true"]::placeholder,
 html:not(.dark):not(.soft) #root input.search-input-prominent::placeholder {
-  font-family: 'Cormorant Garamond', Georgia, serif !important;
-  font-style: italic !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-style: normal !important;
   font-weight: 400 !important;
   color: rgba(17, 17, 17, 0.48) !important;
-  font-size: 1.15rem !important;
-  letter-spacing: 0.01em;
+  font-size: 0.95rem !important;
+  letter-spacing: 0;
 }
 
 html:not(.dark):not(.soft) #root input[data-search-input="true"].hero-search-input::placeholder {
-  font-size: 1.75rem !important;
+  font-size: 1.25rem !important;
 }
 
 html:not(.dark):not(.soft) #root input[data-search-input="true"]:hover,
@@ -743,21 +751,29 @@ html.dark #root input.search-input-prominent {
   border-right: none !important;
   border-bottom: 2px solid #475569 !important;
   color: #f8fafc !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-style: normal !important;
   box-shadow: none !important;
+}
+
+html.dark #root input[data-search-input="true"].hero-search-input {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-style: normal !important;
+  font-weight: 500 !important;
 }
 
 html.dark #root input[data-search-input="true"]::placeholder,
 html.dark #root input.search-input-prominent::placeholder {
-  font-family: 'Cormorant Garamond', Georgia, serif !important;
-  font-style: italic !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-style: normal !important;
   color: #94a3b8 !important;
   font-weight: 400 !important;
-  font-size: 1.15rem !important;
-  letter-spacing: 0.01em;
+  font-size: 0.95rem !important;
+  letter-spacing: 0;
 }
 
 html.dark #root input[data-search-input="true"].hero-search-input::placeholder {
-  font-size: 1.75rem !important;
+  font-size: 1.25rem !important;
 }
 
 html.dark #root input[data-search-input="true"]:focus,
@@ -778,21 +794,29 @@ html.soft #root input.search-input-prominent {
   border-right: none !important;
   border-bottom: 2px solid #64748b !important;
   color: #f8fafc !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-style: normal !important;
   box-shadow: none !important;
+}
+
+html.soft #root input[data-search-input="true"].hero-search-input {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-style: normal !important;
+  font-weight: 500 !important;
 }
 
 html.soft #root input[data-search-input="true"]::placeholder,
 html.soft #root input.search-input-prominent::placeholder {
-  font-family: 'Cormorant Garamond', Georgia, serif !important;
-  font-style: italic !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-style: normal !important;
   color: #aeb8c7 !important;
   font-weight: 400 !important;
-  font-size: 1.15rem !important;
-  letter-spacing: 0.01em;
+  font-size: 0.95rem !important;
+  letter-spacing: 0;
 }
 
 html.soft #root input[data-search-input="true"].hero-search-input::placeholder {
-  font-size: 1.75rem !important;
+  font-size: 1.25rem !important;
 }
 
 html.soft #root input[data-search-input="true"]:focus,
@@ -1641,22 +1665,22 @@ html.soft #printable-return-slip {
   }
 
   #root .stat-val {
-    font-size: 1.9rem;
-    line-height: 1.05;
+    font-size: 1.6rem;
+    line-height: 1.08;
   }
 
   #root .ref {
     font-size: 0.84rem;
   }
 
-  /* Scale Variation 8 search placeholders so text never collides with icons */
+  /* Scale search placeholders cleanly on mobile so text never collides with icons */
   #root input[data-search-input="true"].hero-search-input::placeholder {
-    font-size: 1.2rem !important;
+    font-size: 1rem !important;
   }
 
   #root input[data-search-input="true"]::placeholder,
   #root input.search-input-prominent::placeholder {
-    font-size: 0.95rem !important;
+    font-size: 0.875rem !important;
   }
 
   /* Every table wrapper scrolls horizontally smoothly instead of crushing columns */

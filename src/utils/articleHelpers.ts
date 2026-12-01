@@ -230,15 +230,14 @@ export function getDefaultBrandOffer(article: Article): ArticleBrandOffer {
 
 /**
  * Finds a specific brand offer by brand name.
+ * When a specific non-empty brandName is provided, returns only an exact match
+ * (never silently falls back to another brand's offer/price).
  */
 export function getBrandOffer(article: Article, brandName?: string): ArticleBrandOffer | undefined {
   const cleanTarget = cleanBrandName(brandName);
   if (!cleanTarget) return getDefaultBrandOffer(article);
   const offers = getArticleBrandOffers(article);
-  return (
-    offers.find((o) => cleanBrandName(o.brand).toLowerCase() === cleanTarget.toLowerCase()) ||
-    getDefaultBrandOffer(article)
-  );
+  return offers.find((o) => cleanBrandName(o.brand).toLowerCase() === cleanTarget.toLowerCase());
 }
 
 /**
@@ -258,7 +257,9 @@ export function getArticleAvailableBrands(article: Article): string[] {
 export function formatSalePriceRange(article: Article): string {
   const offers = getArticleBrandOffers(article);
   const prices = offers.map((o) => o.salePrice).filter((p) => p > 0);
-  if (prices.length === 0) return formatFCFA(article.salePrice || 0);
+  if (prices.length === 0) {
+    return offers.length > 1 ? formatFCFA(0) : formatFCFA(article.salePrice || 0);
+  }
   const min = Math.min(...prices);
   const max = Math.max(...prices);
   if (min === max) {
@@ -273,7 +274,9 @@ export function formatSalePriceRange(article: Article): string {
 export function formatPurchasePriceRange(article: Article): string {
   const offers = getArticleBrandOffers(article);
   const prices = offers.map((o) => o.purchasePrice).filter((p) => p > 0);
-  if (prices.length === 0) return formatAED(article.purchasePrice || 0);
+  if (prices.length === 0) {
+    return offers.length > 1 ? formatAED(0) : formatAED(article.purchasePrice || 0);
+  }
   const min = Math.min(...prices);
   const max = Math.max(...prices);
   if (min === max) {
@@ -285,6 +288,8 @@ export function formatPurchasePriceRange(article: Article): string {
 /**
  * Returns all brand offers for an article, also including any named brand that currently holds
  * positive stock in any warehouse record so no physical stock can ever be hidden from the UI.
+ * Any additional brand discovered from stock starts with 0 FCFA / 0 AED when another brand
+ * already exists on the article so prices never leak across brands.
  */
 export function getEffectiveArticleBrandOffers(
   article: Article,
@@ -293,6 +298,7 @@ export function getEffectiveArticleBrandOffers(
   const baseOffers = getArticleBrandOffers(article);
   if (!articleStocks || articleStocks.length === 0) return baseOffers;
 
+  const hasRealNamedBaseOffer = baseOffers.some((o) => Boolean(cleanBrandName(o.brand)));
   const existingKeys = new Set(
     baseOffers.map((o) => cleanBrandName(o.brand).toLowerCase())
   );
@@ -308,22 +314,28 @@ export function getEffectiveArticleBrandOffers(
       const norm = cleanKey.toLowerCase();
       if (!existingKeys.has(norm)) {
         existingKeys.add(norm);
+        const canInheritLegacyRootPrice = !hasRealNamedBaseOffer && extras.length === 0;
         extras.push({
           id: `bo_stock_${article.id}_${norm}`,
           brand: cleanKey,
           brandReference: article.mainReference,
-          purchasePrice: article.purchasePrice || 0,
-          salePrice: article.salePrice || 0,
+          purchasePrice: canInheritLegacyRootPrice ? article.purchasePrice || 0 : 0,
+          salePrice: canInheritLegacyRootPrice ? article.salePrice || 0 : 0,
           location: st.brandLocations?.[rawKey] || st.shelfLocation || article.defaultLocation,
           invoiceNumber: st.brandInvoices?.[rawKey] || st.invoiceNumber || article.invoiceNumber,
           stockQuantity: qty,
-          isDefault: false,
+          isDefault: canInheritLegacyRootPrice,
         });
       }
     }
   }
 
-  return extras.length > 0 ? [...baseOffers, ...extras] : baseOffers;
+  if (extras.length === 0) return baseOffers;
+  if (!hasRealNamedBaseOffer) {
+    const cleanedBase = baseOffers.filter((o) => Boolean(cleanBrandName(o.brand)));
+    return [...cleanedBase, ...extras];
+  }
+  return [...baseOffers, ...extras];
 }
 
 /**

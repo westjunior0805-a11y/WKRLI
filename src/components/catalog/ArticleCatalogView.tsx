@@ -271,7 +271,11 @@ export const ArticleCatalogView: React.FC<ArticleCatalogViewProps> = ({
       if (stockStatusFilter === 'OUT' && stock > 0) continue;
       if (stockStatusFilter === 'LOW' && (stock === 0 || stock > art.minStockThreshold)) continue;
       if (stockStatusFilter === 'IN_STOCK' && stock === 0) continue;
-      if (stockStatusFilter === 'NO_PRICE' && !hasMissingSalePrice(art)) continue;
+      if (
+        stockStatusFilter === 'NO_PRICE' &&
+        !hasMissingSalePrice(art, stocksByArticleId.get(art.id))
+      )
+        continue;
 
       // Strict Technical Search + Target Scope (Option 1 + Option 2)
       if (deferredSearchQuery.trim()) {

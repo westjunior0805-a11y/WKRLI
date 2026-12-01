@@ -3,7 +3,7 @@ import { Article, ArticleBrandOffer } from '../../types';
 import { useStock } from '../../context/StockContext';
 import { fuzzyMatch } from '../../utils/fuzzySearch';
 import {
-  getArticleBrandOffers,
+  getEffectiveArticleBrandOffers,
   getBrandStockAcrossWarehouses,
   getBrandLocation,
 } from '../../utils/articleHelpers';
@@ -81,32 +81,8 @@ export const ArticleSearchSelect: React.FC<ArticleSearchSelectProps> = ({
 
   // Helper to get all distinct brands for an article (from brandOffers + stocks brandBreakdown)
   const getAllBrandsForArticle = (art: Article): ArticleBrandOffer[] => {
-    const baseOffers = getArticleBrandOffers(art);
-    const offers: ArticleBrandOffer[] = [...baseOffers];
     const artStocks = stocksByArticleId.get(art.id) || [];
-
-    artStocks.forEach((s) => {
-      if (s.brandBreakdown) {
-        Object.keys(s.brandBreakdown).forEach((bName) => {
-          const cleanB = bName.trim();
-          if (
-            cleanB &&
-            !offers.some((o) => o.brand.toLowerCase().trim() === cleanB.toLowerCase())
-          ) {
-            offers.push({
-              id: `bo_dyn_${art.id}_${cleanB}`,
-              brand: cleanB,
-              brandReference: art.mainReference,
-              purchasePrice: art.purchasePrice,
-              salePrice: art.salePrice,
-              location: s.shelfLocation || art.defaultLocation || 'Non renseigné',
-            });
-          }
-        });
-      }
-    });
-
-    return offers;
+    return getEffectiveArticleBrandOffers(art, artStocks);
   };
 
   // Helper to build all (Brand x Warehouse) stock rows for an article

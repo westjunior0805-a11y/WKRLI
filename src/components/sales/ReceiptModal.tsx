@@ -209,18 +209,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                             />
                           )}
                           <div>
-                            <h1 className="text-xl font-bold tracking-tight text-[#111111] leading-tight">
+                            <h1 className="text-[22px] font-bold tracking-[-0.02em] text-[#111111] leading-tight">
                               {companyInfo.name}
                             </h1>
                             {companyInfo.slogan && (
-                              <p className="text-xs text-neutral-500 mt-0.5">
+                              <p className="text-[12.5px] text-neutral-500 mt-0.5 leading-snug">
                                 {companyInfo.slogan}
                               </p>
                             )}
                           </div>
                         </div>
 
-                        <div className="text-xs text-neutral-600 leading-relaxed space-y-0.5">
+                        <div className="text-[12.5px] text-neutral-600 leading-relaxed space-y-0.5">
                           {companyInfo.address && <p>{companyInfo.address}</p>}
                           {(companyInfo.phone || companyInfo.email) && (
                             <p>
@@ -233,31 +233,31 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       {/* Titre & Métadonnées essentielles */}
                       <div className="sm:text-right shrink-0 space-y-3">
                         <div>
-                          <div className="text-2xl font-bold tracking-tight text-[#111111] leading-none">
+                          <div className="font-display text-[26px] font-extrabold tracking-[-0.03em] text-[#111111] leading-none">
                             FACTURE
                           </div>
-                          <div className="text-sm font-mono font-bold text-amber-700 mt-1.5">
+                          <div className="text-[14px] font-mono font-semibold text-amber-700 mt-1.5 tabular-nums">
                             N° {sale.receiptNumber}
                           </div>
                         </div>
 
-                        <dl className="text-xs space-y-1 text-neutral-600">
+                        <dl className="text-[12.5px] space-y-1 text-neutral-600">
                           <div className="flex sm:justify-end gap-2">
-                            <dt className="text-neutral-400">Date</dt>
-                            <dd className="font-mono font-medium text-[#111111]">
+                            <dt className="text-neutral-500">Date</dt>
+                            <dd className="font-mono font-medium text-[#111111] tabular-nums">
                               {formatDate(sale.date)}
                             </dd>
                           </div>
                           {(warehouse?.name || sale.warehouseName) && (
                             <div className="flex sm:justify-end gap-2">
-                              <dt className="text-neutral-400">Point de vente</dt>
-                              <dd className="font-medium text-[#111111]">
+                              <dt className="text-neutral-500">Point de vente</dt>
+                              <dd className="font-semibold text-[#111111]">
                                 {warehouse?.name || sale.warehouseName}
                               </dd>
                             </div>
                           )}
                           <div className="flex sm:justify-end gap-2">
-                            <dt className="text-neutral-400">Statut</dt>
+                            <dt className="text-neutral-500">Statut</dt>
                             <dd
                               className={`font-semibold ${
                                 sale.paymentStatus === 'PAID'
@@ -273,28 +273,30 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     </div>
 
                     {/* 2. Destinataire & Mode de règlement (sans cadres lourds) */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 py-6 border-b border-neutral-100 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 py-6 border-b border-neutral-100 text-[13px]">
                       <div className="space-y-1">
-                        <div className="text-[11px] font-semibold text-neutral-400">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-neutral-500">
                           Facturé à
                         </div>
-                        <div className="text-sm font-bold text-[#111111]">
+                        <div className="text-[15px] font-bold text-[#111111] tracking-[-0.01em]">
                           {sale.customerName}
                         </div>
                         {sale.customerPhone && (
-                          <div className="text-neutral-600">{sale.customerPhone}</div>
+                          <div className="text-[12.5px] font-mono text-neutral-600 tabular-nums">
+                            {sale.customerPhone}
+                          </div>
                         )}
                       </div>
 
                       <div className="sm:text-right space-y-1">
-                        <div className="text-[11px] font-semibold text-neutral-400">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-neutral-500">
                           Règlement
                         </div>
                         {salePayments.length > 0 ? (
-                          <div className="space-y-0.5 text-neutral-700">
+                          <div className="space-y-0.5 text-[13px] text-neutral-700">
                             {salePayments.map((p) => (
                               <div key={p.id}>
-                                <span className="font-medium text-[#111111]">
+                                <span className="font-semibold text-[#111111]">
                                   {formatMethodLabel(p.method)}
                                 </span>
                                 {salePayments.length > 1 && (
@@ -303,7 +305,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                                   </span>
                                 )}
                                 {p.reference && (
-                                  <span className="text-neutral-400 ml-1">({p.reference})</span>
+                                  <span className="text-[12px] font-mono text-neutral-500 ml-1">
+                                    ({p.reference})
+                                  </span>
                                 )}
                               </div>
                             ))}
@@ -316,23 +320,23 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
                     {/* 3. Tableau des articles — ouvert, aéré, sans bordures verticales */}
                     <div className="pt-6">
-                      <table className="w-full text-left text-xs border-collapse">
+                      <table className="w-full text-left text-[13px] border-collapse">
                         <thead>
-                          <tr className="border-b-2 border-[#111111] text-[11px] font-semibold text-neutral-500">
-                            <th className="py-2.5 pr-3 w-32">Référence</th>
-                            <th className="py-2.5 px-2">Désignation</th>
-                            <th className="py-2.5 px-2 text-right w-16">Qté</th>
-                            <th className="py-2.5 px-2 text-right w-28">P.U.</th>
+                          <tr className="border-b-2 border-[#111111] text-[11.5px] font-bold uppercase tracking-[0.04em] text-neutral-600">
+                            <th className="py-2.5 pr-3 w-36 bg-transparent">Référence</th>
+                            <th className="py-2.5 px-2 bg-transparent">Désignation</th>
+                            <th className="py-2.5 px-2 text-right w-18 bg-transparent">Qté</th>
+                            <th className="py-2.5 px-2 text-right w-30 bg-transparent">P.U.</th>
                             {hasItemDiscount && (
-                              <th className="py-2.5 px-2 text-right w-24">Remise</th>
+                              <th className="py-2.5 px-2 text-right w-24 bg-transparent">Remise</th>
                             )}
-                            <th className="py-2.5 pl-3 text-right w-32">Montant</th>
+                            <th className="py-2.5 pl-3 text-right w-34 bg-transparent">Montant</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-neutral-200">
                           {sale.items.map((item, idx) => (
                             <tr key={idx}>
-                              <td className="py-3 pr-3 font-mono font-semibold text-[#111111] align-top">
+                              <td className="py-3 pr-3 font-mono text-[12.5px] font-semibold text-[#111111] align-top tabular-nums">
                                 {item.mainReference}
                               </td>
                               <td className="py-3 px-2 align-top">
@@ -340,30 +344,30 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                                   {item.designation}
                                 </div>
                                 {item.brand && (
-                                  <div className="text-[11px] text-neutral-500 mt-0.5">
+                                  <div className="text-[11.5px] text-neutral-500 mt-0.5">
                                     {item.brand}
                                   </div>
                                 )}
                               </td>
-                              <td className="py-3 px-2 text-right font-mono text-[#111111] tabular-nums align-top whitespace-nowrap">
+                              <td className="py-3 px-2 text-right font-mono text-[12.5px] text-[#111111] tabular-nums align-top whitespace-nowrap">
                                 {item.quantity}
                                 {item.unit && (
-                                  <span className="text-[10px] text-neutral-400 ml-1">
+                                  <span className="text-[11px] font-sans text-neutral-500 ml-1">
                                     {item.unit}
                                   </span>
                                 )}
                               </td>
-                              <td className="py-3 px-2 text-right font-mono text-neutral-700 tabular-nums align-top whitespace-nowrap">
+                              <td className="py-3 px-2 text-right font-mono text-[12.5px] text-neutral-700 tabular-nums align-top whitespace-nowrap">
                                 {formatFCFA(item.unitPrice)}
                               </td>
                               {hasItemDiscount && (
-                                <td className="py-3 px-2 text-right font-mono text-neutral-600 tabular-nums align-top whitespace-nowrap">
+                                <td className="py-3 px-2 text-right font-mono text-[12.5px] text-neutral-600 tabular-nums align-top whitespace-nowrap">
                                   {item.discountAmount > 0
                                     ? `-${formatFCFA(item.discountAmount)}`
                                     : '—'}
                                 </td>
                               )}
-                              <td className="py-3 pl-3 text-right font-mono font-semibold text-[#111111] tabular-nums align-top whitespace-nowrap">
+                              <td className="py-3 pl-3 text-right font-mono text-[13px] font-semibold text-[#111111] tabular-nums align-top whitespace-nowrap">
                                 {formatFCFA(item.totalLine)}
                               </td>
                             </tr>
@@ -375,10 +379,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     {/* 4. Récapitulatif financier & Observations */}
                     <div className="mt-8 pt-6 border-t border-neutral-200 flex flex-col sm:flex-row justify-between items-start gap-8">
                       {/* Notes discrètes */}
-                      <div className="flex-1 text-xs text-neutral-600 space-y-2 max-w-sm">
+                      <div className="flex-1 text-[12.5px] text-neutral-600 space-y-2 max-w-sm">
                         {sale.notes && (
                           <div>
-                            <div className="text-[11px] font-semibold text-neutral-400 mb-0.5">
+                            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-neutral-500 mb-1">
                               Observations
                             </div>
                             <p className="text-neutral-700 leading-relaxed">{sale.notes}</p>
@@ -387,7 +391,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       </div>
 
                       {/* Totaux alignés à droite */}
-                      <div className="w-full sm:w-72 text-xs space-y-2 shrink-0">
+                      <div className="w-full sm:w-80 text-[13px] space-y-2 shrink-0">
                         {showSubtotalBreakdown && (
                           <div className="flex justify-between text-neutral-600">
                             <span>Sous-total</span>
@@ -434,16 +438,16 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                         )}
 
                         {/* Total Net à Payer */}
-                        <div className="pt-2.5 mt-2 border-t-2 border-[#111111] flex justify-between items-baseline">
-                          <span className="text-xs font-bold uppercase tracking-wide text-[#111111]">
+                        <div className="pt-3 mt-2 border-t-2 border-[#111111] flex justify-between items-baseline">
+                          <span className="text-[13px] font-bold uppercase tracking-[0.04em] text-[#111111]">
                             Total Net TTC
                           </span>
-                          <span className="font-mono font-bold text-lg text-[#111111] tabular-nums">
+                          <span className="font-mono font-bold text-[19px] text-[#111111] tabular-nums tracking-[-0.02em]">
                             {formatFCFA(netTotal)}
                           </span>
                         </div>
 
-                        <div className="pt-1 space-y-1 text-neutral-600">
+                        <div className="pt-1.5 space-y-1 text-[12.5px] text-neutral-600">
                           <div className="flex justify-between">
                             <span>Montant réglé</span>
                             <span className="font-mono font-medium text-[#111111] tabular-nums">
@@ -463,13 +467,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     </div>
 
                     {/* 5. Zone signatures légère et ouverte */}
-                    <div className="mt-14 grid grid-cols-2 gap-12 text-xs text-neutral-500">
+                    <div className="mt-14 grid grid-cols-2 gap-12 text-[12.5px] text-neutral-500">
                       <div className="space-y-12">
-                        <div className="font-medium text-neutral-600">Signature du client</div>
+                        <div className="font-medium text-neutral-700">Signature du client</div>
                         <div className="border-b border-neutral-300 w-48" />
                       </div>
                       <div className="space-y-12 sm:text-right flex flex-col sm:items-end">
-                        <div className="font-medium text-neutral-600">
+                        <div className="font-medium text-neutral-700">
                           Cachet &amp; signature ({companyInfo.name})
                         </div>
                         <div className="border-b border-neutral-300 w-48" />
@@ -478,7 +482,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   </div>
 
                   {/* 6. Pied de page discret (2 lignes max) */}
-                  <div className="mt-10 pt-4 border-t border-neutral-200 text-center text-[10px] text-neutral-500 space-y-1">
+                  <div className="mt-10 pt-4 border-t border-neutral-200 text-center text-[11px] text-neutral-500 space-y-1 leading-relaxed">
                     <p>
                       {[
                         companyInfo.name,
@@ -489,7 +493,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                         .filter(Boolean)
                         .join(' · ')}
                     </p>
-                    <p className="text-neutral-400">
+                    <p className="text-neutral-500">
                       {companyInfo.invoiceFooter || 'Merci pour votre confiance.'}
                     </p>
                   </div>

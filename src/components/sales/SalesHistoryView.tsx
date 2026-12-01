@@ -1384,7 +1384,7 @@ export const SalesHistoryView: React.FC = () => {
                                   <div className="font-mono font-bold text-[#111111] text-xs truncate">
                                     {art.mainReference}
                                   </div>
-                                  <div className="text-[11px] text-[#595959] truncate">
+                                  <div className="font-cormorant text-[15px] font-semibold text-[#595959] leading-tight truncate">
                                     {art.designation}
                                   </div>
                                 </div>
@@ -1423,7 +1423,7 @@ export const SalesHistoryView: React.FC = () => {
                                 <span className="font-mono font-bold text-xs px-1.5 py-0.5 bg-[#FFF9DF] border border-[#E5C130] text-[#111111]">
                                   {line.mainReference}
                                 </span>
-                                <span className="font-bold text-[#111111] dark:text-white text-xs truncate">
+                                <span className="font-cormorant text-base font-semibold text-[#111111] dark:text-white leading-tight truncate">
                                   {line.designation}
                                 </span>
                               </div>
@@ -1461,11 +1461,15 @@ export const SalesHistoryView: React.FC = () => {
                                     );
                                     handleUpdateEditLine(line.rowKey, {
                                       brand: chosenBrand,
-                                      ...(offer && offer.salePrice > 0
+                                      ...(offer
                                         ? {
-                                            unitPrice: offer.salePrice,
-                                            catalogUnitPrice: offer.salePrice,
-                                            unitCost: offer.purchasePrice ?? line.unitCost,
+                                            unitPrice: offer.salePrice > 0 ? offer.salePrice : 0,
+                                            catalogUnitPrice:
+                                              offer.salePrice > 0 ? offer.salePrice : 0,
+                                            unitCost:
+                                              offer.purchasePrice > 0
+                                                ? offer.purchasePrice
+                                                : 0,
                                           }
                                         : {}),
                                     });
@@ -1882,7 +1886,7 @@ export const SalesHistoryView: React.FC = () => {
                               <span className="font-mono font-bold text-slate-900 dark:text-white">
                                 {it.mainReference}
                               </span>
-                              <span className="block text-[11px] text-slate-500">{it.designation}</span>
+                              <span className="block font-cormorant text-[15px] font-semibold text-slate-600 dark:text-slate-300 leading-tight">{it.designation}</span>
                               <span className="text-[10px] text-slate-400 font-mono">
                                 {(() => {
                                   const { netUnitPrice } = getSaleItemReturnRefund(

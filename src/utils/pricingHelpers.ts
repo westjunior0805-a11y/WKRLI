@@ -1,5 +1,10 @@
 import { Article, ArticleBrandOffer, WarehouseStock } from '../types';
-import { cleanBrandName, getArticleBrandOffers, getBrandStockAcrossWarehouses } from './articleHelpers';
+import {
+  cleanBrandName,
+  getArticleBrandOffers,
+  getBrandStockAcrossWarehouses,
+  getEffectiveArticleBrandOffers,
+} from './articleHelpers';
 
 export interface MissingPriceRow {
   key: string;
@@ -16,8 +21,10 @@ export interface MissingPriceRow {
 /**
  * Vérifie si un article (ou l'une de ses déclinaisons de marque) n'a pas de prix de vente défini.
  */
-export function hasMissingSalePrice(article: Article): boolean {
-  const offers = getArticleBrandOffers(article);
+export function hasMissingSalePrice(article: Article, articleStocks?: WarehouseStock[]): boolean {
+  const offers = articleStocks
+    ? getEffectiveArticleBrandOffers(article, articleStocks)
+    : getArticleBrandOffers(article);
   if (offers.length > 0) {
     return offers.some((o) => !o.salePrice || o.salePrice <= 0);
   }
@@ -27,8 +34,10 @@ export function hasMissingSalePrice(article: Article): boolean {
 /**
  * Vérifie si un article (ou l'une de ses déclinaisons de marque) n'a pas de prix d'achat défini.
  */
-export function hasMissingPurchasePrice(article: Article): boolean {
-  const offers = getArticleBrandOffers(article);
+export function hasMissingPurchasePrice(article: Article, articleStocks?: WarehouseStock[]): boolean {
+  const offers = articleStocks
+    ? getEffectiveArticleBrandOffers(article, articleStocks)
+    : getArticleBrandOffers(article);
   if (offers.length > 0) {
     return offers.some((o) => !o.purchasePrice || o.purchasePrice <= 0);
   }
@@ -37,13 +46,14 @@ export function hasMissingPurchasePrice(article: Article): boolean {
 
 /**
  * Construit l'objet de mise à jour Partial<Article> pour enregistrer de nouveaux prix
- * sur une marque spécifique tout en maintenant la cohérence des champs racine de l'article.
+ * sur une marque spécifique uniquement, sans jamais écraser ni contaminer les autres marques.
  */
 export function buildArticlePriceUpdate(
   article: Article,
   brandName: string | undefined,
   newSalePrice: number,
-  newPurchasePrice?: number
+  newPurchasePrice?: number,
+  articleStocks?: WarehouseStock[]
 ): Partial<Article> {
   const cleanSale = Math.max(0, Math.round(Number(newSalePrice) || 0));
   const hasPurchaseUpdate =
@@ -54,17 +64,30 @@ export function buildArticlePriceUpdate(
 
   const targetBrand = cleanBrandName(brandName !== undefined ? brandName : article.brand);
   const normTarget = targetBrand.toLowerCase();
-  const normArticleBrand = cleanBrandName(article.brand).toLowerCase();
 
-  const existingOffers = article.brandOffers && article.brandOffers.length > 0
-    ? article.brandOffers.map((o) => ({ ...o, brand: cleanBrandName(o.brand) }))
-    : [];
+  // Matérialise TOUTES les marques connues (brandOffers + marques présentes en stock)
+  // afin que chaque marque conserve son propre prix isolé (0 si non encore renseigné).
+  const baseOffers = getEffectiveArticleBrandOffers(article, articleStocks).map((o) => ({
+    ...o,
+    brand: cleanBrandName(o.brand),
+  }));
 
-  let nextOffers: ArticleBrandOffer[] | undefined;
+  let matched = false;
+  let nextOffers: ArticleBrandOffer[];
 
-  if (existingOffers.length > 0) {
-    let matched = false;
-    nextOffers = existingOffers.map((o) => {
+  if (baseOffers.length === 1 && !baseOffers[0].brand && targetBrand) {
+    matched = true;
+    nextOffers = [
+      {
+        ...baseOffers[0],
+        brand: targetBrand,
+        salePrice: cleanSale,
+        purchasePrice: cleanPurchase !== undefined ? cleanPurchase : baseOffers[0].purchasePrice,
+        isDefault: true,
+      },
+    ];
+  } else {
+    nextOffers = baseOffers.map((o) => {
       if (cleanBrandName(o.brand).toLowerCase() === normTarget) {
         matched = true;
         return {
@@ -78,34 +101,36 @@ export function buildArticlePriceUpdate(
 
     if (!matched) {
       nextOffers.push({
-        id: `bo_${article.id}_${Date.now()}`,
+        id: `bo_${article.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         brand: targetBrand,
         brandReference: article.mainReference,
-        purchasePrice: cleanPurchase !== undefined ? cleanPurchase : article.purchasePrice || 0,
+        purchasePrice: cleanPurchase !== undefined ? cleanPurchase : 0,
         salePrice: cleanSale,
         location: article.defaultLocation,
-        isDefault: existingOffers.length === 0,
+        isDefault: nextOffers.length === 0,
       });
     }
   }
 
-  const shouldUpdateRoot =
-    !existingOffers.length ||
-    existingOffers.length === 1 ||
-    normTarget === normArticleBrand ||
-    article.salePrice <= 0;
+  const primaryOffer = nextOffers.find((o) => o.isDefault) || nextOffers[0];
+  const isUpdatingPrimary =
+    nextOffers.length === 1 ||
+    (primaryOffer !== undefined && cleanBrandName(primaryOffer.brand).toLowerCase() === normTarget);
 
-  const updates: Partial<Article> = {};
-  if (nextOffers) {
-    updates.brandOffers = nextOffers;
-  }
-  if (shouldUpdateRoot) {
+  const updates: Partial<Article> = {
+    brandOffers: nextOffers,
+  };
+
+  // Met à jour les champs racine uniquement si on modifie la marque principale / unique
+  // (jamais lors de la tarification d'une marque secondaire, afin d'éviter toute fuite de prix).
+  if (isUpdatingPrimary) {
     updates.salePrice = cleanSale;
-    if (cleanPurchase !== undefined && (cleanPurchase > 0 || article.purchasePrice <= 0)) {
+    if (cleanPurchase !== undefined) {
       updates.purchasePrice = cleanPurchase;
     }
-  } else if (cleanPurchase !== undefined && article.purchasePrice <= 0) {
-    updates.purchasePrice = cleanPurchase;
+    if (targetBrand && !cleanBrandName(article.brand)) {
+      updates.brand = targetBrand;
+    }
   }
 
   return updates;
@@ -122,10 +147,18 @@ export function extractMissingPriceRows(
   const rows: MissingPriceRow[] = [];
   const whFilter = warehouseId && warehouseId !== 'ALL' ? warehouseId : undefined;
 
+  const stocksByArticleId = new Map<string, WarehouseStock[]>();
+  for (const st of stocks) {
+    const list = stocksByArticleId.get(st.articleId);
+    if (list) list.push(st);
+    else stocksByArticleId.set(st.articleId, [st]);
+  }
+
   for (const article of articles) {
     if (article.status === 'archived') continue;
 
-    const offers = getArticleBrandOffers(article);
+    const artStocks = stocksByArticleId.get(article.id) || [];
+    const offers = getEffectiveArticleBrandOffers(article, artStocks);
     const listToCheck: Array<{ brand: string; id?: string; salePrice: number; purchasePrice: number }> =
       offers.length > 0
         ? offers.map((o) => ({

@@ -254,7 +254,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="stat-card">
           <div className="label">Valeur (Achat)</div>
           <div className="mt-3">
-            <div className="stat-val text-3xl sm:text-[2.15rem] tabular-nums">
+            <div className="stat-val text-2xl sm:text-[1.75rem] tabular-nums">
               {(Math.round(stockPurchaseValue * 100) / 100).toLocaleString('fr-FR', {
                 maximumFractionDigits: 2,
               })}

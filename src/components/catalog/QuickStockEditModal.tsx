@@ -103,16 +103,25 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
     const artStocks = stocks.filter((s) => s.articleId === article.id);
     const offers = getEffectiveArticleBrandOffers(article, artStocks);
 
+    const isMultiBrand = offers.length > 1;
     const initialSlots: BrandSlotDraft[] = offers.map((o, idx) => {
       const cleanName = cleanBrandName(o.brand);
+      const initPurchase =
+        o.purchasePrice !== undefined
+          ? o.purchasePrice
+          : isMultiBrand
+          ? 0
+          : article.purchasePrice ?? 0;
+      const initSale =
+        o.salePrice !== undefined ? o.salePrice : isMultiBrand ? 0 : article.salePrice ?? 0;
       return {
         slotId: `existing_${idx}_${cleanName.toLowerCase() || 'default'}`,
         originalBrandKey: cleanName,
         brandName: cleanName,
-        originalPurchasePrice: o.purchasePrice ?? article.purchasePrice ?? 0,
-        purchasePrice: o.purchasePrice ?? article.purchasePrice ?? 0,
-        originalSalePrice: o.salePrice ?? article.salePrice ?? 0,
-        salePrice: o.salePrice ?? article.salePrice ?? 0,
+        originalPurchasePrice: initPurchase,
+        purchasePrice: initPurchase,
+        originalSalePrice: initSale,
+        salePrice: initSale,
         isNew: false,
       };
     });
@@ -255,10 +264,10 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
       slotId: newId,
       originalBrandKey: newId,
       brandName: '',
-      originalPurchasePrice: article.purchasePrice ?? 0,
-      purchasePrice: article.purchasePrice ?? 0,
-      originalSalePrice: article.salePrice ?? 0,
-      salePrice: article.salePrice ?? 0,
+      originalPurchasePrice: 0,
+      purchasePrice: 0,
+      originalSalePrice: 0,
+      salePrice: 0,
       isNew: true,
     };
 

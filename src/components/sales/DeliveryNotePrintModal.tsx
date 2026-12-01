@@ -73,40 +73,40 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
           {/* Printable Document Body */}
           <div
             id="printable-delivery-note"
-            className="p-8 sm:p-12 print:p-6 text-slate-900 space-y-8 bg-white"
+            className="p-8 sm:p-12 print:p-6 text-[#111111] space-y-7 bg-white font-sans"
           >
           {/* Header */}
-          <div className="flex justify-between items-start border-b border-slate-200 pb-6">
+          <div className="flex justify-between items-start border-b border-neutral-200 pb-6 gap-6">
             <div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-3">
                 {companyInfo.logoUrl ? (
                   <img
                     src={companyInfo.logoUrl}
                     alt={companyInfo.name}
-                    className="w-12 h-12 object-contain rounded-lg border border-slate-200 p-1 bg-white shrink-0"
+                    className="w-12 h-12 object-contain border border-neutral-200 p-1 bg-white shrink-0"
                   />
                 ) : (
-                  <div className="w-10 h-10 rounded-lg bg-amber-500 text-slate-950 font-black text-sm flex items-center justify-center shadow-xs shrink-0">
+                  <div className="w-10 h-10 bg-amber-500 text-[#111111] font-bold text-sm flex items-center justify-center shrink-0">
                     {companyInfo.shortName || companyInfo.name?.slice(0, 4).toUpperCase() || 'WKRLI'}
                   </div>
                 )}
                 <div>
-                  <h1 className="text-xl font-black tracking-tight text-slate-900 uppercase">
+                  <h1 className="text-[22px] font-bold tracking-[-0.02em] text-[#111111] leading-tight">
                     {companyInfo.name || 'WKRLI'}
                   </h1>
-                  <p className="text-xs text-slate-500 uppercase tracking-widest font-semibold">
+                  <p className="text-[12.5px] text-neutral-500 mt-0.5">
                     {companyInfo.slogan || 'Bordereau de Livraison & Décharge Magasin'}
                   </p>
                 </div>
               </div>
-              <div className="text-xs text-slate-600 mt-3 space-y-0.5">
+              <div className="text-[12.5px] text-neutral-600 mt-3 space-y-0.5 leading-relaxed">
                 <p>{companyInfo.address}</p>
                 <p>
                   Tél : {companyInfo.phone}
                   {companyInfo.email ? ` · ${companyInfo.email}` : ''}
                 </p>
                 {(companyInfo.ninea || companyInfo.rc) && (
-                  <p className="text-[11px] text-slate-500 font-mono">
+                  <p className="text-[11.5px] text-neutral-500 font-mono">
                     {companyInfo.ninea ? `NINEA : ${companyInfo.ninea}` : ''}
                     {companyInfo.ninea && companyInfo.rc ? ' · ' : ''}
                     {companyInfo.rc ? `RC : ${companyInfo.rc}` : ''}
@@ -115,57 +115,61 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
               </div>
             </div>
 
-            <div className="text-right">
-              <span className="inline-block px-3 py-1 rounded bg-slate-900 text-white font-mono font-bold text-xs uppercase tracking-wider mb-2">
-                BON DE LIVRAISON (BL)
-              </span>
-              <h2 className="text-lg font-black font-mono text-slate-900">
+            <div className="text-right shrink-0">
+              <div className="font-display text-[22px] font-extrabold tracking-[-0.03em] text-[#111111] leading-none">
+                BON DE LIVRAISON
+              </div>
+              <div className="text-[14px] font-mono font-semibold text-amber-700 mt-1.5 tabular-nums">
                 BL-{sale.receiptNumber || sale.id}
-              </h2>
-              <p className="text-xs text-slate-500 mt-1">
-                Date sortie magasin : <span className="font-semibold text-slate-800">{formatDate(sale.date)}</span>
+              </div>
+              <p className="text-[12.5px] text-neutral-500 mt-2">
+                Date sortie : <span className="font-mono font-medium text-[#111111] tabular-nums">{formatDate(sale.date)}</span>
               </p>
-              <p className="text-xs text-slate-500">
-                Réf Vente : <span className="font-mono text-slate-700">{sale.id}</span>
+              <p className="text-[12px] text-neutral-500">
+                Réf. vente : <span className="font-mono text-neutral-700">{sale.id}</span>
               </p>
             </div>
           </div>
 
           {/* Customer & Warehouse */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs">
-            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70">
-              <span className="font-bold uppercase tracking-wider text-slate-500 block text-[11px] mb-2 flex items-center gap-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-[13px]">
+            <div className="p-4 border border-neutral-200 bg-neutral-50/70">
+              <span className="font-semibold uppercase tracking-[0.06em] text-neutral-500 text-[11px] mb-1.5 flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5" />
                 Client / Destinataire
               </span>
-              <p className="font-bold text-sm text-slate-900">{sale.customerName || 'Client Comptoir'}</p>
-              {sale.customerPhone && <p className="text-slate-600 mt-1">Tél : {sale.customerPhone}</p>}
+              <p className="font-bold text-[15px] text-[#111111]">{sale.customerName || 'Client Comptoir'}</p>
+              {sale.customerPhone && (
+                <p className="text-[12.5px] font-mono text-neutral-600 mt-1 tabular-nums">
+                  Tél : {sale.customerPhone}
+                </p>
+              )}
             </div>
 
-            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70">
-              <span className="font-bold uppercase tracking-wider text-slate-500 block text-[11px] mb-2 flex items-center gap-1.5">
+            <div className="p-4 border border-neutral-200 bg-neutral-50/70">
+              <span className="font-semibold uppercase tracking-[0.06em] text-neutral-500 text-[11px] mb-1.5 flex items-center gap-1.5">
                 <Building2 className="w-3.5 h-3.5" />
                 Dépôt d'enlèvement
               </span>
-              <p className="font-bold text-sm text-slate-900">{sale.warehouseName}</p>
-              <p className="text-slate-600 mt-1">Magasinier / Expéditeur : {sale.userName}</p>
+              <p className="font-bold text-[15px] text-[#111111]">{sale.warehouseName}</p>
+              <p className="text-[12.5px] text-neutral-600 mt-1">Expéditeur : {sale.userName}</p>
             </div>
           </div>
 
           {/* Items with Physical Locations in Warehouse */}
-          <div className="border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[11px] border-b border-slate-200">
-                <tr>
-                  <th className="py-2.5 px-3 w-10 text-center">#</th>
-                  <th className="py-2.5 px-3">Réf. Constructeur</th>
-                  <th className="py-2.5 px-3">Désignation</th>
-                  <th className="py-2.5 px-3">Emplacement Physique Rayon</th>
-                  <th className="py-2.5 px-3 text-right">Quantité Livrée</th>
-                  <th className="py-2.5 px-3 text-center w-24">Vérifié</th>
+          <div>
+            <table className="w-full text-left text-[13px] border-collapse">
+              <thead>
+                <tr className="border-b-2 border-[#111111] text-[11.5px] font-bold uppercase tracking-[0.04em] text-neutral-600">
+                  <th className="py-2.5 px-2 w-10 text-center bg-transparent">#</th>
+                  <th className="py-2.5 px-2 bg-transparent">Référence</th>
+                  <th className="py-2.5 px-2 bg-transparent">Désignation</th>
+                  <th className="py-2.5 px-2 bg-transparent">Emplacement</th>
+                  <th className="py-2.5 px-2 text-right bg-transparent">Qté livrée</th>
+                  <th className="py-2.5 px-2 text-center w-20 bg-transparent">Vérifié</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-neutral-200">
                 {sale.items.map((item, idx) => {
                   const articleObj = articles.find((a) => a.id === item.articleId);
                   const location =
@@ -181,24 +185,25 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
                       : 'Non renseigné');
 
                   return (
-                    <tr key={idx} className="hover:bg-slate-50/50">
-                      <td className="py-2.5 px-3 text-center text-slate-400 font-mono">{idx + 1}</td>
-                      <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{item.mainReference}</td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-medium text-slate-800">{item.designation}</div>
-                        <div className="text-[11px] text-slate-400">{item.brand}</div>
+                    <tr key={idx}>
+                      <td className="py-3 px-2 text-center text-neutral-500 font-mono text-[12px] tabular-nums">{idx + 1}</td>
+                      <td className="py-3 px-2 font-mono text-[12.5px] font-semibold text-[#111111] tabular-nums">{item.mainReference}</td>
+                      <td className="py-3 px-2">
+                        <div className="font-medium text-[#111111] leading-snug">{item.designation}</div>
+                        {item.brand && <div className="text-[11.5px] text-neutral-500 mt-0.5">{item.brand}</div>}
                       </td>
-                      <td className="py-2.5 px-3">
-                        <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-slate-700 bg-slate-100 px-2 py-0.5 rounded">
-                          <MapPin className="w-3 h-3 text-amber-600" />
+                      <td className="py-3 px-2">
+                        <span className="inline-flex items-center gap-1 font-mono text-[12px] font-medium text-neutral-700">
+                          <MapPin className="w-3 h-3 text-amber-600 shrink-0" />
                           {location}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-sm text-slate-900">
-                        {item.quantity} {item.unit}
+                      <td className="py-3 px-2 text-right font-mono font-semibold text-[13px] text-[#111111] tabular-nums whitespace-nowrap">
+                        {item.quantity}{' '}
+                        <span className="font-sans text-[11px] font-normal text-neutral-500">{item.unit}</span>
                       </td>
-                      <td className="py-2.5 px-3 text-center">
-                        <div className="w-4 h-4 border border-slate-300 rounded mx-auto" />
+                      <td className="py-3 px-2 text-center">
+                        <div className="w-4 h-4 border border-neutral-400 mx-auto" />
                       </td>
                     </tr>
                   );
@@ -208,24 +213,33 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
           </div>
 
           {/* Total units count */}
-          <div className="flex justify-between items-center p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-xs">
-            <span className="text-slate-600">
-              Total pièces à charger : <strong>{sale.items.reduce((s, it) => s + it.quantity, 0)} unité(s)</strong>
+          <div className="flex justify-between items-center py-3 border-y border-neutral-200 text-[13px]">
+            <span className="text-neutral-600">
+              Total pièces à charger :{' '}
+              <strong className="font-mono text-[#111111] tabular-nums">
+                {sale.items.reduce((s, it) => s + it.quantity, 0)} unité(s)
+              </strong>
             </span>
-            <span className="font-semibold text-slate-700">
-              Contrôle qualité emballage : Conforme & Scellé
+            <span className="font-medium text-neutral-700">
+              Contrôle qualité emballage : Conforme &amp; Scellé
             </span>
           </div>
 
           {/* Signatures & Décharge */}
-          <div className="pt-8 border-t border-slate-200 grid grid-cols-2 gap-8 text-xs text-center">
-            <div className="p-4 border border-slate-200 rounded-lg h-32 flex flex-col justify-between">
-              <span className="font-bold text-slate-700">Décharge Réceptionnaire (Client / Chauffeur)</span>
-              <span className="text-[10px] text-slate-400">Nom, Date, Heure et Signature</span>
+          <div className="pt-6 grid grid-cols-2 gap-10 text-[12.5px]">
+            <div className="space-y-12">
+              <div>
+                <span className="font-semibold text-[#111111] block">Décharge Réceptionnaire (Client / Chauffeur)</span>
+                <span className="text-[11px] text-neutral-500">Nom, date, heure et signature</span>
+              </div>
+              <div className="border-b border-neutral-300 w-52" />
             </div>
-            <div className="p-4 border border-slate-200 rounded-lg h-32 flex flex-col justify-between">
-              <span className="font-bold text-slate-700">Visa Sortie Magasin {companyInfo.name || 'WKRLI'}</span>
-              <span className="text-[10px] text-slate-400">{sale.userName} · Magasinier</span>
+            <div className="space-y-12 sm:text-right flex flex-col sm:items-end">
+              <div>
+                <span className="font-semibold text-[#111111] block">Visa Sortie Magasin {companyInfo.name || 'WKRLI'}</span>
+                <span className="text-[11px] text-neutral-500">{sale.userName} · Magasinier</span>
+              </div>
+              <div className="border-b border-neutral-300 w-52" />
             </div>
           </div>
         </div>

@@ -236,14 +236,48 @@ export async function downloadElementAsPdf(
         filter: grayscale(100%) contrast(220%) !important;
       }
       `
-          : ''
+          : document.documentElement.getAttribute('data-typo') === 'B'
+          ? `
+      #equipstock-pdf-render-sandbox,
+      #equipstock-pdf-render-sandbox #${clone.id} {
+        font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      }
+      #equipstock-pdf-render-sandbox #${clone.id} h1,
+      #equipstock-pdf-render-sandbox #${clone.id} h2,
+      #equipstock-pdf-render-sandbox #${clone.id} .font-display {
+        font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      }
+      #equipstock-pdf-render-sandbox #${clone.id} .font-mono {
+        font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace !important;
+        font-variant-numeric: tabular-nums !important;
+      }
+      `
+          : `
+      #equipstock-pdf-render-sandbox,
+      #equipstock-pdf-render-sandbox #${clone.id} {
+        font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      }
+      #equipstock-pdf-render-sandbox #${clone.id} h1,
+      #equipstock-pdf-render-sandbox #${clone.id} h2,
+      #equipstock-pdf-render-sandbox #${clone.id} .font-display {
+        font-family: "Space Grotesk", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+      }
+      #equipstock-pdf-render-sandbox #${clone.id} .font-mono {
+        font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace !important;
+        font-variant-numeric: tabular-nums !important;
+        font-feature-settings: "zero" 1 !important;
+      }
+      `
       }
     `;
     sandbox.appendChild(styleTag);
     sandbox.appendChild(clone);
     document.body.appendChild(sandbox);
 
-    // Allow browser reflow to compute complete layout and font dimensions
+    // Ensure web fonts for the active typography preset are loaded before measuring/rasterizing
+    if (document.fonts && document.fonts.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
     await new Promise((resolve) => setTimeout(resolve, 80));
 
     // Calculate actual dimensions of the unconstrained clone

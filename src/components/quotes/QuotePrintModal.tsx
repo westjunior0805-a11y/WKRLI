@@ -151,18 +151,18 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                             />
                           )}
                           <div>
-                            <h1 className="text-xl font-bold tracking-tight text-[#111111] leading-tight">
+                            <h1 className="text-[22px] font-bold tracking-[-0.02em] text-[#111111] leading-tight">
                               {companyInfo.name}
                             </h1>
                             {companyInfo.slogan && (
-                              <p className="text-xs text-neutral-500 mt-0.5">
+                              <p className="text-[12.5px] text-neutral-500 mt-0.5 leading-snug">
                                 {companyInfo.slogan}
                               </p>
                             )}
                           </div>
                         </div>
 
-                        <div className="text-xs text-neutral-600 leading-relaxed space-y-0.5">
+                        <div className="text-[12.5px] text-neutral-600 leading-relaxed space-y-0.5">
                           {companyInfo.address && <p>{companyInfo.address}</p>}
                           {(companyInfo.phone || companyInfo.email) && (
                             <p>
@@ -174,33 +174,35 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
 
                       <div className="sm:text-right shrink-0 space-y-3">
                         <div>
-                          <div className="text-2xl font-bold tracking-tight text-[#111111] leading-none">
+                          <div className="font-display text-[26px] font-extrabold tracking-[-0.03em] text-[#111111] leading-none">
                             PROFORMA
                           </div>
-                          <div className="text-sm font-mono font-bold text-amber-700 mt-1.5">
+                          <div className="text-[14px] font-mono font-semibold text-amber-700 mt-1.5 tabular-nums">
                             N° {quote.quoteNumber}
                           </div>
                         </div>
 
-                        <dl className="text-xs space-y-1 text-neutral-600">
+                        <dl className="text-[12.5px] space-y-1 text-neutral-600">
                           <div className="flex sm:justify-end gap-2">
-                            <dt className="text-neutral-400">Date</dt>
-                            <dd className="font-mono font-medium text-[#111111]">
+                            <dt className="text-neutral-500">Date</dt>
+                            <dd className="font-mono font-medium text-[#111111] tabular-nums">
                               {formatDate(quote.date)}
                             </dd>
                           </div>
                           {quote.validUntil && (
                             <div className="flex sm:justify-end gap-2">
-                              <dt className="text-neutral-400">Validité</dt>
-                              <dd className="font-mono font-medium text-[#111111]">
+                              <dt className="text-neutral-500">Validité</dt>
+                              <dd className="font-mono font-medium text-[#111111] tabular-nums">
                                 {quote.validUntil}
                               </dd>
                             </div>
                           )}
                           {quote.warehouseName && (
                             <div className="flex sm:justify-end gap-2">
-                              <dt className="text-neutral-400">Magasin</dt>
-                              <dd className="font-medium text-[#111111]">{quote.warehouseName}</dd>
+                              <dt className="text-neutral-500">Magasin</dt>
+                              <dd className="font-semibold text-[#111111]">
+                                {quote.warehouseName}
+                              </dd>
                             </div>
                           )}
                         </dl>
@@ -208,27 +210,27 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                     </div>
 
                     {/* 2. Destinataire & Conditions */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 py-6 border-b border-neutral-100 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 py-6 border-b border-neutral-100 text-[13px]">
                       <div className="space-y-1">
-                        <div className="text-[11px] font-semibold text-neutral-400">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-neutral-500">
                           Destinataire
                         </div>
-                        <div className="text-sm font-bold text-[#111111]">
+                        <div className="text-[15px] font-bold text-[#111111] tracking-[-0.01em]">
                           {quote.customerName}
                         </div>
                         {(quote.customerPhone || quote.customerEmail) && (
-                          <div className="text-neutral-600">
+                          <div className="text-[12.5px] text-neutral-600">
                             {[quote.customerPhone, quote.customerEmail].filter(Boolean).join(' · ')}
                           </div>
                         )}
                       </div>
 
                       <div className="sm:text-right space-y-1">
-                        <div className="text-[11px] font-semibold text-neutral-400">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-neutral-500">
                           Conseiller
                         </div>
-                        <div className="font-medium text-[#111111]">{quote.createdByName}</div>
-                        <div className="text-neutral-500">
+                        <div className="font-semibold text-[#111111]">{quote.createdByName}</div>
+                        <div className="text-[12px] text-neutral-500">
                           Paiement : Espèces, Wave, Orange Money, Chèque ou Virement
                         </div>
                       </div>
@@ -236,23 +238,23 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
 
                     {/* 3. Tableau des articles — ouvert & aéré */}
                     <div className="pt-6">
-                      <table className="w-full text-left text-xs border-collapse">
+                      <table className="w-full text-left text-[13px] border-collapse">
                         <thead>
-                          <tr className="border-b-2 border-[#111111] text-[11px] font-semibold text-neutral-500">
-                            <th className="py-2.5 pr-3 w-32">Référence</th>
-                            <th className="py-2.5 px-2">Désignation</th>
-                            <th className="py-2.5 px-2 text-right w-16">Qté</th>
-                            <th className="py-2.5 px-2 text-right w-28">P.U.</th>
+                          <tr className="border-b-2 border-[#111111] text-[11.5px] font-bold uppercase tracking-[0.04em] text-neutral-600">
+                            <th className="py-2.5 pr-3 w-36 bg-transparent">Référence</th>
+                            <th className="py-2.5 px-2 bg-transparent">Désignation</th>
+                            <th className="py-2.5 px-2 text-right w-18 bg-transparent">Qté</th>
+                            <th className="py-2.5 px-2 text-right w-30 bg-transparent">P.U.</th>
                             {hasItemDiscount && (
-                              <th className="py-2.5 px-2 text-right w-20">Remise</th>
+                              <th className="py-2.5 px-2 text-right w-20 bg-transparent">Remise</th>
                             )}
-                            <th className="py-2.5 pl-3 text-right w-32">Montant</th>
+                            <th className="py-2.5 pl-3 text-right w-34 bg-transparent">Montant</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-neutral-200">
                           {quote.items.map((item) => (
                             <tr key={item.articleId}>
-                              <td className="py-3 pr-3 font-mono font-semibold text-[#111111] align-top">
+                              <td className="py-3 pr-3 font-mono text-[12.5px] font-semibold text-[#111111] align-top tabular-nums">
                                 {item.mainReference}
                               </td>
                               <td className="py-3 px-2 align-top">
@@ -260,28 +262,28 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                                   {item.designation}
                                 </div>
                                 {item.brand && (
-                                  <div className="text-[11px] text-neutral-500 mt-0.5">
+                                  <div className="text-[11.5px] text-neutral-500 mt-0.5">
                                     {item.brand}
                                   </div>
                                 )}
                               </td>
-                              <td className="py-3 px-2 text-right font-mono text-[#111111] tabular-nums align-top whitespace-nowrap">
+                              <td className="py-3 px-2 text-right font-mono text-[12.5px] text-[#111111] tabular-nums align-top whitespace-nowrap">
                                 {item.quantity}
                                 {item.unit && (
-                                  <span className="text-[10px] text-neutral-400 ml-1">
+                                  <span className="text-[11px] font-sans text-neutral-500 ml-1">
                                     {item.unit}
                                   </span>
                                 )}
                               </td>
-                              <td className="py-3 px-2 text-right font-mono text-neutral-700 tabular-nums align-top whitespace-nowrap">
+                              <td className="py-3 px-2 text-right font-mono text-[12.5px] text-neutral-700 tabular-nums align-top whitespace-nowrap">
                                 {formatFCFA(item.unitPrice)}
                               </td>
                               {hasItemDiscount && (
-                                <td className="py-3 px-2 text-right font-mono text-neutral-600 tabular-nums align-top whitespace-nowrap">
+                                <td className="py-3 px-2 text-right font-mono text-[12.5px] text-neutral-600 tabular-nums align-top whitespace-nowrap">
                                   {item.discountPercent > 0 ? `-${item.discountPercent}%` : '—'}
                                 </td>
                               )}
-                              <td className="py-3 pl-3 text-right font-mono font-semibold text-[#111111] tabular-nums align-top whitespace-nowrap">
+                              <td className="py-3 pl-3 text-right font-mono text-[13px] font-semibold text-[#111111] tabular-nums align-top whitespace-nowrap">
                                 {formatFCFA(item.totalLine)}
                               </td>
                             </tr>
@@ -292,17 +294,17 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
 
                     {/* 4. Totaux & Conditions */}
                     <div className="mt-8 pt-6 border-t border-neutral-200 flex flex-col sm:flex-row justify-between items-start gap-8">
-                      <div className="flex-1 text-xs text-neutral-600 space-y-2 max-w-sm">
+                      <div className="flex-1 text-[12.5px] text-neutral-600 space-y-2 max-w-sm">
                         <p className="leading-relaxed">
                           {quote.terms ||
                             `Offre valable 30 jours, départ magasin ${companyInfo.name || 'WKRLI'}.`}
                         </p>
                         {quote.notes && (
-                          <p className="text-neutral-500 italic">{quote.notes}</p>
+                          <p className="text-neutral-500 leading-relaxed">{quote.notes}</p>
                         )}
                       </div>
 
-                      <div className="w-full sm:w-72 text-xs space-y-2 shrink-0">
+                      <div className="w-full sm:w-80 text-[13px] space-y-2 shrink-0">
                         {quote.totalDiscount > 0 && (
                           <>
                             <div className="flex justify-between text-neutral-600">
@@ -320,11 +322,11 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                           </>
                         )}
 
-                        <div className="pt-2.5 mt-2 border-t-2 border-[#111111] flex justify-between items-baseline">
-                          <span className="text-xs font-bold uppercase tracking-wide text-[#111111]">
+                        <div className="pt-3 mt-2 border-t-2 border-[#111111] flex justify-between items-baseline">
+                          <span className="text-[13px] font-bold uppercase tracking-[0.04em] text-[#111111]">
                             Total Proforma
                           </span>
-                          <span className="font-mono font-bold text-lg text-[#111111] tabular-nums">
+                          <span className="font-mono font-bold text-[19px] text-[#111111] tabular-nums tracking-[-0.02em]">
                             {formatFCFA(quote.totalAmount)}
                           </span>
                         </div>
@@ -332,15 +334,15 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                     </div>
 
                     {/* 5. Signatures légères */}
-                    <div className="mt-14 grid grid-cols-2 gap-12 text-xs text-neutral-500">
+                    <div className="mt-14 grid grid-cols-2 gap-12 text-[12.5px] text-neutral-500">
                       <div className="space-y-12">
-                        <div className="font-medium text-neutral-600">
+                        <div className="font-medium text-neutral-700">
                           Bon pour accord (Client)
                         </div>
                         <div className="border-b border-neutral-300 w-48" />
                       </div>
                       <div className="space-y-12 sm:text-right flex flex-col sm:items-end">
-                        <div className="font-medium text-neutral-600">
+                        <div className="font-medium text-neutral-700">
                           Pour {companyInfo.name}
                         </div>
                         <div className="border-b border-neutral-300 w-48" />
@@ -349,7 +351,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                   </div>
 
                   {/* 6. Pied de page discret */}
-                  <div className="mt-10 pt-4 border-t border-neutral-200 text-center text-[10px] text-neutral-500 space-y-1">
+                  <div className="mt-10 pt-4 border-t border-neutral-200 text-center text-[11px] text-neutral-500 space-y-1 leading-relaxed">
                     <p>
                       {[
                         companyInfo.name,
@@ -360,7 +362,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                         .filter(Boolean)
                         .join(' · ')}
                     </p>
-                    <p className="text-neutral-400">
+                    <p className="text-neutral-500">
                       {companyInfo.invoiceFooter || 'Offre proforma valable 30 jours.'}
                     </p>
                   </div>

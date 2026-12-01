@@ -2,6 +2,9 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { testFirestoreConnection, isFirebaseSyncAllowed } from './firebase.ts';
+import { applyTypographyPreset, getTypographyPreset } from './utils/typographyPreset';
+
+applyTypographyPreset(getTypographyPreset());
 
 // Firebase boot connection check runs ONLY on the deployed application
 if (isFirebaseSyncAllowed()) {

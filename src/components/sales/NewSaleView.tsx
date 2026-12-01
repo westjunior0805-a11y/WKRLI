@@ -3,7 +3,9 @@ import { useStock } from '../../context/StockContext';
 import { Article, ArticleBrandOffer, PaymentMethod, Quote, Sale } from '../../types';
 import { formatFCFA, formatDateTime, formatDate } from '../../utils/formatters';
 import {
+  formatSalePriceRange,
   getArticleBrandOffers,
+  getEffectiveArticleBrandOffers,
   getBrandStockAcrossWarehouses,
   getSingleWarehouseBrandLocation,
   stripWarehousePrefix,
@@ -375,32 +377,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
 
   const getAllBrandOffersForArticle = useCallback(
     (article: Article): ArticleBrandOffer[] => {
-      const baseOffers = getArticleBrandOffers(article);
-      const offers: ArticleBrandOffer[] = [...baseOffers];
       const articleStocks = stocksByArticleId.get(article.id) || [];
-
-      articleStocks.forEach((s) => {
-        if (s.brandBreakdown) {
-          Object.keys(s.brandBreakdown).forEach((bName) => {
-            const cleaned = cleanBrandName(bName);
-            if (
-              cleaned &&
-              !offers.some((o) => cleanBrandName(o.brand).toLowerCase() === cleaned.toLowerCase())
-            ) {
-              offers.push({
-                id: `bo_dyn_${article.id}_${cleaned}`,
-                brand: cleaned,
-                brandReference: article.mainReference,
-                purchasePrice: article.purchasePrice,
-                salePrice: article.salePrice,
-                location: s.shelfLocation || article.defaultLocation || 'Non renseigné',
-              });
-            }
-          });
-        }
-      });
-
-      return offers;
+      return getEffectiveArticleBrandOffers(article, articleStocks);
     },
     [stocksByArticleId]
   );
@@ -463,6 +441,12 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
         }
       });
 
+      const isMultiBrand = offers.length > 1;
+      const resolveOfferSalePrice = (offer?: ArticleBrandOffer) => {
+        if (offer && offer.salePrice > 0) return offer.salePrice;
+        return isMultiBrand ? 0 : article.salePrice;
+      };
+
       offers.forEach((offer, offerIdx) => {
         const brandLabel = cleanBrandName(offer.brand) || cleanBrandName(article.brand);
         let addedPositiveForOffer = false;
@@ -485,7 +469,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
               warehouseCode: wh.code,
               location: loc,
               stockQty: qtyInWh,
-              salePrice: offer.salePrice > 0 ? offer.salePrice : article.salePrice,
+              salePrice: resolveOfferSalePrice(offer),
             });
             addedPositiveForOffer = true;
           }
@@ -513,7 +497,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
               warehouseCode: fallbackWh.code,
               location: loc,
               stockQty: 0,
-              salePrice: offer.salePrice > 0 ? offer.salePrice : article.salePrice,
+              salePrice: resolveOfferSalePrice(offer),
             });
           }
         }
@@ -539,7 +523,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
               warehouseCode: wh?.code || st.warehouseId,
               location: loc,
               stockQty: Number(st.quantity) || 0,
-              salePrice: defaultOffer?.salePrice > 0 ? defaultOffer.salePrice : article.salePrice,
+              salePrice: resolveOfferSalePrice(defaultOffer),
             });
           });
         } else {
@@ -555,7 +539,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
               warehouseCode: fallbackWh.code,
               location: getPureWarehouseLocation(article, brandLabel, fallbackWh.id),
               stockQty: 0,
-              salePrice: defaultOffer?.salePrice > 0 ? defaultOffer.salePrice : article.salePrice,
+              salePrice: resolveOfferSalePrice(defaultOffer),
             });
           }
         }
@@ -596,15 +580,21 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     return Array.from(set).sort();
   }, [articles]);
 
-  // Aggregate sales volume per article to surface best-sellers when no search query is typed
+  // Aggregate sales frequency (distinct sales) and total quantity per article to surface best-sellers when no search query is typed
   const salesStatsByArticleId = useMemo(() => {
-    const map = new Map<string, { totalQtySold: number; saleCount: number }>();
+    const map = new Map<string, { saleCount: number; totalQtySold: number }>();
     for (const sale of sales) {
-      if (sale.status === 'CANCELLED') continue;
+      if (sale.status === 'CANCELLED' || sale.status === 'REFUNDED') continue;
+      const seenInSale = new Set<string>();
       for (const item of sale.items) {
-        const prev = map.get(item.articleId) || { totalQtySold: 0, saleCount: 0 };
-        prev.totalQtySold += item.quantity || 0;
-        prev.saleCount += 1;
+        const qty = item.quantity || 0;
+        if (qty <= 0) continue;
+        const prev = map.get(item.articleId) || { saleCount: 0, totalQtySold: 0 };
+        prev.totalQtySold += qty;
+        if (!seenInSale.has(item.articleId)) {
+          prev.saleCount += 1;
+          seenInSale.add(item.articleId);
+        }
         map.set(item.articleId, prev);
       }
     }
@@ -634,10 +624,10 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
         .sort((a, b) => {
           const statsA = salesStatsByArticleId.get(a.id);
           const statsB = salesStatsByArticleId.get(b.id);
-          const qtyDiff = (statsB?.totalQtySold || 0) - (statsA?.totalQtySold || 0);
-          if (qtyDiff !== 0) return qtyDiff;
           const countDiff = (statsB?.saleCount || 0) - (statsA?.saleCount || 0);
           if (countDiff !== 0) return countDiff;
+          const qtyDiff = (statsB?.totalQtySold || 0) - (statsA?.totalQtySold || 0);
+          if (qtyDiff !== 0) return qtyDiff;
           const stockDiff = getTotalStockForArticle(b.id) - getTotalStockForArticle(a.id);
           if (stockDiff !== 0) return stockDiff;
           return a.mainReference.localeCompare(b.mainReference);
@@ -825,7 +815,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     const chosenOption =
       preferredOption || options.find((o) => o.stockQty > 0) || options[0];
 
-    const chosenOffer = chosenOption?.brandOffer || getArticleBrandOffers(article)[0];
+    const allOffers = getAllBrandOffersForArticle(article);
+    const isMultiBrand = allOffers.length > 1;
+    const chosenOffer = chosenOption?.brandOffer || allOffers[0];
     const chosenBrand =
       cleanBrandName(chosenOption?.brand) ||
       cleanBrandName(chosenOffer?.brand) ||
@@ -838,7 +830,11 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       'Magasin Principal';
     const chosenLoc =
       chosenOption?.location || getPureWarehouseLocation(article, chosenBrand, chosenWhId);
-    const initialPrice = chosenOption ? chosenOption.salePrice : article.salePrice;
+    const initialPrice = chosenOption
+      ? chosenOption.salePrice
+      : isMultiBrand
+      ? Number(chosenOffer?.salePrice) || 0
+      : article.salePrice;
 
     const existingIndex = cart.findIndex(
       (i) =>
@@ -862,8 +858,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     // Si le prix de vente n'est pas encore défini (0 FCFA) et que la ligne n'a pas déjà un prix saisi au panier
     const existingLineHasPrice = existingIndex >= 0 && cart[existingIndex].unitPrice > 0;
     if ((!initialPrice || initialPrice <= 0) && !existingLineHasPrice) {
-      const currentPurchase =
-        Number(chosenOffer?.purchasePrice) || Number(article.purchasePrice) || 0;
+      const currentPurchase = isMultiBrand
+        ? Number(chosenOffer?.purchasePrice) || 0
+        : Number(chosenOffer?.purchasePrice) || Number(article.purchasePrice) || 0;
       setPendingZeroPriceItem({
         article,
         chosenOffer,
@@ -917,11 +914,13 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       const cleanPurchase = currentPermissions.canViewPurchasePrices
         ? Math.max(0, Math.round(Number(quickPurchasePriceInput) || 0))
         : undefined;
+      const artStocks = stocksByArticleId.get(pendingZeroPriceItem.article.id) || [];
       const updates = buildArticlePriceUpdate(
         pendingZeroPriceItem.article,
         pendingZeroPriceItem.chosenBrand,
         cleanSale,
-        cleanPurchase
+        cleanPurchase,
+        artStocks
       );
       const res = updateArticle(pendingZeroPriceItem.article.id, updates);
       if (res.success) {
@@ -938,7 +937,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
           };
         }
         setSuccessBanner(
-          `Prix de ${pendingZeroPriceItem.article.mainReference} enregistré au catalogue (${formatFCFA(cleanSale)}).`
+          `Prix de ${pendingZeroPriceItem.article.mainReference}${
+            pendingZeroPriceItem.chosenBrand ? ` (${pendingZeroPriceItem.chosenBrand})` : ''
+          } enregistré au catalogue (${formatFCFA(cleanSale)}).`
         );
       }
     }
@@ -1013,7 +1014,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       'Magasin Principal';
 
     const updated = [...cart];
-    const newUnitPrice = offer.salePrice > 0 ? offer.salePrice : item.article.salePrice;
+    const isMultiBrand = offers.length > 1;
+    const newUnitPrice =
+      offer.salePrice > 0 ? offer.salePrice : isMultiBrand ? 0 : item.article.salePrice;
     const rawLine = item.quantity * newUnitPrice;
     const discAmt =
       item.discountPercent > 0
@@ -1024,7 +1027,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       ...item,
       selectedBrandOffer: offer,
       catalogPrice: newUnitPrice,
-      unitPrice: item.isPriceOverridden ? item.unitPrice : newUnitPrice,
+      unitPrice: newUnitPrice,
+      isPriceOverridden: false,
       discountAmount: discAmt,
       sourceWarehouseId: targetWhId,
       sourceWarehouseName: targetWhName,
@@ -1704,7 +1708,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={handleSearchKeyDown}
                   placeholder="Référence ou pièce..."
-                  className="search-input-prominent hero-search-input w-full pl-8 sm:pl-9 pr-20 sm:pr-36 py-2.5 sm:py-3.5 text-lg sm:text-[2rem] bg-transparent border-0 border-b-2 border-[#CCCCCC] text-[#111111] focus:outline-none focus:border-[#FFCD11] transition-all"
+                  className="search-input-prominent hero-search-input w-full pl-8 sm:pl-9 pr-20 sm:pr-36 py-2.5 sm:py-3 text-base sm:text-2xl font-semibold bg-transparent border-0 border-b-2 border-[#CCCCCC] text-[#111111] focus:outline-none focus:border-[#FFCD11] transition-all"
                 />
                 <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-1 sm:gap-1.5">
                   {searchQuery && (
@@ -1778,7 +1782,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
               {searchQuery.trim()
                 ? `Résultats pour « ${searchQuery} » — ${filteredArticles.length} pièce(s)`
                 : hasAnySales
-                ? `Pièces les plus vendues — ${filteredArticles.length} référence(s)`
+                ? `Pièces les plus vendues (par fréquence) — ${filteredArticles.length} référence(s)`
                 : `Pièces disponibles en stock — ${filteredArticles.length} référence(s)`}
             </div>
           </div>
@@ -1803,7 +1807,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                 const isOutOfStock = totalStock <= 0 && !isStockFrozen;
                 const activeOrder = getActiveOrderForArticle(art.id);
                 const saleOptions = getSaleOptionsForArticle(art);
-                const soldQty = salesStatsByArticleId.get(art.id)?.totalQtySold || 0;
+                const saleStats = salesStatsByArticleId.get(art.id);
+                const saleCount = saleStats?.saleCount || 0;
+                const soldQty = saleStats?.totalQtySold || 0;
 
                 return (
                   <div
@@ -1860,7 +1866,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                             )}
                           </div>
                           <h3
-                            className="font-display text-lg sm:text-2xl font-semibold text-[#111111] leading-tight line-clamp-2 sm:truncate"
+                            className="font-cormorant text-xl sm:text-2xl font-semibold text-[#111111] leading-tight line-clamp-2 sm:truncate"
                             title={art.designation}
                           >
                             {art.designation}
@@ -1869,9 +1875,12 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 sm:gap-3 shrink-0 ml-auto">
-                        {!searchQuery.trim() && soldQty > 0 && (
-                          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] px-2 py-0.5 bg-[#FFF9DF] border border-[#E5C130] text-[#7A5C00] tabular-nums whitespace-nowrap">
-                            {soldQty} vendue{soldQty > 1 ? 's' : ''}
+                        {!searchQuery.trim() && saleCount > 0 && (
+                          <span
+                            title={`${saleCount} vente${saleCount > 1 ? 's' : ''} (${soldQty} ${art.unit} vendu${soldQty > 1 ? 's' : ''})`}
+                            className="font-mono text-[10px] font-bold uppercase tracking-[0.06em] px-2 py-0.5 bg-[#FFF9DF] border border-[#E5C130] text-[#7A5C00] tabular-nums whitespace-nowrap"
+                          >
+                            {saleCount} vente{saleCount > 1 ? 's' : ''}
                           </span>
                         )}
                         {!isOutOfStock && (
@@ -1903,9 +1912,10 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                               {art.brand}
                             </span>
                           )}
-                          {art.salePrice > 0 && (
+                          {(getAllBrandOffersForArticle(art).some((o) => o.salePrice > 0) ||
+                            art.salePrice > 0) && (
                             <span className="font-mono font-semibold text-[#111111] tabular-nums">
-                              Tarif indicatif : {formatFCFA(art.salePrice)}
+                              Tarif indicatif : {formatSalePriceRange(art)}
                             </span>
                           )}
                         </div>
@@ -2413,7 +2423,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                         const isOutOfStock = stockQty <= 0 && !isStockFrozen;
                         const activeOrder = getActiveOrderForArticle(art.id);
                         const saleOptions = getSaleOptionsForArticle(art);
-                        const soldQty = salesStatsByArticleId.get(art.id)?.totalQtySold || 0;
+                        const saleStats = salesStatsByArticleId.get(art.id);
+                        const saleCount = saleStats?.saleCount || 0;
+                        const soldQty = saleStats?.totalQtySold || 0;
 
                         return (
                           <div
@@ -2427,12 +2439,15 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                                 <span className="font-mono font-bold text-sm text-[#7A5C00] shrink-0">
                                   {art.mainReference}
                                 </span>
-                                <span className="font-semibold text-[#111111] truncate">
+                                <span className="font-cormorant text-base font-semibold text-[#111111] leading-tight truncate">
                                   {art.designation}
                                 </span>
-                                {!searchQuery.trim() && soldQty > 0 && (
-                                  <span className="font-mono text-[10px] font-bold text-[#7A5C00] bg-[#FFF9DF] border border-[#E5C130] px-1.5 py-0.5 shrink-0">
-                                    {soldQty} vendue{soldQty > 1 ? 's' : ''}
+                                {!searchQuery.trim() && saleCount > 0 && (
+                                  <span
+                                    title={`${saleCount} vente${saleCount > 1 ? 's' : ''} (${soldQty} ${art.unit} vendu${soldQty > 1 ? 's' : ''})`}
+                                    className="font-mono text-[10px] font-bold text-[#7A5C00] bg-[#FFF9DF] border border-[#E5C130] px-1.5 py-0.5 tabular-nums shrink-0"
+                                  >
+                                    {saleCount} vente{saleCount > 1 ? 's' : ''}
                                   </span>
                                 )}
                                 {isOutOfStock ? (
@@ -2739,7 +2754,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                           <span>{item.article.mainReference}</span>
                           <Info className="w-3 h-3 text-[#595959]" />
                         </button>
-                        <div className="text-xs font-semibold text-[#111111] leading-snug mt-0.5">
+                        <div className="font-cormorant text-base font-semibold text-[#111111] leading-snug mt-0.5">
                           {item.article.designation}
                         </div>
                         <div className="text-[11px] text-[#595959] mt-0.5 flex flex-wrap items-center gap-2">
@@ -2889,7 +2904,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                         </td>
 
                         {/* Désignation */}
-                        <td className="py-2.5 px-2.5 font-medium text-[#1B1B1B] truncate" title={item.article.designation}>
+                        <td className="py-2.5 px-2.5 font-cormorant text-[16px] font-semibold text-[#1B1B1B] leading-snug truncate" title={item.article.designation}>
                           {item.article.designation}
                         </td>
 
@@ -3898,7 +3913,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                     </span>
                   )}
                 </div>
-                <p className="text-xs font-medium text-[#333333] dark:text-slate-200">
+                <p className="font-cormorant text-base font-semibold text-[#333333] dark:text-slate-200 leading-snug">
                   {pendingZeroPriceItem.article.designation}
                 </p>
                 <p className="text-[11px] text-[#7A5C00] dark:text-[#FFCD11]">

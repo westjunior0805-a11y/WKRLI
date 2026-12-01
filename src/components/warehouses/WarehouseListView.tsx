@@ -289,7 +289,11 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
       if (stockStatusFilter === 'IN_STOCK' && qty <= 0) return false;
       if (stockStatusFilter === 'OUT' && qty > 0) return false;
       if (stockStatusFilter === 'LOW' && (qty === 0 || qty > art.minStockThreshold)) return false;
-      if (stockStatusFilter === 'NO_PRICE' && !hasMissingSalePrice(art)) return false;
+      if (
+        stockStatusFilter === 'NO_PRICE' &&
+        !hasMissingSalePrice(art, stocksByArticleId.get(art.id))
+      )
+        return false;
 
       return true;
     });
@@ -501,7 +505,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     const rows: (string | number)[][] = [];
     filteredStockArticles.forEach((a) => {
       const aStocks = stocksByArticleId.get(a.id) || [];
-      const offers = getArticleBrandOffers(a);
+      const offers = getEffectiveArticleBrandOffers(a, aStocks);
       offers.forEach((offer) => {
         const qty = getBrandStockAcrossWarehouses(aStocks, a, offer.brand, whFilter);
         const loc = getBrandLocation(aStocks, a, offer.brand, whFilter, warehouses);

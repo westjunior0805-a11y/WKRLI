@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { useStock } from '../../context/StockContext';
+import { Article, WarehouseStock } from '../../types';
 import {
   buildArticlePriceUpdate,
   extractMissingPriceRows,
@@ -38,6 +39,16 @@ export const QuickPricingModal: React.FC<QuickPricingModalProps> = ({
   const [savedFeedbackKeys, setSavedFeedbackKeys] = useState<Record<string, boolean>>({});
 
   const saleInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const stocksByArticleId = useMemo(() => {
+    const map = new Map<string, WarehouseStock[]>();
+    for (const st of stocks) {
+      const list = map.get(st.articleId);
+      if (list) list.push(st);
+      else map.set(st.articleId, [st]);
+    }
+    return map;
+  }, [stocks]);
 
   const allMissingRows = useMemo(
     () => extractMissingPriceRows(articles, stocks, warehouseId),
@@ -136,7 +147,14 @@ export const QuickPricingModal: React.FC<QuickPricingModalProps> = ({
       return;
     }
 
-    const updates = buildArticlePriceUpdate(row.article, row.brand, nextSale, nextPurchase);
+    const artStocks = stocksByArticleId.get(row.article.id) || [];
+    const updates = buildArticlePriceUpdate(
+      row.article,
+      row.brand,
+      nextSale,
+      nextPurchase,
+      artStocks
+    );
     const res = updateArticle(row.article.id, updates);
 
     if (res.success) {
@@ -169,6 +187,11 @@ export const QuickPricingModal: React.FC<QuickPricingModalProps> = ({
     if (dirtyRows.length === 0) return;
     let savedCount = 0;
 
+    // Accumule les modifications par article afin que plusieurs marques d'une même référence
+    // soient toutes enregistrées sans jamais s'écraser mutuellement.
+    const workingArticles = new Map<string, Article>();
+    const pendingUpdates = new Map<string, Partial<Article>>();
+
     for (const row of dirtyRows) {
       const d = getDraft(row);
       const nextSale =
@@ -179,16 +202,40 @@ export const QuickPricingModal: React.FC<QuickPricingModalProps> = ({
           : parseAedInput(d.purchasePrice)
         : undefined;
 
-      const updates = buildArticlePriceUpdate(row.article, row.brand, nextSale, nextPurchase);
-      const res = updateArticle(row.article.id, updates);
-      if (res.success) savedCount++;
+      const baseArticle = workingArticles.get(row.article.id) || row.article;
+      const artStocks = stocksByArticleId.get(row.article.id) || [];
+      const rowUpdates = buildArticlePriceUpdate(
+        baseArticle,
+        row.brand,
+        nextSale,
+        nextPurchase,
+        artStocks
+      );
+
+      const mergedArticle: Article = { ...baseArticle, ...rowUpdates };
+      workingArticles.set(row.article.id, mergedArticle);
+      pendingUpdates.set(row.article.id, {
+        ...(pendingUpdates.get(row.article.id) || {}),
+        ...rowUpdates,
+      });
+      savedCount++;
+    }
+
+    let persistedRowsCount = 0;
+    for (const [articleId, mergedUpdates] of pendingUpdates.entries()) {
+      const res = updateArticle(articleId, mergedUpdates);
+      if (res.success) {
+        persistedRowsCount += dirtyRows.filter((r) => r.article.id === articleId).length;
+      }
     }
 
     setDrafts({});
-    if (savedCount > 0 && onSuccess) {
+    if (persistedRowsCount > 0 && onSuccess) {
       onSuccess(
-        `${savedCount} prix enregistré${savedCount > 1 ? 's' : ''} dans le catalogue.`
+        `${persistedRowsCount} prix enregistré${persistedRowsCount > 1 ? 's' : ''} dans le catalogue.`
       );
+    } else if (savedCount > 0 && persistedRowsCount === 0 && onSuccess) {
+      onSuccess(`${savedCount} prix vérifié${savedCount > 1 ? 's' : ''}.`);
     }
   };
 

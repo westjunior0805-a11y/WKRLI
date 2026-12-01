@@ -151,7 +151,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 md:flex-initial">
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-2 sm:gap-3 min-w-0">
-              <h2 className="font-display text-xl sm:text-2xl lg:text-3xl font-semibold text-white tracking-[-0.015em] leading-tight truncate">
+              <h2 className="font-display text-lg sm:text-xl lg:text-2xl font-bold text-white tracking-[-0.02em] leading-tight truncate">
                 {getViewTitle()}
               </h2>
             </div>
