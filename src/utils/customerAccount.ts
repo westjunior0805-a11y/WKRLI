@@ -349,3 +349,239 @@ export function getCustomerCreditSummary(
   };
 }
 
+export interface EffectiveSaleCreditInfo {
+  saleId: string;
+  /** Montant net de la vente après déduction des pièces retournées */
+  netSaleAmount: number;
+  /** Montant versé directement lors de la vente (plafonné au netSaleAmount) */
+  paidAtSale: number;
+  /** Crédit initialement accordé lors de la vente (netSaleAmount - paidAtSale) */
+  initialCreditGranted: number;
+  /** Part de ce crédit déjà réglée ultérieurement par acomptes/règlements clients ou avoirs (imputation FIFO) */
+  allocatedSettlement: number;
+  /** Total effectivement réglé sur cette facture (paidAtSale + allocatedSettlement) */
+  effectivePaid: number;
+  /** Véritable reste dû actuel sur cette facture (initialCreditGranted - allocatedSettlement) */
+  effectiveRemainingDue: number;
+  /** Statut de paiement effectif tenant compte des acomptes/règlements ultérieurs */
+  effectivePaymentStatus: 'PAID' | 'PARTIALLY_PAID' | 'UNPAID';
+}
+
+/**
+ * Calcule le reste dû effectif de chaque vente en :
+ * 1. Utilisant le montant net réel après retours (`getNetSaleAmount`) au lieu d'un `remainingDue` potentiellement obsolète
+ * 2. Imputant en FIFO (des plus anciennes factures à crédit aux plus récentes) les acomptes/règlements autonomes (!p.saleId),
+ *    avoirs clients (`AVOIR_CLIENT`) et ajustements manuels de dette de chaque client.
+ *
+ * Invariant comptable garanti : pour chaque client sans ajustement positif non soldé,
+ * la somme des `effectiveRemainingDue` de ses ventes à crédit est strictement égale à `getCustomerCreditSummary(...).creance`.
+ */
+export function computeEffectiveSaleCreditMap(
+  customers: Customer[],
+  sales: Sale[],
+  payments: PaymentRecord[]
+): Map<string, EffectiveSaleCreditInfo> {
+  const result = new Map<string, EffectiveSaleCreditInfo>();
+  const customerById = new Map<string, Customer>();
+  (customers || []).forEach((c) => {
+    if (c?.id) customerById.set(c.id, c);
+  });
+
+  // 1. Calcul de base pour toutes les ventes + regroupement des ventes à crédit par client
+  const creditSalesByCustomer = new Map<string, Sale[]>();
+  const nonCreditSalesByCustomer = new Map<string, Sale[]>();
+
+  for (const s of sales || []) {
+    if (!s || !s.id) continue;
+
+    if (s.status === 'CANCELLED' || s.status === 'REFUNDED') {
+      result.set(s.id, {
+        saleId: s.id,
+        netSaleAmount: 0,
+        paidAtSale: 0,
+        initialCreditGranted: 0,
+        allocatedSettlement: 0,
+        effectivePaid: 0,
+        effectiveRemainingDue: 0,
+        effectivePaymentStatus: 'PAID',
+      });
+      continue;
+    }
+
+    const netSaleAmount = getNetSaleAmount(s);
+    const rawPaidAtSale = Math.max(0, Number(s.totalPaid) || 0);
+    const paidAtSale = Math.min(netSaleAmount, rawPaidAtSale);
+    const initialCreditGranted = Math.max(0, netSaleAmount - paidAtSale);
+
+    const baseInfo: EffectiveSaleCreditInfo = {
+      saleId: s.id,
+      netSaleAmount,
+      paidAtSale,
+      initialCreditGranted,
+      allocatedSettlement: 0,
+      effectivePaid: paidAtSale,
+      effectiveRemainingDue: initialCreditGranted,
+      effectivePaymentStatus:
+        initialCreditGranted <= 0
+          ? 'PAID'
+          : paidAtSale > 0
+          ? 'PARTIALLY_PAID'
+          : 'UNPAID',
+    };
+    result.set(s.id, baseInfo);
+
+    if (s.customerId) {
+      if (isCreditPurchase(s)) {
+        const list = creditSalesByCustomer.get(s.customerId) || [];
+        list.push(s);
+        creditSalesByCustomer.set(s.customerId, list);
+      } else {
+        const list = nonCreditSalesByCustomer.get(s.customerId) || [];
+        list.push(s);
+        nonCreditSalesByCustomer.set(s.customerId, list);
+      }
+    }
+  }
+
+  // 2. Agréger les acomptes / règlements autonomes (!p.saleId) par client
+  const standalonePaymentsByCustomer = new Map<string, number>();
+  for (const p of payments || []) {
+    if (!p || p.saleId || !p.customerId) continue;
+    const amt = Number(p.amount) || 0;
+    if (amt <= 0) continue;
+    standalonePaymentsByCustomer.set(
+      p.customerId,
+      (standalonePaymentsByCustomer.get(p.customerId) || 0) + amt
+    );
+  }
+
+  // 3. Imputation FIFO pour chaque client ayant au moins une vente à crédit
+  for (const [customerId, custCreditSales] of creditSalesByCustomer.entries()) {
+    const customer = customerById.get(customerId);
+
+    // Somme des acomptes/règlements autonomes
+    let standalonePool = standalonePaymentsByCustomer.get(customerId) || 0;
+
+    // Ajouter les avoirs clients (AVOIR_CLIENT) issus des ventes hors crédit (cohérent avec getCustomerCreditSummary)
+    const nonCreditSales = nonCreditSalesByCustomer.get(customerId) || [];
+    for (const s of nonCreditSales) {
+      for (const ret of s.returns || []) {
+        if (ret.refundMethod !== 'AVOIR_CLIENT') continue;
+        const avoirSurplus =
+          ret.cashRefunded !== undefined
+            ? Number(ret.cashRefunded) || 0
+            : Math.max(0, (Number(ret.totalRefundAmount) || 0) - (Number(ret.debtDeducted) || 0));
+        if (avoirSurplus > 0) {
+          standalonePool += avoirSurplus;
+        }
+      }
+    }
+
+    // Ajouter un éventuel trop-perçu sur une vente à crédit (ex: retour sans remboursement cash)
+    for (const s of custCreditSales) {
+      const netAmt = getNetSaleAmount(s);
+      const rawPaid = Math.max(0, Number(s.totalPaid) || 0);
+      if (rawPaid > netAmt) {
+        standalonePool += rawPaid - netAmt;
+      }
+    }
+
+    // Tenir compte des ajustements manuels de dette (solde antérieur positif réglé en priorité, ou remise négative réduisant la dette)
+    const totalAdjustments = (customer?.debtAdjustments || []).reduce(
+      (sum, adj) => sum + (Number(adj.amount) || 0),
+      0
+    );
+
+    let poolForSales = standalonePool;
+    if (totalAdjustments > 0) {
+      const settledOnAdjustments = Math.min(totalAdjustments, standalonePool);
+      poolForSales = Math.max(0, standalonePool - settledOnAdjustments);
+    } else if (totalAdjustments < 0) {
+      poolForSales = standalonePool + Math.abs(totalAdjustments);
+    }
+
+    if (poolForSales <= 0) continue;
+
+    // Ordre chronologique FIFO (plus ancienne vente à crédit réglée en premier)
+    const sortedCreditSales = [...custCreditSales].sort((a, b) => {
+      const diff = new Date(a.date).getTime() - new Date(b.date).getTime();
+      if (diff !== 0) return diff;
+      return (a.id || '').localeCompare(b.id || '');
+    });
+
+    for (const s of sortedCreditSales) {
+      if (poolForSales <= 0) break;
+      const info = result.get(s.id);
+      if (!info || info.initialCreditGranted <= 0) continue;
+
+      const allocatedSettlement = Math.min(info.initialCreditGranted, poolForSales);
+      poolForSales -= allocatedSettlement;
+
+      const effectivePaid = info.paidAtSale + allocatedSettlement;
+      const effectiveRemainingDue = Math.max(0, info.initialCreditGranted - allocatedSettlement);
+      const effectivePaymentStatus: 'PAID' | 'PARTIALLY_PAID' | 'UNPAID' =
+        effectiveRemainingDue <= 0
+          ? 'PAID'
+          : effectivePaid > 0
+          ? 'PARTIALLY_PAID'
+          : 'UNPAID';
+
+      result.set(s.id, {
+        ...info,
+        allocatedSettlement,
+        effectivePaid,
+        effectiveRemainingDue,
+        effectivePaymentStatus,
+      });
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Retourne les informations de crédit effectif d'une vente depuis la map précalculée
+ * (avec repli sécurisé si la map n'est pas fournie).
+ */
+export function getEffectiveSaleCreditInfo(
+  sale: Sale,
+  creditMap?: Map<string, EffectiveSaleCreditInfo>
+): EffectiveSaleCreditInfo {
+  const existing = creditMap?.get(sale.id);
+  if (existing) return existing;
+
+  if (sale.status === 'CANCELLED' || sale.status === 'REFUNDED') {
+    return {
+      saleId: sale.id,
+      netSaleAmount: 0,
+      paidAtSale: 0,
+      initialCreditGranted: 0,
+      allocatedSettlement: 0,
+      effectivePaid: 0,
+      effectiveRemainingDue: 0,
+      effectivePaymentStatus: 'PAID',
+    };
+  }
+
+  const netSaleAmount = getNetSaleAmount(sale);
+  const paidAtSale = Math.min(netSaleAmount, Math.max(0, Number(sale.totalPaid) || 0));
+  const initialCreditGranted = Math.max(0, netSaleAmount - paidAtSale);
+
+  return {
+    saleId: sale.id,
+    netSaleAmount,
+    paidAtSale,
+    initialCreditGranted,
+    allocatedSettlement: 0,
+    effectivePaid: paidAtSale,
+    effectiveRemainingDue: initialCreditGranted,
+    effectivePaymentStatus:
+      initialCreditGranted <= 0
+        ? 'PAID'
+        : paidAtSale > 0
+        ? 'PARTIALLY_PAID'
+        : 'UNPAID',
+  };
+}
+
+

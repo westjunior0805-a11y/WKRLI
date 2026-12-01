@@ -1,7 +1,11 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Sale } from '../../types';
 import { useStock } from '../../context/StockContext';
 import { formatFCFA, formatDate } from '../../utils/formatters';
+import {
+  computeEffectiveSaleCreditMap,
+  getEffectiveSaleCreditInfo,
+} from '../../utils/customerAccount';
 import { printElementById, downloadElementAsPdf } from '../../utils/pdfExporter';
 import { Printer, X, Receipt, Download } from 'lucide-react';
 
@@ -11,10 +15,17 @@ interface ReceiptPrintModalProps {
 }
 
 export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({ sale, onClose }) => {
-  const { companyInfo } = useStock();
+  const { companyInfo, customers, sales, payments } = useStock();
   const [isDownloadingPdf, setIsDownloadingPdf] = React.useState(false);
 
+  const saleCreditMap = useMemo(
+    () => computeEffectiveSaleCreditMap(customers, sales, payments),
+    [customers, sales, payments]
+  );
+
   if (!sale) return null;
+
+  const creditInfo = getEffectiveSaleCreditInfo(sale, saleCreditMap);
 
   const handlePrint = () => {
     printElementById('printable-thermal-receipt', 'TICKET_80MM');
@@ -147,16 +158,16 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({ sale, onCl
             )}
             <div className="flex justify-between text-base font-black text-black pt-1.5 border-t-2 border-black">
               <span>TOTAL TTC :</span>
-              <span className="font-mono font-black">{formatFCFA(sale.totalAmount)}</span>
+              <span className="font-mono font-black">{formatFCFA(creditInfo.netSaleAmount)}</span>
             </div>
             <div className="flex justify-between text-xs font-extrabold text-black pt-1">
               <span>Montant Payé :</span>
-              <span className="font-mono font-black">{formatFCFA(sale.totalPaid)}</span>
+              <span className="font-mono font-black">{formatFCFA(creditInfo.effectivePaid)}</span>
             </div>
-            {sale.remainingDue > 0 ? (
+            {creditInfo.effectiveRemainingDue > 0 ? (
               <div className="flex justify-between text-[13px] font-black text-black">
                 <span>Reste Dû (Créance) :</span>
-                <span className="font-mono font-black">{formatFCFA(sale.remainingDue)}</span>
+                <span className="font-mono font-black">{formatFCFA(creditInfo.effectiveRemainingDue)}</span>
               </div>
             ) : (
               <div className="flex justify-between text-xs font-bold text-black">

@@ -4619,32 +4619,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // 2. Adjust customer balance if this sale had an outstanding debt
-    if (sale.remainingDue > 0 && sale.customerId) {
-      setCustomers((prev) =>
-        prev.map((c) => {
-          if (c.id === sale.customerId) {
-            const updated = {
-              ...c,
-              outstandingBalance: Math.max(0, c.outstandingBalance - sale.remainingDue),
-              updatedAt: nowIso,
-            };
-            saveCustomerToFirebase(updated).catch(console.warn);
-            return updated;
-          }
-          return c;
-        })
-      );
-    }
-
-    // 3. Remove associated payments & sale cash movements so cancelled sales never pollute reports
+    // 2. Remove associated payments & sale cash movements so cancelled sales never pollute reports
     const paymentsToDelete = payments.filter((p) => p.saleId === sale.id).map((p) => p.id);
+    const nextPayments =
+      paymentsToDelete.length > 0 ? payments.filter((p) => p.saleId !== sale.id) : payments;
     if (paymentsToDelete.length > 0) {
-      setPayments((prev) => {
-        const next = prev.filter((p) => p.saleId !== sale.id);
-        safeSetLocalStorage('payments', next);
-        return next;
-      });
+      setPayments(nextPayments);
+      safeSetLocalStorage('payments', nextPayments);
       deletePaymentsFromFirebase(paymentsToDelete).catch(console.warn);
     }
 
@@ -4673,7 +4654,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       saveCashSessionToFirebase(updatedSession).catch(console.warn);
     }
 
-    // 4. Update sale record
+    // 3. Update sale record
     const updatedSale: Sale = {
       ...sale,
       status: 'CANCELLED' as const,
@@ -4683,12 +4664,32 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cancelledReason: params.reason.trim(),
       refundedAmount: params.refundCash ? sale.totalPaid : 0,
     };
-    setSales((prev) => {
-      const next = prev.map((s) => (s.id === params.saleId ? updatedSale : s));
-      safeSetLocalStorage('sales', next);
-      return next;
-    });
+    const nextSales = sales.map((s) => (s.id === params.saleId ? updatedSale : s));
+    setSales(nextSales);
+    safeSetLocalStorage('sales', nextSales);
     saveSaleToFirebase(updatedSale).catch(console.warn);
+
+    // 4. Recompute exact customer balance strictly from remaining credit sales & payments
+    if (sale.customerId) {
+      setCustomers((prev) => {
+        const nextCusts = prev.map((c) => {
+          if (c.id === sale.customerId) {
+            const summary = getCustomerCreditSummary(c, nextSales, nextPayments);
+            const updated: Customer = {
+              ...c,
+              outstandingBalance: summary.creance,
+              depositBalance: summary.avanceDisponible,
+              updatedAt: nowIso,
+            };
+            saveCustomerToFirebase(updated).catch(console.warn);
+            return updated;
+          }
+          return c;
+        });
+        safeSetLocalStorage('customers', nextCusts);
+        return nextCusts;
+      });
+    }
 
     return { success: true };
   };
@@ -4741,21 +4742,31 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      if (sale.remainingDue > 0 && sale.customerId) {
-        setCustomers((prev) =>
-          prev.map((c) => {
+      if (sale.customerId) {
+        const nextSalesAfterDelete = sales.filter((s) => s.id !== saleId);
+        const nextPaymentsAfterDelete = payments.filter((p) => p.saleId !== saleId);
+        setCustomers((prev) => {
+          const nextCusts = prev.map((c) => {
             if (c.id === sale.customerId) {
-              const updated = {
+              const summary = getCustomerCreditSummary(
+                c,
+                nextSalesAfterDelete,
+                nextPaymentsAfterDelete
+              );
+              const updated: Customer = {
                 ...c,
-                outstandingBalance: Math.max(0, c.outstandingBalance - sale.remainingDue),
+                outstandingBalance: summary.creance,
+                depositBalance: summary.avanceDisponible,
                 updatedAt: nowIso,
               };
               saveCustomerToFirebase(updated).catch(console.warn);
               return updated;
             }
             return c;
-          })
-        );
+          });
+          safeSetLocalStorage('customers', nextCusts);
+          return nextCusts;
+        });
       }
 
       const activeSession = getActiveCashSession(sale.warehouseId);

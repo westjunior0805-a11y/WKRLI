@@ -15,6 +15,11 @@ import {
 } from 'lucide-react';
 import { Sale, PaymentRecord, CashMovement, Customer } from '../../types';
 import { formatFCFA } from '../../utils/formatters';
+import {
+  EffectiveSaleCreditInfo,
+  getEffectiveSaleCreditInfo,
+  getNetSaleAmount,
+} from '../../utils/customerAccount';
 
 export type SummaryDetailType =
   | 'REVENUE'
@@ -46,6 +51,9 @@ interface SummaryDetailModalProps {
   totalCustomerPaymentsCollected: number;
   totalCollected: number;
   totalUnpaid: number;
+  totalInitialCreditGranted?: number;
+  totalPeriodCreditSettled?: number;
+  saleCreditMap?: Map<string, EffectiveSaleCreditInfo>;
   totalItemsSold: number;
   netDrawerCash: number;
   totalCashDrawerExpenses: number;
@@ -94,6 +102,9 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
   totalCustomerPaymentsCollected,
   totalCollected,
   totalUnpaid,
+  totalInitialCreditGranted = 0,
+  totalPeriodCreditSettled = 0,
+  saleCreditMap,
   totalItemsSold,
   netDrawerCash,
   totalCashDrawerExpenses,
@@ -120,14 +131,18 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
   const creditSales = useMemo(
     () =>
       sales
-        .filter((s) => s.remainingDue > 0)
-        .sort((a, b) => b.remainingDue - a.remainingDue),
-    [sales]
+        .filter((s) => getEffectiveSaleCreditInfo(s, saleCreditMap).effectiveRemainingDue > 0)
+        .sort(
+          (a, b) =>
+            getEffectiveSaleCreditInfo(b, saleCreditMap).effectiveRemainingDue -
+            getEffectiveSaleCreditInfo(a, saleCreditMap).effectiveRemainingDue
+        ),
+    [sales, saleCreditMap]
   );
 
   const paidSalesCount = useMemo(
-    () => sales.filter((s) => s.remainingDue <= 0).length,
-    [sales]
+    () => sales.filter((s) => getEffectiveSaleCreditInfo(s, saleCreditMap).effectiveRemainingDue <= 0).length,
+    [sales, saleCreditMap]
   );
 
   const averageTicket = useMemo(
@@ -196,8 +211,8 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
     const entries: Entry[] = [];
 
     sales.forEach((s) => {
-      const netSaleAmount = Math.max(0, s.totalAmount - (s.refundedAmount || 0));
-      const collected = Math.min(s.totalPaid, netSaleAmount);
+      const netSaleAmount = getNetSaleAmount(s);
+      const collected = Math.min(Math.max(0, Number(s.totalPaid) || 0), netSaleAmount);
       if (collected > 0) {
         const linkedMethods = Array.from(
           new Set(
@@ -433,8 +448,8 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
                   <div className="space-y-2.5">
                     {sortedNewestSales.map((s) => {
                       const dt = formatSaleDateTime(s.date);
-                      const netTotal = Math.max(0, s.totalAmount - (s.refundedAmount || 0));
-                      const isPaid = s.remainingDue <= 0;
+                      const creditInfo = getEffectiveSaleCreditInfo(s, saleCreditMap);
+                      const isPaid = creditInfo.effectiveRemainingDue <= 0;
                       return (
                         <button
                           key={s.id}
@@ -454,10 +469,10 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
                             <div className="flex items-center gap-2 shrink-0">
                               <div className="text-right">
                                 <div className="text-base sm:text-lg font-black font-mono text-[#111111] tabular-nums">
-                                  {formatFCFA(netTotal)}
+                                  {formatFCFA(creditInfo.netSaleAmount)}
                                 </div>
                                 <div className={`text-xs font-bold ${isPaid ? 'text-emerald-700' : 'text-rose-700'}`}>
-                                  {isPaid ? 'Payé' : `Reste ${formatFCFA(s.remainingDue)}`}
+                                  {isPaid ? 'Payé' : `Reste ${formatFCFA(creditInfo.effectiveRemainingDue)}`}
                                 </div>
                               </div>
                               <ChevronRight className="w-4 h-4 text-[#595959]" />
@@ -627,7 +642,30 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
 
           {/* 3. CREDITS DETAIL */}
           {activeType === 'CREDITS' && (
-            <div className="space-y-3">
+            <div className="space-y-4">
+              {totalPeriodCreditSettled > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="p-3 bg-[#F4F4F4] border border-[#E0E0E0] rounded-xl">
+                    <span className="text-[11px] font-semibold text-[#595959] block">Crédits initiaux accordés</span>
+                    <span className="text-base font-black font-mono text-[#111111] tabular-nums mt-0.5 block">
+                      {formatFCFA(totalInitialCreditGranted)}
+                    </span>
+                  </div>
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
+                    <span className="text-[11px] font-semibold text-emerald-800 block">Déjà réglé (acomptes)</span>
+                    <span className="text-base font-black font-mono text-emerald-700 tabular-nums mt-0.5 block">
+                      -{formatFCFA(totalPeriodCreditSettled)}
+                    </span>
+                  </div>
+                  <div className="p-3 bg-[#FFF9DF] border border-[#E5C130] rounded-xl">
+                    <span className="text-[11px] font-semibold text-[#7A5C00] block">Reste dû actuel</span>
+                    <span className={`text-base font-black font-mono tabular-nums mt-0.5 block ${totalUnpaid > 0 ? 'text-rose-700' : 'text-[#595959]'}`}>
+                      {formatFCFA(totalUnpaid)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between text-xs font-bold text-[#595959]">
                 <span className="text-sm text-[#111111]">
                   Ventes non soldées ({creditSales.length})
@@ -642,14 +680,16 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
                     Tout est intégralement payé
                   </p>
                   <p className="text-xs text-emerald-800">
-                    Aucun crédit ni reste dû sur cette période.
+                    {totalPeriodCreditSettled > 0
+                      ? 'Tous les crédits accordés sur cette période ont été soldés par les acomptes et règlements clients.'
+                      : 'Aucun crédit ni reste dû sur cette période.'}
                   </p>
                 </div>
               ) : (
                 <div className="space-y-3">
                   {creditSales.map((s) => {
                     const dt = formatSaleDateTime(s.date);
-                    const netSale = Math.max(0, s.totalAmount - (s.refundedAmount || 0));
+                    const creditInfo = getEffectiveSaleCreditInfo(s, saleCreditMap);
                     return (
                       <button
                         key={s.id}
@@ -678,19 +718,24 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
                             <div className="text-right">
                               <span className="text-[11px] font-bold text-rose-700 block">Reste dû</span>
                               <span className="text-lg font-black font-mono text-rose-700 tabular-nums">
-                                {formatFCFA(s.remainingDue)}
+                                {formatFCFA(creditInfo.effectiveRemainingDue)}
                               </span>
                             </div>
                             <ChevronRight className="w-4 h-4 text-[#7A5C00]" />
                           </div>
                         </div>
 
-                        <div className="pt-2 border-t border-[#E5C130]/70 flex items-center justify-between text-xs text-[#595959]">
+                        <div className="pt-2 border-t border-[#E5C130]/70 flex flex-wrap items-center justify-between gap-2 text-xs text-[#595959]">
                           <span>
-                            Montant vente : <strong className="font-mono text-[#111111] tabular-nums">{formatFCFA(netSale)}</strong>
+                            Montant net : <strong className="font-mono text-[#111111] tabular-nums">{formatFCFA(creditInfo.netSaleAmount)}</strong>
                           </span>
                           <span>
-                            Déjà versé : <strong className="font-mono text-emerald-700 tabular-nums">{formatFCFA(s.totalPaid)}</strong>
+                            Déjà versé : <strong className="font-mono text-emerald-700 tabular-nums">{formatFCFA(creditInfo.effectivePaid)}</strong>
+                            {creditInfo.allocatedSettlement > 0 && (
+                              <span className="text-[11px] text-[#7A5C00] ml-1">
+                                (dont {formatFCFA(creditInfo.allocatedSettlement)} réglé)
+                              </span>
+                            )}
                           </span>
                         </div>
                       </button>

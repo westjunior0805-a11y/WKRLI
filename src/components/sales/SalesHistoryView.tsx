@@ -36,6 +36,8 @@ import {
   getSaleReturnBreakdown,
   getNetSaleAmount,
   getSaleItemReturnRefund,
+  computeEffectiveSaleCreditMap,
+  getEffectiveSaleCreditInfo,
 } from '../../utils/customerAccount';
 import {
   getArticleBrandOffers,
@@ -162,11 +164,23 @@ export const SalesHistoryView: React.FC = () => {
     );
   };
 
+  // Credit map reflecting net amount after returns + FIFO allocation of standalone customer payments
+  const saleCreditMap = useMemo(
+    () => computeEffectiveSaleCreditMap(customers, sales, payments),
+    [customers, sales, payments]
+  );
+
   // Filter & Sort logic with Deferred Fuzzy Search
   const filteredSales = useMemo(() => {
     const filtered = sales.filter((s) => {
       if (selectedWarehouseFilter !== 'ALL' && s.warehouseId !== selectedWarehouseFilter) return false;
-      if (selectedPaymentStatus !== 'ALL' && s.paymentStatus !== selectedPaymentStatus) return false;
+      if (selectedPaymentStatus !== 'ALL') {
+        const effStatus =
+          s.status === 'CANCELLED' || s.status === 'REFUNDED'
+            ? s.paymentStatus
+            : getEffectiveSaleCreditInfo(s, saleCreditMap).effectivePaymentStatus;
+        if (effStatus !== selectedPaymentStatus) return false;
+      }
       if (selectedCustomerFilter !== 'ALL' && s.customerId !== selectedCustomerFilter) return false;
 
       if (deferredSearchQuery.trim()) {
@@ -187,6 +201,8 @@ export const SalesHistoryView: React.FC = () => {
 
     return [...filtered].sort((a, b) => {
       let cmp = 0;
+      const creditA = getEffectiveSaleCreditInfo(a, saleCreditMap);
+      const creditB = getEffectiveSaleCreditInfo(b, saleCreditMap);
       switch (sortField) {
         case 'receiptNumber':
           cmp = (a.receiptNumber || a.id).localeCompare(b.receiptNumber || b.id, 'fr', { numeric: true });
@@ -207,21 +223,21 @@ export const SalesHistoryView: React.FC = () => {
           break;
         }
         case 'totalAmount':
-          cmp = (a.totalAmount || 0) - (b.totalAmount || 0);
+          cmp = creditA.netSaleAmount - creditB.netSaleAmount;
           break;
         case 'totalPaid':
-          cmp = (a.totalPaid || 0) - (b.totalPaid || 0);
+          cmp = creditA.effectivePaid - creditB.effectivePaid;
           break;
         case 'remainingDue':
-          cmp = (a.remainingDue || 0) - (b.remainingDue || 0);
+          cmp = creditA.effectiveRemainingDue - creditB.effectiveRemainingDue;
           break;
         case 'paymentStatus':
-          cmp = (a.paymentStatus || '').localeCompare(b.paymentStatus || '', 'fr');
+          cmp = creditA.effectivePaymentStatus.localeCompare(creditB.effectivePaymentStatus, 'fr');
           break;
       }
       return sortDir === 'asc' ? cmp : -cmp;
     });
-  }, [sales, selectedWarehouseFilter, selectedPaymentStatus, selectedCustomerFilter, deferredSearchQuery, sortField, sortDir]);
+  }, [sales, saleCreditMap, selectedWarehouseFilter, selectedPaymentStatus, selectedCustomerFilter, deferredSearchQuery, sortField, sortDir]);
 
   const {
     currentPage,
@@ -250,23 +266,26 @@ export const SalesHistoryView: React.FC = () => {
       'Observations',
     ];
 
-    const rows = filteredSales.map((s) => [
-      s.id,
-      s.receiptNumber,
-      formatDateTime(s.date),
-      s.warehouseName,
-      s.customerName,
-      s.userName,
-      s.subtotal,
-      s.totalDiscount,
-      s.totalAmount,
-      s.totalPaid,
-      s.remainingDue,
-      s.paymentStatus,
-      s.status,
-      s.items.map((i) => `${i.quantity}x ${i.mainReference}`).join(' | '),
-      s.notes || '',
-    ]);
+    const rows = filteredSales.map((s) => {
+      const creditInfo = getEffectiveSaleCreditInfo(s, saleCreditMap);
+      return [
+        s.id,
+        s.receiptNumber,
+        formatDateTime(s.date),
+        s.warehouseName,
+        s.customerName,
+        s.userName,
+        s.subtotal,
+        s.totalDiscount,
+        creditInfo.netSaleAmount,
+        creditInfo.effectivePaid,
+        creditInfo.effectiveRemainingDue,
+        creditInfo.effectivePaymentStatus,
+        s.status,
+        s.items.map((i) => `${i.quantity}x ${i.mainReference}`).join(' | '),
+        s.notes || '',
+      ];
+    });
 
     exportToCSV(`historique_ventes_${new Date().toISOString().slice(0, 10)}`, headers, rows);
   };
@@ -649,10 +668,11 @@ export const SalesHistoryView: React.FC = () => {
             <div className="md:hidden divide-y divide-[#E0E0E0]">
               {paginatedSales.map((sale, idx) => {
                 const isCancelled = sale.status === 'CANCELLED';
-                const isPaid = sale.paymentStatus === 'PAID';
-                const isPartial = sale.paymentStatus === 'PARTIALLY_PAID';
+                const creditInfo = getEffectiveSaleCreditInfo(sale, saleCreditMap);
+                const isPaid = creditInfo.effectivePaymentStatus === 'PAID';
+                const isPartial = creditInfo.effectivePaymentStatus === 'PARTIALLY_PAID';
                 const returnBreakdown = getSaleReturnBreakdown(sale);
-                const netSaleTotal = getNetSaleAmount(sale);
+                const netSaleTotal = creditInfo.netSaleAmount;
 
                 return (
                   <div
@@ -762,17 +782,17 @@ export const SalesHistoryView: React.FC = () => {
                       <div>
                         <span className="block text-[10px] text-[#595959]">Encaissé</span>
                         <span className="font-mono font-bold text-emerald-700">
-                          {formatFCFA(sale.totalPaid)}
+                          {formatFCFA(creditInfo.effectivePaid)}
                         </span>
                       </div>
                       <div className="text-right">
                         <span className="block text-[10px] text-[#595959]">Reste</span>
                         <span
                           className={`font-mono font-bold ${
-                            sale.remainingDue > 0 ? 'text-rose-600' : 'text-[#595959]'
+                            creditInfo.effectiveRemainingDue > 0 ? 'text-rose-600' : 'text-[#595959]'
                           }`}
                         >
-                          {sale.remainingDue > 0 ? formatFCFA(sale.remainingDue) : '0'}
+                          {creditInfo.effectiveRemainingDue > 0 ? formatFCFA(creditInfo.effectiveRemainingDue) : '0'}
                         </span>
                       </div>
                     </div>
@@ -844,10 +864,11 @@ export const SalesHistoryView: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {paginatedSales.map((sale, idx) => {
                   const isCancelled = sale.status === 'CANCELLED';
-                  const isPaid = sale.paymentStatus === 'PAID';
-                  const isPartial = sale.paymentStatus === 'PARTIALLY_PAID';
+                  const creditInfo = getEffectiveSaleCreditInfo(sale, saleCreditMap);
+                  const isPaid = creditInfo.effectivePaymentStatus === 'PAID';
+                  const isPartial = creditInfo.effectivePaymentStatus === 'PARTIALLY_PAID';
                   const returnBreakdown = getSaleReturnBreakdown(sale);
-                  const netSaleTotal = getNetSaleAmount(sale);
+                  const netSaleTotal = creditInfo.netSaleAmount;
 
                   return (
                     <tr
@@ -930,13 +951,24 @@ export const SalesHistoryView: React.FC = () => {
 
                       {/* Paid */}
                       <td className="py-2.5 px-2 text-right font-mono font-bold text-emerald-700 tabular-nums text-[11px] hidden sm:table-cell">
-                        <span className="block truncate">{formatFCFA(sale.totalPaid)}</span>
+                        <span
+                          className="block truncate"
+                          title={
+                            creditInfo.allocatedSettlement > 0
+                              ? `Initial : ${formatFCFA(creditInfo.paidAtSale)} + Règlements : ${formatFCFA(creditInfo.allocatedSettlement)}`
+                              : undefined
+                          }
+                        >
+                          {formatFCFA(creditInfo.effectivePaid)}
+                        </span>
                       </td>
 
                       {/* Remaining due */}
                       <td className="py-2.5 px-2 text-right font-mono font-bold tabular-nums text-[11px] hidden md:table-cell">
-                        {sale.remainingDue > 0 ? (
-                          <span className="text-rose-600 block truncate">{formatFCFA(sale.remainingDue)}</span>
+                        {creditInfo.effectiveRemainingDue > 0 ? (
+                          <span className="text-rose-600 block truncate">
+                            {formatFCFA(creditInfo.effectiveRemainingDue)}
+                          </span>
                         ) : (
                           <span className="text-slate-400">0</span>
                         )}

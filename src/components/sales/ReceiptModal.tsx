@@ -1,7 +1,12 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Sale, Warehouse } from '../../types';
 import { formatFCFA, formatDateTime, formatDate } from '../../utils/formatters';
-import { getSaleReturnBreakdown, getNetSaleAmount } from '../../utils/customerAccount';
+import {
+  getSaleReturnBreakdown,
+  getNetSaleAmount,
+  computeEffectiveSaleCreditMap,
+  getEffectiveSaleCreditInfo,
+} from '../../utils/customerAccount';
 import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter';
 import {
   Printer,
@@ -29,12 +34,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   onClose,
   initialFormat = 'A4',
 }) => {
-  const { getWarehouseById, articles, companyInfo, payments } = useStock();
+  const { getWarehouseById, articles, companyInfo, payments, customers, sales } = useStock();
   const [format, setFormat] = useState<'THERMAL' | 'A4' | 'BL'>(initialFormat);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
+  const saleCreditMap = useMemo(
+    () => computeEffectiveSaleCreditMap(customers, sales, payments),
+    [customers, sales, payments]
+  );
+
   if (!sale) return null;
 
+  const creditInfo = getEffectiveSaleCreditInfo(sale, saleCreditMap);
   const warehouse: Warehouse | undefined = getWarehouseById(sale.warehouseId);
   const salePayments = payments.filter((p) => p.saleId === sale.id && p.amount > 0);
   const formatMethodLabel = (method: string) => {
@@ -451,14 +462,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                           <div className="flex justify-between">
                             <span>Montant réglé</span>
                             <span className="font-mono font-medium text-[#111111] tabular-nums">
-                              {formatFCFA(sale.totalPaid)}
+                              {formatFCFA(creditInfo.effectivePaid)}
                             </span>
                           </div>
-                          {sale.remainingDue > 0 && (
+                          {creditInfo.effectiveRemainingDue > 0 && (
                             <div className="flex justify-between font-bold text-amber-800 pt-1">
                               <span>Reste à payer</span>
                               <span className="font-mono tabular-nums">
-                                {formatFCFA(sale.remainingDue)}
+                                {formatFCFA(creditInfo.effectiveRemainingDue)}
                               </span>
                             </div>
                           )}
@@ -630,7 +641,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 )}
                 <div className="flex justify-between text-base font-black text-black pt-1.5 border-t-2 border-black">
                   <span>NET À PAYER :</span>
-                  <span className="font-mono font-black">{formatFCFA(sale.totalAmount)}</span>
+                  <span className="font-mono font-black">{formatFCFA(creditInfo.netSaleAmount)}</span>
                 </div>
 
                 {/* Payments breakdown */}
@@ -649,15 +660,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   )}
                   <div className="flex justify-between font-extrabold text-black">
                     <span>Montant encaissé :</span>
-                    <span className="font-mono font-black">{formatFCFA(sale.totalPaid)}</span>
+                    <span className="font-mono font-black">{formatFCFA(creditInfo.effectivePaid)}</span>
                   </div>
-                  {sale.remainingDue > 0 && (
+                  {creditInfo.effectiveRemainingDue > 0 && (
                     <div className="flex justify-between font-black text-[13px] text-black pt-0.5">
                       <span>SOLDE RESTANT DÛ :</span>
-                      <span className="font-mono font-black">{formatFCFA(sale.remainingDue)}</span>
+                      <span className="font-mono font-black">{formatFCFA(creditInfo.effectiveRemainingDue)}</span>
                     </div>
                   )}
-                  {sale.remainingDue <= 0 && (
+                  {creditInfo.effectiveRemainingDue <= 0 && (
                     <div className="flex items-center gap-1.5 text-black font-black text-xs pt-1 uppercase">
                       <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
                       <span>Payé intégralement</span>

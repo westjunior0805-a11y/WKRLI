@@ -2,7 +2,12 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useStock } from '../../context/StockContext';
 import { Sale, CashMovement, PaymentRecord, Customer } from '../../types';
 import { formatFCFA, formatDate, formatDateTime } from '../../utils/formatters';
-import { getCustomerCreditSummary } from '../../utils/customerAccount';
+import {
+  getCustomerCreditSummary,
+  computeEffectiveSaleCreditMap,
+  getEffectiveSaleCreditInfo,
+  getNetSaleAmount,
+} from '../../utils/customerAccount';
 import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter';
 import { ReceiptModal } from '../sales/ReceiptModal';
 import { PaymentReceiptModal } from '../customers/PaymentReceiptModal';
@@ -363,18 +368,49 @@ export const SalesAndCashReportsView: React.FC = () => {
     };
   }, [filteredAllCashMovements]);
 
-  // Key Aggregates (accounting for any partial returns)
+  // All-time effective payments = PaymentRecords + any orphan CashMovement of type ACOMPTE_CLIENT / REGLEMENT_CREANCE
+  const allEffectivePayments = useMemo(() => {
+    const recordedIds = new Set(payments.map((p) => p.id));
+    const allOrphans: PaymentRecord[] = [];
+    cashMovements.forEach((m) => {
+      if (m.type !== 'ACOMPTE_CLIENT' && m.type !== 'REGLEMENT_CREANCE') return;
+      if (m.direction !== 'IN' || (Number(m.amount) || 0) <= 0) return;
+      if (m.documentRef && recordedIds.has(m.documentRef)) return;
+      const cust = m.customerId ? customers.find((c) => c.id === m.customerId) : undefined;
+      allOrphans.push({
+        id: m.documentRef || m.id,
+        date: m.date,
+        customerId: m.customerId,
+        customerName: cust?.name || m.reason,
+        paymentType: m.type === 'ACOMPTE_CLIENT' ? 'ACOMPTE_CLIENT' : 'REGLEMENT_CREANCE',
+        cashSessionId: m.cashSessionId,
+        warehouseId: m.warehouseId,
+        method: m.method,
+        amount: m.amount,
+        userId: m.userId,
+        userName: m.userName,
+        reference: m.documentRef || m.id,
+        notes: m.notes || m.reason,
+      });
+    });
+    return allOrphans.length > 0 ? [...payments, ...allOrphans] : payments;
+  }, [payments, cashMovements, customers]);
+
+  // Single source of truth for every sale's net amount, initial credit granted, FIFO settlements, and true remaining due
+  const saleCreditMap = useMemo(
+    () => computeEffectiveSaleCreditMap(customers, sales, allEffectivePayments),
+    [customers, sales, allEffectivePayments]
+  );
+
+  // Key Aggregates (accounting for any partial returns & FIFO customer settlements)
   const totalRevenue = useMemo(() => {
-    return sortedSales.reduce((sum, s) => sum + Math.max(0, s.totalAmount - (s.refundedAmount || 0)), 0);
-  }, [sortedSales]);
+    return sortedSales.reduce((sum, s) => sum + getEffectiveSaleCreditInfo(s, saleCreditMap).netSaleAmount, 0);
+  }, [sortedSales, saleCreditMap]);
 
   // Encaissements directs issus des ventes de la période
   const totalSalesCollected = useMemo(() => {
-    return sortedSales.reduce((sum, s) => {
-      const netSaleAmount = Math.max(0, s.totalAmount - (s.refundedAmount || 0));
-      return sum + Math.min(s.totalPaid, netSaleAmount);
-    }, 0);
-  }, [sortedSales]);
+    return sortedSales.reduce((sum, s) => sum + getEffectiveSaleCreditInfo(s, saleCreditMap).paidAtSale, 0);
+  }, [sortedSales, saleCreditMap]);
 
   // Encaissements d'acomptes & règlements de créances clients sur la période
   const totalCustomerPaymentsCollected = useMemo(() => {
@@ -384,9 +420,23 @@ export const SalesAndCashReportsView: React.FC = () => {
   // Total Encaissé Réel = Encaissements sur ventes + Acomptes & Règlements clients
   const totalCollected = totalSalesCollected + totalCustomerPaymentsCollected;
 
-  const totalUnpaid = useMemo(() => {
-    return sortedSales.reduce((sum, s) => sum + s.remainingDue, 0);
-  }, [sortedSales]);
+  // Crédits accordés sur les ventes de la période : crédit initial, part déjà réglée (acomptes FIFO) et reste dû réel
+  const { totalInitialCreditGranted, totalPeriodCreditSettled, totalUnpaid } = useMemo(() => {
+    let initialGranted = 0;
+    let settled = 0;
+    let remaining = 0;
+    for (const s of sortedSales) {
+      const info = getEffectiveSaleCreditInfo(s, saleCreditMap);
+      initialGranted += info.initialCreditGranted;
+      settled += info.allocatedSettlement;
+      remaining += info.effectiveRemainingDue;
+    }
+    return {
+      totalInitialCreditGranted: initialGranted,
+      totalPeriodCreditSettled: settled,
+      totalUnpaid: remaining,
+    };
+  }, [sortedSales, saleCreditMap]);
 
   const totalCostOfGoods = useMemo(() => {
     return sortedSales.reduce((sum, s) => sum + s.totalCost, 0);
@@ -495,7 +545,11 @@ export const SalesAndCashReportsView: React.FC = () => {
     lines.push(`"Total Encaissé Réel (Ventes + Acomptes/Règlements)"${sep}"${totalCollected}"`);
     lines.push(`"  dont Encaissements sur Ventes"${sep}"${totalSalesCollected}"`);
     lines.push(`"  dont Acomptes & Règlements Clients"${sep}"${totalCustomerPaymentsCollected}"`);
-    lines.push(`"Crédits Accordés (Reste Dû)"${sep}"${totalUnpaid}"`);
+    lines.push(`"Crédits Accordés (Reste Dû Réel)"${sep}"${totalUnpaid}"`);
+    if (totalPeriodCreditSettled > 0) {
+      lines.push(`"  dont Crédits Initialement Accordés"${sep}"${totalInitialCreditGranted}"`);
+      lines.push(`"  dont Déjà Réglés par Acomptes / Règlements"${sep}"-${totalPeriodCreditSettled}"`);
+    }
     lines.push(`"Retraits Wave / OM / Banque vers Tiroir (+)"${sep}"${totalElectronicToDrawerTransfers}"`);
     lines.push(`"Apports Espèces en Caisse (+)"${sep}"${totalManualCashAdditions}"`);
     lines.push(`"Dépenses Espèces (-)"${sep}"${totalCashDrawerExpenses}"`);
@@ -621,6 +675,7 @@ export const SalesAndCashReportsView: React.FC = () => {
       lines.push(`"Aucune vente enregistrée sur cette période"${sep}""${sep}""${sep}""${sep}""${sep}""${sep}""${sep}""${sep}""${sep}"0"${sep}"0"${sep}"0"${sep}"0"${sep}"0"${sep}"0"${sep}""${sep}""${sep}""`);
     } else {
       sortedSales.forEach((s) => {
+        const creditInfo = getEffectiveSaleCreditInfo(s, saleCreditMap);
         const saleMethods = payments.filter((p) => p.saleId === s.id).map((p) => p.method);
         const methodsStr = saleMethods.length > 0 ? Array.from(new Set(saleMethods)).join(', ') : 'ESPECES';
         s.items.forEach((item) => {
@@ -637,11 +692,11 @@ export const SalesAndCashReportsView: React.FC = () => {
             `"${item.quantity}"`,
             `"${item.unitPrice}"`,
             `"${item.totalLine}"`,
-            `"${s.totalAmount}"`,
-            `"${s.totalPaid}"`,
-            `"${s.remainingDue}"`,
+            `"${creditInfo.netSaleAmount}"`,
+            `"${creditInfo.effectivePaid}"`,
+            `"${creditInfo.effectiveRemainingDue}"`,
             `"${methodsStr}"`,
-            `"${s.paymentStatus === 'PAID' ? 'Soldé' : s.paymentStatus === 'PARTIALLY_PAID' ? 'Partiel' : 'Crédit'}"`,
+            `"${creditInfo.effectivePaymentStatus === 'PAID' ? 'Soldé' : creditInfo.effectivePaymentStatus === 'PARTIALLY_PAID' ? 'Partiel' : 'Crédit'}"`,
             `"${s.userName || 'Admin'}"`,
           ].join(sep));
         });
@@ -667,21 +722,21 @@ export const SalesAndCashReportsView: React.FC = () => {
 
   // Analytics Tab helpers
   const totalGlobalReceivables = useMemo(() => {
-    return customers.reduce((sum, c) => sum + getCustomerCreditSummary(c, sales, payments).creance, 0);
-  }, [customers, sales, payments]);
+    return customers.reduce(
+      (sum, c) => sum + getCustomerCreditSummary(c, sales, allEffectivePayments).creance,
+      0
+    );
+  }, [customers, sales, allEffectivePayments]);
 
   const salesByWarehouse = useMemo(() => {
     return warehouses.map((wh) => {
       const whSales = filteredSales.filter((s) => s.warehouseId === wh.id);
       const whStandalonePayments = standaloneCustomerPayments.filter((p) => p.warehouseId === wh.id);
       const count = whSales.length;
-      const revenue = whSales.reduce(
-        (sum, s) => sum + Math.max(0, s.totalAmount - (s.refundedAmount || 0)),
-        0
-      );
+      const revenue = whSales.reduce((sum, s) => sum + getNetSaleAmount(s), 0);
       const salesCollected = whSales.reduce((sum, s) => {
-        const netAmt = Math.max(0, s.totalAmount - (s.refundedAmount || 0));
-        return sum + Math.min(s.totalPaid, netAmt);
+        const netAmt = getNetSaleAmount(s);
+        return sum + Math.min(Math.max(0, Number(s.totalPaid) || 0), netAmt);
       }, 0);
       const customerPaymentsCollected = whStandalonePayments.reduce(
         (sum, p) => sum + (Number(p.amount) || 0),
@@ -741,15 +796,19 @@ export const SalesAndCashReportsView: React.FC = () => {
             b.items.reduce((s, i) => s + i.quantity, 0);
           break;
         case 'totalAmount':
-          cmp = (a.totalAmount || 0) - (b.totalAmount || 0);
+          cmp =
+            getEffectiveSaleCreditInfo(a, saleCreditMap).netSaleAmount -
+            getEffectiveSaleCreditInfo(b, saleCreditMap).netSaleAmount;
           break;
         case 'status':
-          cmp = (a.remainingDue || 0) - (b.remainingDue || 0);
+          cmp =
+            getEffectiveSaleCreditInfo(a, saleCreditMap).effectiveRemainingDue -
+            getEffectiveSaleCreditInfo(b, saleCreditMap).effectiveRemainingDue;
           break;
       }
       return dailySaleSort.dir === 'asc' ? cmp : -cmp;
     });
-  }, [sortedSales, dailySaleSort]);
+  }, [sortedSales, dailySaleSort, saleCreditMap]);
 
   const {
     currentPage: salesPage,
@@ -1286,11 +1345,30 @@ export const SalesAndCashReportsView: React.FC = () => {
                     {formatFCFA(totalUnpaid)}
                   </div>
                 </div>
-                <div className="w-full mt-5 pt-3.5 border-t border-[#E5C130]/70 text-sm text-[#7A5C00] flex items-center justify-between gap-3">
-                  <span>Non soldé à recouvrer</span>
-                  <span className="font-bold text-[#111111]">
-                    {totalUnpaid > 0 ? 'À suivre' : 'Tout est payé'}
-                  </span>
+                <div className="w-full mt-5 pt-3.5 border-t border-[#E5C130]/70 text-sm text-[#7A5C00] space-y-1">
+                  {totalPeriodCreditSettled > 0 ? (
+                    <>
+                      <div className="flex items-center justify-between gap-3">
+                        <span>Crédits accordés</span>
+                        <span className="font-bold font-mono tabular-nums text-[#111111]">
+                          {formatFCFA(totalInitialCreditGranted)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 text-emerald-800">
+                        <span>Déjà réglé (acomptes)</span>
+                        <span className="font-bold font-mono tabular-nums">
+                          -{formatFCFA(totalPeriodCreditSettled)}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex items-center justify-between gap-3">
+                      <span>Non soldé à recouvrer</span>
+                      <span className="font-bold text-[#111111]">
+                        {totalUnpaid > 0 ? 'À suivre' : 'Tout est payé'}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </button>
 
@@ -1463,7 +1541,8 @@ export const SalesAndCashReportsView: React.FC = () => {
                         day: '2-digit',
                         month: '2-digit',
                       });
-                      const isFullyPaid = s.remainingDue <= 0;
+                      const creditInfo = getEffectiveSaleCreditInfo(s, saleCreditMap);
+                      const isFullyPaid = creditInfo.effectiveRemainingDue <= 0;
 
                       return (
                         <div
@@ -1482,12 +1561,12 @@ export const SalesAndCashReportsView: React.FC = () => {
                             </div>
                             <div className="text-right shrink-0">
                               <div className="text-lg font-black font-mono text-[#111111] tabular-nums">
-                                {formatFCFA(s.totalAmount)}
+                                {formatFCFA(creditInfo.netSaleAmount)}
                               </div>
                               <div className={`text-xs font-bold mt-0.5 ${
                                 isFullyPaid ? 'text-emerald-700' : 'text-rose-700'
                               }`}>
-                                {isFullyPaid ? 'Payé' : `Reste ${formatFCFA(s.remainingDue)}`}
+                                {isFullyPaid ? 'Payé' : `Reste ${formatFCFA(creditInfo.effectiveRemainingDue)}`}
                               </div>
                             </div>
                           </div>
@@ -1531,7 +1610,8 @@ export const SalesAndCashReportsView: React.FC = () => {
                           hour: '2-digit',
                           minute: '2-digit',
                         });
-                        const isFullyPaid = s.remainingDue <= 0;
+                        const creditInfo = getEffectiveSaleCreditInfo(s, saleCreditMap);
+                        const isFullyPaid = creditInfo.effectiveRemainingDue <= 0;
 
                         return (
                           <tr key={s.id} className="hover:bg-amber-50/30 transition-colors">
@@ -1583,7 +1663,7 @@ export const SalesAndCashReportsView: React.FC = () => {
 
                             {/* Amount */}
                             <td className="py-2.5 px-2.5 text-right font-mono font-extrabold text-xs text-slate-950 whitespace-nowrap">
-                              {formatFCFA(s.totalAmount)}
+                              {formatFCFA(creditInfo.netSaleAmount)}
                             </td>
 
                             {/* Settlement Status */}
@@ -1599,7 +1679,7 @@ export const SalesAndCashReportsView: React.FC = () => {
                                     <span>Crédit</span>
                                   </span>
                                   <span className="text-[10px] font-mono font-bold text-rose-600 mt-0.5 truncate">
-                                    {formatFCFA(s.remainingDue)}
+                                    {formatFCFA(creditInfo.effectiveRemainingDue)}
                                   </span>
                                 </div>
                               )}
@@ -2015,6 +2095,9 @@ export const SalesAndCashReportsView: React.FC = () => {
           totalCustomerPaymentsCollected={totalCustomerPaymentsCollected}
           totalCollected={totalCollected}
           totalUnpaid={totalUnpaid}
+          totalInitialCreditGranted={totalInitialCreditGranted}
+          totalPeriodCreditSettled={totalPeriodCreditSettled}
+          saleCreditMap={saleCreditMap}
           totalItemsSold={totalItemsSold}
           netDrawerCash={netDrawerCash}
           totalCashDrawerExpenses={totalCashDrawerExpenses}
@@ -2072,6 +2155,8 @@ export const SalesAndCashReportsView: React.FC = () => {
           totalCustomerPaymentsCollected={totalCustomerPaymentsCollected}
           totalCollected={totalCollected}
           totalUnpaid={totalUnpaid}
+          totalInitialCreditGranted={totalInitialCreditGranted}
+          totalPeriodCreditSettled={totalPeriodCreditSettled}
           netDrawerCash={netDrawerCash}
           totalElectronicToDrawerTransfers={totalElectronicToDrawerTransfers}
           totalDrawerCashOut={totalDrawerCashOut}
@@ -2103,6 +2188,8 @@ interface SmartphoneReportModalProps {
   totalCustomerPaymentsCollected: number;
   totalCollected: number;
   totalUnpaid: number;
+  totalInitialCreditGranted: number;
+  totalPeriodCreditSettled: number;
   netDrawerCash: number;
   totalElectronicToDrawerTransfers: number;
   totalDrawerCashOut: number;
@@ -2124,6 +2211,8 @@ const SmartphoneReportModal: React.FC<SmartphoneReportModalProps> = ({
   totalCustomerPaymentsCollected,
   totalCollected,
   totalUnpaid,
+  totalInitialCreditGranted,
+  totalPeriodCreditSettled,
   netDrawerCash,
   totalElectronicToDrawerTransfers,
   totalDrawerCashOut,
@@ -2391,6 +2480,18 @@ const SmartphoneReportModal: React.FC<SmartphoneReportModalProps> = ({
               <span className={`font-mono font-black text-3xl tabular-nums block mt-1.5 leading-none ${totalUnpaid > 0 ? 'text-rose-700' : 'text-[#595959]'}`}>
                 {formatFCFA(totalUnpaid)}
               </span>
+              {totalPeriodCreditSettled > 0 && (
+                <div className="mt-3 pt-2.5 border-t border-[#E5C130]/70 flex flex-col gap-1 text-xs font-medium text-[#7A5C00]">
+                  <div className="flex items-center justify-between">
+                    <span>Crédits accordés</span>
+                    <strong className="font-mono tabular-nums text-[#111111]">{formatFCFA(totalInitialCreditGranted)}</strong>
+                  </div>
+                  <div className="flex items-center justify-between text-emerald-800">
+                    <span>Déjà réglé (acomptes)</span>
+                    <strong className="font-mono tabular-nums">-{formatFCFA(totalPeriodCreditSettled)}</strong>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="p-4 sm:p-5 bg-[#F4F4F4] border border-[#E0E0E0] rounded-xl">
