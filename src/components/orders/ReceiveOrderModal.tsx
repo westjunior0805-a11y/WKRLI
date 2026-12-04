@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { SupplierOrder } from '../../types';
 import { useStock } from '../../context/StockContext';
-import { formatFCFA } from '../../utils/formatters';
 import { PackageCheck, X, AlertCircle, CheckCircle2, ShieldCheck, ArrowDownLeft } from 'lucide-react';
 import { NumericInput } from '../common/NumericInput';
 

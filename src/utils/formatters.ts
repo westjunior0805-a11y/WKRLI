@@ -38,6 +38,22 @@ export function formatAED(amount: number): string {
   return decPart ? `${formattedInt},${decPart} AED` : `${formattedInt} AED`;
 }
 
+/**
+ * Neutral numeric amount formatting without any currency symbol/code
+ * (used on multi-currency purchase orders sent to international suppliers).
+ */
+export function formatAmount(amount: number): string {
+  if (isNaN(amount) || amount === null || amount === undefined) {
+    return '0';
+  }
+  const rounded = Math.round(amount * 100) / 100;
+  const isWhole = Math.abs(rounded - Math.round(rounded)) < 0.001;
+  const fixed = isWhole ? Math.round(rounded).toString() : rounded.toFixed(2);
+  const [intPart, decPart] = fixed.split('.');
+  const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return decPart ? `${formattedInt},${decPart}` : formattedInt;
+}
+
 export function formatDate(isoString?: string): string {
   if (!isoString) return '-';
   try {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { SupplierOrder } from '../../types';
-import { formatAED, formatDate } from '../../utils/formatters';
+import { formatAmount, formatDate } from '../../utils/formatters';
 import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter';
 import { Printer, X, Download, Building2, Calendar, FileText, CheckCircle2 } from 'lucide-react';
 
@@ -205,10 +205,10 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
                       <span className="font-sans text-[11px] text-neutral-500 font-normal">{item.unit}</span>
                     </td>
                     <td className="py-3 px-2 text-right font-mono text-[12.5px] text-neutral-700 tabular-nums whitespace-nowrap">
-                      {formatAED(item.purchasePrice)}
+                      {formatAmount(item.purchasePrice)}
                     </td>
                     <td className="py-3 px-2 text-right font-mono text-[13px] font-semibold text-[#111111] tabular-nums whitespace-nowrap">
-                      {formatAED(item.lineTotal)}
+                      {formatAmount(item.lineTotal)}
                     </td>
                   </tr>
                 ))}
@@ -234,14 +234,14 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
               <div className="flex justify-between text-neutral-600">
                 <span>Sous-total articles</span>
                 <span className="font-mono font-medium text-[#111111] tabular-nums">
-                  {formatAED(order.items.reduce((s, it) => s + it.lineTotal, 0))}
+                  {formatAmount(order.items.reduce((s, it) => s + it.lineTotal, 0))}
                 </span>
               </div>
               {order.additionalFees > 0 && (
                 <div className="flex justify-between text-neutral-600">
                   <span>Frais transport / Douane</span>
                   <span className="font-mono font-medium text-[#111111] tabular-nums">
-                    {formatAED(order.additionalFees)}
+                    {formatAmount(order.additionalFees)}
                   </span>
                 </div>
               )}
@@ -250,7 +250,7 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
                   Total Commande
                 </span>
                 <span className="font-mono font-bold text-[19px] text-[#111111] tabular-nums tracking-[-0.02em]">
-                  {formatAED(order.totalAmount)}
+                  {formatAmount(order.totalAmount)}
                 </span>
               </div>
             </div>

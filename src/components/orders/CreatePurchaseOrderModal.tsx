@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { SupplierOrder } from '../../types';
 import { useStock } from '../../context/StockContext';
-import { formatAED } from '../../utils/formatters';
+import { formatAmount } from '../../utils/formatters';
 import { getArticleBrandOffers, cleanBrandName } from '../../utils/articleHelpers';
 import {
   Truck,
@@ -792,7 +792,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Frais de port / douane (FCFA)
+                  Frais de port / douane
                 </label>
                 <NumericInput
                   min={0}
@@ -875,7 +875,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
                       onClick={() => toggleLineSort('price')}
                       className="py-2.5 px-3 text-right w-32 cursor-pointer hover:text-slate-900 select-none"
                     >
-                      Prix Achat (FCFA) {renderSortIcon('price')}
+                      Prix Achat {renderSortIcon('price')}
                     </th>
                     <th
                       onClick={() => toggleLineSort('total')}
@@ -984,7 +984,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
                             />
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
-                            {formatAED(lineTotal)}
+                            {formatAmount(lineTotal)}
                           </td>
                           <td className="py-2.5 px-3 text-center">
                             <button
@@ -1054,7 +1054,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
                             </span>
                           </div>
                           <span className="font-mono text-slate-500 text-[11px] shrink-0">
-                            {formatAED(art.purchasePrice)}
+                            {formatAmount(art.purchasePrice)}
                           </span>
                         </div>
                       ))}
@@ -1105,7 +1105,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
 
                 <div className="sm:col-span-2">
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    Prix Achat (AED)
+                    Prix Achat
                   </label>
                   <NumericInput
                     min={0}
@@ -1113,7 +1113,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
                     onChange={(val) => setPriceToAdd(val)}
                     placeholder="0"
                     className="w-full px-2.5 py-2 border border-slate-300 rounded-lg font-mono text-right bg-white"
-                    title="Prix d'achat unitaire (AED)"
+                    title="Prix d'achat unitaire"
                   />
                 </div>
 
@@ -1184,7 +1184,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
             <div className="text-xs">
               <span className="text-slate-500">Montant total commande : </span>
               <span className="font-mono font-bold text-base text-slate-900 ml-1">
-                {formatAED(total)}
+                {formatAmount(total)}
               </span>
             </div>
             <div className="flex items-center gap-2">

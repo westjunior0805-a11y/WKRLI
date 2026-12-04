@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Supplier, SupplierOrder, SupplierOrderStatus } from '../../types';
 import { useStock } from '../../context/StockContext';
-import { formatAED, formatDate } from '../../utils/formatters';
+import { formatAmount, formatDate } from '../../utils/formatters';
 import {
   Truck,
   Plus,
@@ -724,7 +724,7 @@ export const PurchaseOrderListView: React.FC<PurchaseOrderListViewProps> = ({
                             {order.items.length} réf. ({totalQtyReceived}/{totalQtyOrdered} reçu)
                           </span>
                           <span className="font-mono font-bold text-[#111111]">
-                            {formatAED(order.totalAmount)}
+                            {formatAmount(order.totalAmount)}
                           </span>
                         </div>
                       </div>
@@ -835,7 +835,7 @@ export const PurchaseOrderListView: React.FC<PurchaseOrderListViewProps> = ({
                             </button>
                           </td>
                           <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 truncate">
-                            {formatAED(order.totalAmount)}
+                            {formatAmount(order.totalAmount)}
                           </td>
                           <td className="py-2.5 px-2 text-center">
                             {getStatusBadge(order.status)}
@@ -1005,7 +1005,7 @@ export const PurchaseOrderListView: React.FC<PurchaseOrderListViewProps> = ({
                 Volume Cumulé d&apos;Achats
               </span>
               <div className="text-xl font-bold font-mono text-amber-700 mt-1">
-                {formatAED(
+                {formatAmount(
                   supplierOrders
                     .filter((o) => o.status !== 'CANCELLED')
                     .reduce((s, o) => s + o.totalAmount, 0)
@@ -1172,7 +1172,7 @@ export const PurchaseOrderListView: React.FC<PurchaseOrderListViewProps> = ({
                             )}
                           </td>
                           <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 truncate">
-                            {formatAED(totalOrderedAmount)}
+                            {formatAmount(totalOrderedAmount)}
                           </td>
                           <td className="hidden lg:table-cell py-2.5 px-2 text-center text-slate-500 whitespace-nowrap font-mono text-[11px]">
                             {lastOrderDate ? formatDate(lastOrderDate) : 'Aucune'}
@@ -1314,7 +1314,7 @@ export const PurchaseOrderListView: React.FC<PurchaseOrderListViewProps> = ({
                   {getStatusBadge(orderToInspect.status)}
                 </div>
                 <div className="font-mono font-bold text-slate-900 text-sm">
-                  Total : {formatAED(orderToInspect.totalAmount)}
+                  Total : {formatAmount(orderToInspect.totalAmount)}
                 </div>
               </div>
 
@@ -1346,10 +1346,10 @@ export const PurchaseOrderListView: React.FC<PurchaseOrderListViewProps> = ({
                           {it.quantityReceived}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-slate-600">
-                          {formatAED(it.purchasePrice)}
+                          {formatAmount(it.purchasePrice)}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
-                          {formatAED(it.lineTotal)}
+                          {formatAmount(it.lineTotal)}
                         </td>
                       </tr>
                     ))}
@@ -1611,7 +1611,7 @@ export const PurchaseOrderListView: React.FC<PurchaseOrderListViewProps> = ({
                         <div>
                           <span className="text-[11px] text-slate-500 block">Volume total commandé</span>
                           <span className="text-base font-bold font-mono text-amber-700">
-                            {formatAED(totalVolume)}
+                            {formatAmount(totalVolume)}
                           </span>
                         </div>
                       </div>
@@ -1681,7 +1681,7 @@ export const PurchaseOrderListView: React.FC<PurchaseOrderListViewProps> = ({
                                   </div>
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
-                                  {formatAED(ord.totalAmount)}
+                                  {formatAmount(ord.totalAmount)}
                                 </td>
                                 <td className="py-2.5 px-3 text-center">
                                   {getStatusBadge(ord.status)}
