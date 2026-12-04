@@ -528,6 +528,7 @@ export const QuoteListView: React.FC<QuoteListViewProps> = ({ onNavigateToSales 
                   <option value="ORANGE_MONEY">Orange Money</option>
                   <option value="VIREMENT">Virement bancaire</option>
                   <option value="CARTE">Carte bancaire</option>
+                  <option value="DIRECTION">Direction / Boss (Hors caisse)</option>
                   <option value="CREDIT">À crédit (Porté au compte client)</option>
                 </select>
               </div>

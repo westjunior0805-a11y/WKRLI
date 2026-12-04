@@ -1235,6 +1235,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     { id: 'WAVE', label: 'Wave' },
     { id: 'ORANGE_MONEY', label: 'Orange Money' },
     { id: 'CARTE', label: 'Carte / Virement' },
+    { id: 'DIRECTION', label: 'Direction / Boss (Hors caisse)' },
   ];
 
   const formatPaymentMethodLabel = (method: PaymentMethod) => {
@@ -1247,6 +1248,10 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
         return 'Orange Money';
       case 'CARTE':
         return 'Carte / Virement';
+      case 'VIREMENT':
+        return 'Virement';
+      case 'DIRECTION':
+        return 'Direction / Boss (Hors caisse)';
       case 'CREDIT':
         return 'Crédit';
       default:
@@ -1296,7 +1301,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
 
   const handleAddTenderRow = () => {
     const usedMethods = new Set(tenders.map((t) => t.method));
-    const preferredOrder: PaymentMethod[] = ['ESPECES', 'WAVE', 'ORANGE_MONEY', 'CARTE'];
+    const preferredOrder: PaymentMethod[] = ['ESPECES', 'WAVE', 'ORANGE_MONEY', 'CARTE', 'DIRECTION'];
     const nextMethod = preferredOrder.find((m) => !usedMethods.has(m)) || 'WAVE';
     const currentRemaining = Math.max(0, netTotal - totalTendered);
     setTenders((prev) => [
@@ -3398,6 +3403,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                       { id: 'WAVE', label: 'Wave', tip: 'Paiement mobile par Wave' },
                       { id: 'ORANGE_MONEY', label: 'Orange Money', tip: 'Paiement mobile par Orange Money' },
                       { id: 'CARTE', label: 'Carte / Virement', tip: 'Paiement par carte bancaire ou virement' },
+                      { id: 'DIRECTION', label: 'Direction / Boss', tip: 'Encaissé directement par la Direction / le Boss (hors tiroir-caisse boutique)' },
                       { id: 'CREDIT', label: 'Crédit', tip: 'Vente à crédit (imputée sur le compte du client)' },
                     ] as const
                   ).map((m) => {
@@ -3584,44 +3590,74 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="flex flex-wrap sm:flex-nowrap items-end gap-3">
-                <div className="w-44 sm:w-48">
-                  <label className="block text-[11px] font-semibold text-[#1B1B1B]/60 mb-1">
-                    Montant reçu
-                  </label>
-                  {activeSingleMethod === 'CREDIT' ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap sm:flex-nowrap items-end gap-3">
+                  <div className="w-44 sm:w-48">
+                    <label className="block text-[11px] font-semibold text-[#1B1B1B]/60 mb-1">
+                      Montant reçu
+                    </label>
+                    {activeSingleMethod === 'CREDIT' ? (
+                      <div
+                        className="px-3 py-2 rounded bg-[#F9FAFB] border border-[#E5E5E5] font-mono font-bold text-sm text-rose-600 text-right"
+                        title="Vente enregistrée intégralement en créance client"
+                      >
+                        Créance (0 F)
+                      </div>
+                    ) : (
+                      <NumericInput
+                        min={0}
+                        step={500}
+                        value={tenders[0]?.amount ?? 0}
+                        onChange={(val) => handleUpdatePrimaryTenderAmount(val)}
+                        placeholder="0"
+                        className="w-full px-3.5 py-2 rounded bg-[#F9FAFB] border border-[#E5E5E5] font-mono font-bold text-sm text-[#1B1B1B] text-right focus:bg-white focus:outline-none focus:border-[#FFCD11]"
+                      />
+                    )}
+                  </div>
+
+                  <div className="w-44 sm:w-48">
+                    <label className="block text-[11px] font-semibold text-[#1B1B1B]/60 mb-1">
+                      {remainingBalanceDue > 0 ? 'Reste à payer' : 'Monnaie à rendre'}
+                    </label>
                     <div
-                      className="px-3 py-2 rounded bg-[#F9FAFB] border border-[#E5E5E5] font-mono font-bold text-sm text-rose-600 text-right"
-                      title="Vente enregistrée intégralement en créance client"
+                      className={`px-3.5 py-2 rounded bg-[#F9FAFB] border border-[#E5E5E5] font-mono font-bold text-sm text-right tabular-nums ${
+                        remainingBalanceDue > 0 ? 'text-rose-600' : 'text-emerald-700'
+                      }`}
                     >
-                      Créance (0 F)
+                      {remainingBalanceDue > 0
+                        ? formatFCFA(remainingBalanceDue)
+                        : formatFCFA(changeToReturn)}
                     </div>
-                  ) : (
-                    <NumericInput
-                      min={0}
-                      step={500}
-                      value={tenders[0]?.amount ?? 0}
-                      onChange={(val) => handleUpdatePrimaryTenderAmount(val)}
-                      placeholder="0"
-                      className="w-full px-3.5 py-2 rounded bg-[#F9FAFB] border border-[#E5E5E5] font-mono font-bold text-sm text-[#1B1B1B] text-right focus:bg-white focus:outline-none focus:border-[#FFCD11]"
-                    />
+                  </div>
+
+                  {activeSingleMethod === 'DIRECTION' && (
+                    <div className="flex-1 min-w-[220px]">
+                      <label className="block text-[11px] font-semibold text-indigo-800 mb-1">
+                        Précision / Réf. règlement Direction (recommandé)
+                      </label>
+                      <input
+                        type="text"
+                        value={tenders[0]?.reference || ''}
+                        onChange={(e) => handleUpdateTenderRow(0, { reference: e.target.value })}
+                        placeholder="Ex: Remis en main propre au Boss, Wave perso Boss..."
+                        className="w-full px-3 py-2 rounded bg-indigo-50/60 border border-indigo-200 text-xs text-[#1B1B1B] focus:bg-white focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
                   )}
                 </div>
 
-                <div className="w-44 sm:w-48">
-                  <label className="block text-[11px] font-semibold text-[#1B1B1B]/60 mb-1">
-                    {remainingBalanceDue > 0 ? 'Reste à payer' : 'Monnaie à rendre'}
-                  </label>
-                  <div
-                    className={`px-3.5 py-2 rounded bg-[#F9FAFB] border border-[#E5E5E5] font-mono font-bold text-sm text-right tabular-nums ${
-                      remainingBalanceDue > 0 ? 'text-rose-600' : 'text-emerald-700'
-                    }`}
-                  >
-                    {remainingBalanceDue > 0
-                      ? formatFCFA(remainingBalanceDue)
-                      : formatFCFA(changeToReturn)}
+                {activeSingleMethod === 'DIRECTION' && (
+                  <div className="px-3.5 py-2.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>Encaissement hors caisse boutique :</strong> la facture sera marquée payée sans impacter le solde espèces du tiroir-caisse.
+                    </span>
+                    <span className="font-semibold text-indigo-800">
+                      {currentUser.role === 'ADMIN'
+                        ? '✓ Auto-confirmé (Admin / Direction)'
+                        : '⏳ Statut : À confirmer par la Direction'}
+                    </span>
                   </div>
-                </div>
+                )}
               </div>
             )}
 

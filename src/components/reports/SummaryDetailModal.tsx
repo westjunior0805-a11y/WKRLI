@@ -12,6 +12,7 @@ import {
   TrendingDown,
   CheckCircle2,
   ChevronRight,
+  ShieldCheck,
 } from 'lucide-react';
 import { Sale, PaymentRecord, CashMovement, Customer } from '../../types';
 import { formatFCFA } from '../../utils/formatters';
@@ -30,7 +31,8 @@ export type SummaryDetailType =
   | 'PAYMENT_WAVE'
   | 'PAYMENT_ORANGE_MONEY'
   | 'PAYMENT_VIREMENT'
-  | 'PAYMENT_CARTE';
+  | 'PAYMENT_CARTE'
+  | 'PAYMENT_DIRECTION';
 
 interface SummaryDetailModalProps {
   activeType: SummaryDetailType;
@@ -65,6 +67,8 @@ interface SummaryDetailModalProps {
   paymentBreakdown: Record<string, number>;
   onOpenSaleReceipt: (sale: Sale) => void;
   onOpenCustomerPaymentReceipt: (payment: PaymentRecord, customer: Customer | null) => void;
+  isAdmin?: boolean;
+  onConfirmDirectionPayment?: (paymentId: string) => { success: boolean; error?: string };
 }
 
 const METHOD_LABELS: Record<string, string> = {
@@ -73,6 +77,7 @@ const METHOD_LABELS: Record<string, string> = {
   ORANGE_MONEY: 'Orange Money',
   VIREMENT: 'Virements',
   CARTE: 'Cartes',
+  DIRECTION: 'Direction / Boss (Hors caisse)',
 };
 
 const formatSaleDateTime = (iso: string) => {
@@ -116,6 +121,8 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
   paymentBreakdown,
   onOpenSaleReceipt,
   onOpenCustomerPaymentReceipt,
+  isAdmin = false,
+  onConfirmDirectionPayment,
 }) => {
   const salesById = useMemo(() => {
     const map = new Map<string, Sale>();
@@ -308,52 +315,101 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
     const isStandalone = !p.saleId;
     const isAcompte = p.paymentType === 'ACOMPTE_CLIENT';
 
+    const isDirection = p.method === 'DIRECTION';
+    const isDirectionConfirmed = p.directionConfirmationStatus === 'CONFIRMED';
+
     return (
-      <button
+      <div
         key={p.id}
-        type="button"
-        onClick={() => {
-          if (linkedSale) {
-            onOpenSaleReceipt(linkedSale);
-          } else {
-            onOpenCustomerPaymentReceipt(p, customerObj);
-          }
-        }}
-        className="w-full text-left p-4 bg-[#F4F4F4] hover:bg-[#FFF9DF] border border-[#E0E0E0] rounded-xl transition-colors cursor-pointer flex items-center justify-between gap-3"
+        className="w-full p-4 bg-[#F4F4F4] hover:bg-[#FFF9DF] border border-[#E0E0E0] rounded-xl transition-colors flex flex-col gap-2.5"
       >
-        <div className="min-w-0">
-          <div className="text-sm sm:text-base font-extrabold text-[#111111] truncate">
-            {clientName}
-          </div>
-          <div className="text-xs text-[#595959] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="font-mono tabular-nums">
-              {dt.date} · {dt.time}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-semibold text-[#111111]">
-              {linkedSale
-                ? `Vente ${linkedSale.receiptNumber}`
-                : isAcompte
-                ? 'Acompte client'
-                : 'Règlement créance'}
-            </span>
-          </div>
-          {p.notes && (
-            <div className="text-xs text-[#595959] italic mt-1 truncate">{p.notes}</div>
-          )}
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="text-right">
-            <div className="text-base sm:text-lg font-black font-mono text-emerald-700 tabular-nums">
-              +{formatFCFA(p.amount)}
+        <button
+          type="button"
+          onClick={() => {
+            if (linkedSale) {
+              onOpenSaleReceipt(linkedSale);
+            } else {
+              onOpenCustomerPaymentReceipt(p, customerObj);
+            }
+          }}
+          className="w-full text-left cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <div className="text-sm sm:text-base font-extrabold text-[#111111] truncate">
+              {clientName}
             </div>
-            <div className="text-[11px] font-semibold text-[#595959]">
-              {METHOD_LABELS[p.method] || p.method}
+            <div className="text-xs text-[#595959] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="font-mono tabular-nums">
+                {dt.date} · {dt.time}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-semibold text-[#111111]">
+                {linkedSale
+                  ? `Vente ${linkedSale.receiptNumber}`
+                  : isAcompte
+                  ? 'Acompte client'
+                  : 'Règlement créance'}
+              </span>
+              {isDirection && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Par {p.userName}</span>
+                </>
+              )}
             </div>
+            {(p.reference || p.notes) && (
+              <div className="text-xs text-[#595959] italic mt-1 truncate">
+                {[p.reference ? `Réf: ${p.reference}` : '', p.notes || '']
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            )}
           </div>
-          <ChevronRight className="w-4 h-4 text-[#595959] shrink-0" />
-        </div>
-      </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="text-right">
+              <div className="text-base sm:text-lg font-black font-mono text-emerald-700 tabular-nums">
+                +{formatFCFA(p.amount)}
+              </div>
+              <div className="text-[11px] font-semibold text-[#595959]">
+                {METHOD_LABELS[p.method] || p.method}
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-[#595959] shrink-0" />
+          </div>
+        </button>
+
+        {isDirection && (
+          <div className="pt-2 border-t border-[#E0E0E0] flex flex-wrap items-center justify-between gap-2 text-xs">
+            {isDirectionConfirmed ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold border border-emerald-200">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>
+                  Confirmé Direction
+                  {p.directionConfirmedByName ? ` (${p.directionConfirmedByName})` : ''}
+                </span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold border border-amber-300">
+                ⏳ En attente de confirmation Direction
+              </span>
+            )}
+
+            {!isDirectionConfirmed && isAdmin && onConfirmDirectionPayment && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onConfirmDirectionPayment(p.id);
+                }}
+                className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Confirmer réception</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     );
   };
 
@@ -531,6 +587,7 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
                     { key: 'ORANGE_MONEY', label: 'Orange Money', icon: Smartphone },
                     { key: 'VIREMENT', label: 'Virements', icon: Building2 },
                     { key: 'CARTE', label: 'Cartes', icon: CreditCard },
+                    { key: 'DIRECTION', label: 'Direction / Boss', icon: ShieldCheck },
                   ].map((m) => {
                     const Icon = m.icon;
                     return (

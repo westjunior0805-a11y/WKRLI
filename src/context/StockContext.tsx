@@ -303,6 +303,7 @@ interface StockContextType {
     }
   ) => { success: boolean; error?: string };
   deleteCustomerPayment: (paymentId: string) => { success: boolean; error?: string };
+  confirmDirectionPayment: (paymentId: string) => { success: boolean; error?: string };
   adjustCustomerDebt: (params: {
     customerId: string;
     mode: 'SET_TARGET' | 'DELTA';
@@ -1067,11 +1068,17 @@ export const DEFAULT_COMPANY_INFO: CompanyInfo = {
   bankInfo: 'Banque CBAO Dakar · Code: SN012 · Compte: 010023489102-45',
   invoiceFooter: 'Merci pour votre confiance ! Les marchandises livrées demeurent la propriété de la société jusqu’au paiement intégral.',
   logoUrl: '',
+  stampUrl: '/assets/company_stamp_sharp.jpg',
   currency: 'FCFA',
 };
 
+const LEGACY_BLURRY_STAMP_URL = '/assets/aistudio/Image1_480a2e99.png';
+
 const normalizeCompanyInfo = (raw?: Partial<CompanyInfo> | null): CompanyInfo => {
   const merged: CompanyInfo = { ...DEFAULT_COMPANY_INFO, ...(raw || {}) };
+  if (raw?.stampUrl === undefined || raw?.stampUrl === LEGACY_BLURRY_STAMP_URL) {
+    merged.stampUrl = DEFAULT_COMPANY_INFO.stampUrl;
+  }
   if (!merged.name || merged.name.toUpperCase().includes('EQUIPSTOCK')) {
     merged.name = 'WKRLI';
   }
@@ -3127,6 +3134,78 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
 
+  const buildDirectionConfirmationFields = (
+    method: PaymentMethod,
+    nowIso: string,
+    existing?: PaymentRecord
+  ): Pick<
+    PaymentRecord,
+    | 'directionConfirmationStatus'
+    | 'directionConfirmedAt'
+    | 'directionConfirmedBy'
+    | 'directionConfirmedByName'
+  > => {
+    if (method !== 'DIRECTION') {
+      return {
+        directionConfirmationStatus: undefined,
+        directionConfirmedAt: undefined,
+        directionConfirmedBy: undefined,
+        directionConfirmedByName: undefined,
+      };
+    }
+    if (existing?.method === 'DIRECTION' && existing.directionConfirmationStatus === 'CONFIRMED') {
+      return {
+        directionConfirmationStatus: 'CONFIRMED',
+        directionConfirmedAt: existing.directionConfirmedAt,
+        directionConfirmedBy: existing.directionConfirmedBy,
+        directionConfirmedByName: existing.directionConfirmedByName,
+      };
+    }
+    if (currentUser.role === 'ADMIN') {
+      return {
+        directionConfirmationStatus: 'CONFIRMED',
+        directionConfirmedAt: nowIso,
+        directionConfirmedBy: currentUser.id,
+        directionConfirmedByName: currentUser.name,
+      };
+    }
+    return {
+      directionConfirmationStatus: 'PENDING',
+      directionConfirmedAt: undefined,
+      directionConfirmedBy: undefined,
+      directionConfirmedByName: undefined,
+    };
+  };
+
+  const confirmDirectionPayment = (paymentId: string): { success: boolean; error?: string } => {
+    if (currentUser.role !== 'ADMIN') {
+      return {
+        success: false,
+        error: 'Seule la Direction (Administrateur) peut confirmer la réception d’un encaissement hors caisse.',
+      };
+    }
+    const targetPay = payments.find((p) => p.id === paymentId);
+    if (!targetPay) {
+      return { success: false, error: 'Paiement introuvable.' };
+    }
+    if (targetPay.method !== 'DIRECTION') {
+      return { success: false, error: 'Ce paiement n’est pas un encaissement Direction / Boss.' };
+    }
+    const nowIso = new Date().toISOString();
+    const updatedPay: PaymentRecord = {
+      ...targetPay,
+      directionConfirmationStatus: 'CONFIRMED',
+      directionConfirmedAt: nowIso,
+      directionConfirmedBy: currentUser.id,
+      directionConfirmedByName: currentUser.name,
+    };
+    const nextPayments = payments.map((p) => (p.id === paymentId ? updatedPay : p));
+    setPayments(nextPayments);
+    safeSetLocalStorage('payments', nextPayments);
+    savePaymentToFirebase(updatedPay).catch(console.warn);
+    return { success: true };
+  };
+
   // Customer payment & advance management (Règlements de créances & Acomptes clients)
   const recordCustomerPayment = (params: {
     customerId: string;
@@ -3181,7 +3260,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       customerId: params.customerId,
       customerName: customer.name,
       paymentType: paymentTypeLabel,
-      cashSessionId: activeSession?.id,
+      cashSessionId: params.method === 'DIRECTION' ? undefined : activeSession?.id,
       warehouseId: params.warehouseId,
       method: params.method,
       amount: params.amount,
@@ -3189,6 +3268,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       userName: currentUser.name,
       reference: params.reference?.trim() || `${paymentId}`,
       notes: params.notes?.trim() || defaultReason,
+      ...buildDirectionConfirmationFields(params.method, nowIso),
     };
 
     const nextPayments = [newPayment, ...payments];
@@ -3211,8 +3291,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     safeSetLocalStorage('customers', nextCustomers);
     saveCustomerToFirebase(updatedCustomerRecord).catch(console.warn);
 
-    // Record cash movement if cash session is active
-    if (activeSession) {
+    // Record cash movement if cash session is active (Hors caisse pour DIRECTION)
+    if (activeSession && params.method !== 'DIRECTION') {
       const isDrawerCash = params.method === 'ESPECES';
       const csmId = generateCashMovementId();
       const newCashMvt: CashMovement = {
@@ -3293,16 +3373,18 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    const nowIso = new Date().toISOString();
+    const nextMethod = updates.method || targetPay.method;
     const updatedPayment: PaymentRecord = {
       ...targetPay,
       date: nextDateIso,
       amount: updates.amount !== undefined ? Number(updates.amount) : targetPay.amount,
-      method: updates.method || targetPay.method,
+      method: nextMethod,
       reference: updates.reference !== undefined ? updates.reference.trim() : targetPay.reference,
       notes: updates.notes !== undefined ? updates.notes.trim() : targetPay.notes,
+      ...buildDirectionConfirmationFields(nextMethod, nowIso, targetPay),
     };
 
-    const nowIso = new Date().toISOString();
     const nextPayments = payments.map((p) => (p.id === paymentId ? updatedPayment : p));
     setPayments(nextPayments);
     safeSetLocalStorage('payments', nextPayments);
@@ -3312,6 +3394,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!targetPay.saleId) {
       const affectedSessionIds = new Set<string>();
       const updatedCashMvtsToSave: CashMovement[] = [];
+      const deletedCashMvtIds: string[] = [];
       const customerName =
         targetPay.customerName ||
         customers.find((c) => c.id === targetPay.customerId)?.name ||
@@ -3321,27 +3404,78 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ? `Acompte / Avance sur commande (${customerName})`
         : `Règlement créance (${customerName})`;
 
-      const nextCashMovements = cashMovements.map((cm) => {
-        if (cm.documentRef !== paymentId) return cm;
-        affectedSessionIds.add(cm.cashSessionId);
-        const updatedMvt: CashMovement = {
-          ...cm,
-          date: updatedPayment.date,
-          amount: updatedPayment.amount,
-          method: updatedPayment.method,
-          isCashInDrawer: updatedPayment.method === 'ESPECES',
-          reason: `${baseReason} - ${updatedPayment.method}`,
-          notes: updatedPayment.notes,
-        };
-        updatedCashMvtsToSave.push(updatedMvt);
-        return updatedMvt;
-      });
+      if (updatedPayment.method === 'DIRECTION') {
+        const nextCashMovements = cashMovements.filter((cm) => {
+          if (cm.documentRef === paymentId) {
+            affectedSessionIds.add(cm.cashSessionId);
+            deletedCashMvtIds.push(cm.id);
+            return false;
+          }
+          return true;
+        });
+        if (deletedCashMvtIds.length > 0) {
+          setCashMovements(nextCashMovements);
+          safeSetLocalStorage('cash_movements', nextCashMovements);
+          markIdsDeleted('cashMovements', deletedCashMvtIds);
+          deleteCashMovementsFromFirebase(deletedCashMvtIds).catch(console.warn);
+          syncCashSessionsTheoreticalBalance(affectedSessionIds, nextCashMovements);
+        }
+      } else {
+        const hasLinkedMvt = cashMovements.some((cm) => cm.documentRef === paymentId);
+        if (hasLinkedMvt) {
+          const nextCashMovements = cashMovements.map((cm) => {
+            if (cm.documentRef !== paymentId) return cm;
+            affectedSessionIds.add(cm.cashSessionId);
+            const updatedMvt: CashMovement = {
+              ...cm,
+              date: updatedPayment.date,
+              amount: updatedPayment.amount,
+              method: updatedPayment.method,
+              isCashInDrawer: updatedPayment.method === 'ESPECES',
+              reason: `${baseReason} - ${updatedPayment.method}`,
+              notes: updatedPayment.notes,
+            };
+            updatedCashMvtsToSave.push(updatedMvt);
+            return updatedMvt;
+          });
 
-      if (updatedCashMvtsToSave.length > 0) {
-        setCashMovements(nextCashMovements);
-        safeSetLocalStorage('cash_movements', nextCashMovements);
-        updatedCashMvtsToSave.forEach((m) => saveCashMovementToFirebase(m).catch(console.warn));
-        syncCashSessionsTheoreticalBalance(affectedSessionIds, nextCashMovements);
+          if (updatedCashMvtsToSave.length > 0) {
+            setCashMovements(nextCashMovements);
+            safeSetLocalStorage('cash_movements', nextCashMovements);
+            updatedCashMvtsToSave.forEach((m) => saveCashMovementToFirebase(m).catch(console.warn));
+            syncCashSessionsTheoreticalBalance(affectedSessionIds, nextCashMovements);
+          }
+        } else {
+          const targetSession =
+            (updatedPayment.cashSessionId &&
+              cashSessions.find((s) => s.id === updatedPayment.cashSessionId)) ||
+            getActiveCashSession(updatedPayment.warehouseId);
+          if (targetSession) {
+            const isDrawerCash = updatedPayment.method === 'ESPECES';
+            const createdMvt: CashMovement = {
+              id: generateCashMovementId(),
+              cashSessionId: targetSession.id,
+              warehouseId: updatedPayment.warehouseId,
+              date: updatedPayment.date,
+              type: isAcompte ? 'ACOMPTE_CLIENT' : 'REGLEMENT_CREANCE',
+              method: updatedPayment.method,
+              amount: updatedPayment.amount,
+              isCashInDrawer: isDrawerCash,
+              direction: 'IN',
+              reason: `${baseReason} - ${updatedPayment.method}`,
+              customerId: updatedPayment.customerId,
+              documentRef: paymentId,
+              userId: currentUser.id,
+              userName: currentUser.name,
+              notes: updatedPayment.notes,
+            };
+            const nextCashMovements = [createdMvt, ...cashMovements];
+            setCashMovements(nextCashMovements);
+            safeSetLocalStorage('cash_movements', nextCashMovements);
+            saveCashMovementToFirebase(createdMvt).catch(console.warn);
+            syncCashSessionsTheoreticalBalance(new Set([targetSession.id]), nextCashMovements);
+          }
+        }
       }
     }
 
@@ -4432,7 +4566,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           date: nowIso,
           saleId,
           customerId: params.customerId,
-          cashSessionId: activeSession?.id,
+          customerName: newSale.customerName,
+          cashSessionId: p.method === 'DIRECTION' ? undefined : activeSession?.id,
           warehouseId: params.warehouseId,
           method: p.method,
           amount: p.amount,
@@ -4440,9 +4575,11 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           userName: currentUser.name,
           reference: p.reference?.trim(),
           notes: p.notes?.trim(),
+          ...buildDirectionConfirmationFields(p.method, nowIso),
         });
 
-        if (activeSession) {
+        // Hors caisse pour les règlements directs à la Direction / Boss
+        if (activeSession && p.method !== 'DIRECTION') {
           const isCash = p.method === 'ESPECES';
           if (isCash) {
             cashAddedToDrawer += p.amount;
@@ -5211,13 +5348,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         existingSalePayments.forEach((p) => paymentIdsToDelete.push(p.id));
         nextPayments = payments.filter((p) => p.saleId !== existingSale.id);
       } else if (existingSalePayments.length === 0) {
+        const nowEditIso = new Date().toISOString();
         const createdPayment: PaymentRecord = {
           id: generatePaymentId(),
           date: newDate,
           saleId: existingSale.id,
           customerId: newCustomerId,
           customerName: updatedSale.customerName,
-          cashSessionId: targetSession?.id,
+          cashSessionId: effectiveMethod === 'DIRECTION' ? undefined : targetSession?.id,
           warehouseId: newWarehouseId,
           method: effectiveMethod,
           amount: newTotalPaid,
@@ -5225,28 +5363,33 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           userName: currentUser.name,
           reference: existingSale.receiptNumber,
           notes: `Encaissement vente ${existingSale.receiptNumber}`,
+          ...buildDirectionConfirmationFields(effectiveMethod, nowEditIso),
         };
         paymentsToSave.push(createdPayment);
         nextPayments = [createdPayment, ...payments];
       } else if (existingSalePayments.length === 1) {
+        const nowEditIso = new Date().toISOString();
         const targetId = existingSalePayments[0].id;
         nextPayments = payments.map((p) => {
           if (p.id !== targetId) return p;
+          const nextMethod = params.paymentMethod || p.method;
           const updatedP: PaymentRecord = {
             ...p,
             date: newDate,
             amount: newTotalPaid,
-            method: params.paymentMethod || p.method,
+            method: nextMethod,
             warehouseId: newWarehouseId,
             customerId: newCustomerId,
             customerName: updatedSale.customerName,
-            cashSessionId: p.cashSessionId || targetSession?.id,
+            cashSessionId: nextMethod === 'DIRECTION' ? undefined : p.cashSessionId || targetSession?.id,
+            ...buildDirectionConfirmationFields(nextMethod, nowEditIso, p),
           };
           paymentsToSave.push(updatedP);
           return updatedP;
         });
       } else {
         // Multi-payment sale: update metadata on existing entries, then add delta or trim excess
+        const nowEditIso = new Date().toISOString();
         let remainingToTrim = Math.max(0, existingPaymentsTotal - newTotalPaid);
         const deltaToAdd = Math.max(0, newTotalPaid - existingPaymentsTotal);
         const updatedList: PaymentRecord[] = [];
@@ -5266,14 +5409,17 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             paymentIdsToDelete.push(p.id);
             continue;
           }
+          const nextMethod = params.paymentMethod || p.method;
           const updatedP: PaymentRecord = {
             ...p,
             date: newDate,
             amount: amt,
-            method: params.paymentMethod || p.method,
+            method: nextMethod,
             warehouseId: newWarehouseId,
             customerId: newCustomerId,
             customerName: updatedSale.customerName,
+            cashSessionId: nextMethod === 'DIRECTION' ? undefined : p.cashSessionId || targetSession?.id,
+            ...buildDirectionConfirmationFields(nextMethod, nowEditIso, p),
           };
           paymentsToSave.push(updatedP);
           updatedList.push(updatedP);
@@ -5286,7 +5432,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             saleId: existingSale.id,
             customerId: newCustomerId,
             customerName: updatedSale.customerName,
-            cashSessionId: targetSession?.id,
+            cashSessionId: effectiveMethod === 'DIRECTION' ? undefined : targetSession?.id,
             warehouseId: newWarehouseId,
             method: effectiveMethod,
             amount: deltaToAdd,
@@ -5294,6 +5440,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             userName: currentUser.name,
             reference: existingSale.receiptNumber,
             notes: `Complément encaissement vente ${existingSale.receiptNumber}`,
+            ...buildDirectionConfirmationFields(effectiveMethod, nowEditIso),
           };
           paymentsToSave.push(extraPay);
           updatedList.unshift(extraPay);
@@ -5311,7 +5458,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     // Synchronisation du Journal des flux de caisse (CashMovement) & Session(s) de caisse
-    const targetGrossCashIn = newTotalPaid + existingSaleCashOutRefundTotal;
+    // Les règlements effectués directement auprès de la Direction/Boss (method === 'DIRECTION') sont hors caisse boutique.
+    const saleDirectionPaidTotal = nextPayments
+      .filter((p) => p.saleId === existingSale.id && p.method === 'DIRECTION')
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const targetBoutiquePaid = Math.max(0, newTotalPaid - saleDirectionPaidTotal);
+    const targetGrossCashIn =
+      targetBoutiquePaid > 0 ? targetBoutiquePaid + existingSaleCashOutRefundTotal : 0;
     const needsCashSync =
       existingSaleCashInTotal !== targetGrossCashIn ||
       params.paymentMethod !== undefined ||
@@ -5332,7 +5485,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         nextCashMovements = cashMovements.filter((m) => !isSaleCashInMvt(m));
       } else if (existingSaleCashInMvts.length === 0) {
-        if (targetSession) {
+        if (targetSession && effectiveMethod !== 'DIRECTION') {
           const isCash = effectiveMethod === 'ESPECES';
           const createdCashMvt: CashMovement = {
             id: generateCashMovementId('CSM-SALE'),
@@ -5562,10 +5715,19 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       )
       .reduce((sum, m) => sum + (Number(m.amount) || 0), 0);
 
+    const saleDirectionPaid = payments
+      .filter((p) => p.saleId === sale.id && p.method === 'DIRECTION')
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     const netRecordedCash = Math.max(0, saleCashIn - saleCashOut);
-    const missingCashAmount = Math.max(0, (Number(sale.totalPaid) || 0) - netRecordedCash);
+    const missingCashAmount = Math.max(
+      0,
+      (Number(sale.totalPaid) || 0) - saleDirectionPaid - netRecordedCash
+    );
     if (missingCashAmount <= 0) {
-      return { success: false, error: 'Cette vente est déjà entièrement enregistrée dans le journal de caisse.' };
+      return { success: false, error: 'Cette vente est déjà entièrement enregistrée dans le journal de caisse (ou encaissée hors caisse Direction).' };
+    }
+    if (method === 'DIRECTION') {
+      return { success: false, error: 'Un règlement Direction / Boss est hors caisse et ne doit pas être intégré au tiroir-caisse.' };
     }
 
     const isCash = method === 'ESPECES';
@@ -12837,6 +12999,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         recordCustomerDebtPayment,
         updateCustomerPayment,
         deleteCustomerPayment,
+        confirmDirectionPayment,
         adjustCustomerDebt,
         deleteCustomerDebtAdjustment,
         recordSale,

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { StockProvider, useStock } from './context/StockContext';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
@@ -328,6 +328,17 @@ function AppContent() {
     isSidebarMobileOpen,
   ]);
 
+  const loyaltyAlertsCount = useMemo(() => {
+    if (!isAuthenticated || showAuthGate || !loyaltyPolicy?.enabled) return 0;
+    const map = computeAllCustomersLoyalty(customers, sales, payments, loyaltyPolicy);
+    let count = 0;
+    map.forEach((m) => {
+      if (m.isInactiveAlert || m.isOverCreditLimit) count += 1;
+    });
+    count += getStaleQuotesToFollowUp(quotes, loyaltyPolicy).length;
+    return count;
+  }, [isAuthenticated, showAuthGate, customers, sales, payments, quotes, loyaltyPolicy]);
+
   // Enforce authentication: require valid PIN-verified Operator session or local Email login
   if (!isAuthenticated || showAuthGate) {
     return (
@@ -358,17 +369,6 @@ function AppContent() {
         return currentQty < norm;
       }).length
     : 0;
-
-  const loyaltyAlertsCount = React.useMemo(() => {
-    if (!loyaltyPolicy.enabled) return 0;
-    const map = computeAllCustomersLoyalty(customers, sales, payments, loyaltyPolicy);
-    let count = 0;
-    map.forEach((m) => {
-      if (m.isInactiveAlert || m.isOverCreditLimit) count += 1;
-    });
-    count += getStaleQuotesToFollowUp(quotes, loyaltyPolicy).length;
-    return count;
-  }, [customers, sales, payments, quotes, loyaltyPolicy]);
 
   // Determine if the active view belongs to a multi-tab module hub
   const getModuleSubTabs = (): { tabs: ModuleSubTab[]; rightAction?: React.ReactNode } | null => {

@@ -39,6 +39,7 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   FileText,
+  ShieldCheck,
 } from 'lucide-react';
 
 // Helpers to get local date strings YYYY-MM-DD
@@ -75,7 +76,16 @@ type PeriodMode = 'YESTERDAY' | 'TODAY' | 'SINGLE_DATE' | 'DATE_RANGE' | 'WEEK' 
 type ActiveTab = 'DAILY_BOSS_REPORT' | 'FINANCIAL_ANALYTICS';
 
 export const SalesAndCashReportsView: React.FC = () => {
-  const { sales, payments, cashMovements, customers, warehouses, companyInfo } = useStock();
+  const {
+    sales,
+    payments,
+    cashMovements,
+    customers,
+    warehouses,
+    companyInfo,
+    currentUser,
+    confirmDirectionPayment,
+  } = useStock();
 
   // Active top-level subtab
   const [activeTab, setActiveTab] = useState<ActiveTab>('DAILY_BOSS_REPORT');
@@ -505,6 +515,7 @@ export const SalesAndCashReportsView: React.FC = () => {
       ORANGE_MONEY: 0,
       VIREMENT: 0,
       CARTE: 0,
+      DIRECTION: 0,
     };
     filteredPayments.forEach((p) => {
       if (stats[p.method] !== undefined) {
@@ -518,6 +529,23 @@ export const SalesAndCashReportsView: React.FC = () => {
     });
     return stats;
   }, [filteredPayments, orphanCashCustomerPayments]);
+
+  const pendingDirectionPaymentsGlobal = useMemo(() => {
+    return payments
+      .filter(
+        (p) =>
+          p.method === 'DIRECTION' &&
+          p.directionConfirmationStatus !== 'CONFIRMED' &&
+          (selectedWarehouseFilter === 'ALL' || p.warehouseId === selectedWarehouseFilter)
+      )
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [payments, selectedWarehouseFilter]);
+
+  const pendingPeriodDirectionCount = useMemo(() => {
+    return filteredPayments.filter(
+      (p) => p.method === 'DIRECTION' && p.directionConfirmationStatus !== 'CONFIRMED'
+    ).length;
+  }, [filteredPayments]);
 
   const totalDrawerCashOut =
     totalCashDrawerExpenses + totalCashDrawerWithdrawals + totalCashDrawerRefunds;
@@ -572,6 +600,7 @@ export const SalesAndCashReportsView: React.FC = () => {
     lines.push(`"Orange Money (Brut / Retiré vers tiroir / Reste)"${sep}"${paymentBreakdown.ORANGE_MONEY || 0} / -${electronicTransferredOutByMethod.ORANGE_MONEY || 0} / ${Math.max(0, (paymentBreakdown.ORANGE_MONEY || 0) - (electronicTransferredOutByMethod.ORANGE_MONEY || 0))}"`);
     lines.push(`"Virement"${sep}"${paymentBreakdown.VIREMENT || 0}"`);
     lines.push(`"Carte Bancaire"${sep}"${paymentBreakdown.CARTE || 0}"`);
+    lines.push(`"Direction / Boss (Hors caisse)"${sep}"${paymentBreakdown.DIRECTION || 0}"`);
     lines.push('');
 
     // 3. Cash Drawer Movements (Line by line)
@@ -1501,8 +1530,131 @@ export const SalesAndCashReportsView: React.FC = () => {
                     {formatFCFA(paymentBreakdown.CARTE || 0)}
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveSummaryDetail('PAYMENT_DIRECTION')}
+                  className={`group text-left p-4 sm:p-5 rounded-xl flex flex-col justify-between transition-all cursor-pointer active:scale-[0.99] border ${
+                    pendingPeriodDirectionCount > 0
+                      ? 'bg-indigo-50/70 hover:bg-indigo-100/80 border-indigo-300'
+                      : 'bg-white hover:bg-[#FFF9DF] border-[#E0E0E0] hover:border-[#111111]'
+                  }`}
+                >
+                  <div className="w-full flex items-center justify-between gap-2 text-sm sm:text-base font-bold text-indigo-900">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <ShieldCheck className="w-5 h-5 text-indigo-600 shrink-0" />
+                      <span className="truncate">Direction / Boss</span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-indigo-600 group-hover:translate-x-0.5 transition-transform print:hidden shrink-0" />
+                  </div>
+                  <div className="mt-2.5 flex items-end justify-between gap-2">
+                    <div className="font-mono font-black text-2xl sm:text-[26px] text-[#111111] tabular-nums tracking-tight">
+                      {formatFCFA(paymentBreakdown.DIRECTION || 0)}
+                    </div>
+                    {pendingPeriodDirectionCount > 0 ? (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                        {pendingPeriodDirectionCount} à conf.
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-semibold text-indigo-700 shrink-0">
+                        Hors caisse
+                      </span>
+                    )}
+                  </div>
+                </button>
               </div>
             </div>
+
+            {/* Panneau de contrôle & validation Direction (Option B) */}
+            {pendingDirectionPaymentsGlobal.length > 0 && (
+              <div className="bg-indigo-50/80 border-2 border-indigo-300 rounded-xl p-4 sm:p-5 space-y-3 print:hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-black text-indigo-950">
+                        Encaissements directs Direction / Boss en attente de confirmation ({pendingDirectionPaymentsGlobal.length})
+                      </h4>
+                      <p className="text-xs text-indigo-800">
+                        Règlements déclarés hors caisse boutique par un opérateur — Total à confirmer :{' '}
+                        <strong className="font-mono tabular-nums">
+                          {formatFCFA(
+                            pendingDirectionPaymentsGlobal.reduce(
+                              (s, p) => s + (Number(p.amount) || 0),
+                              0
+                            )
+                          )}
+                        </strong>
+                      </p>
+                    </div>
+                  </div>
+                  {currentUser.role !== 'ADMIN' && (
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold">
+                      Validation réservée à la Direction (Admin)
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  {pendingDirectionPaymentsGlobal.map((p) => {
+                    const linkedSale = p.saleId ? sales.find((s) => s.id === p.saleId) : undefined;
+                    const customerObj = p.customerId
+                      ? customers.find((c) => c.id === p.customerId) || null
+                      : null;
+                    const clientName =
+                      linkedSale?.customerName ||
+                      customerObj?.name ||
+                      p.customerName ||
+                      'Client Comptoir';
+                    return (
+                      <div
+                        key={p.id}
+                        className="bg-white border border-indigo-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-extrabold text-[#111111]">{clientName}</span>
+                            <span className="font-mono text-[11px] text-indigo-700 font-semibold">
+                              {linkedSale
+                                ? `Facture ${linkedSale.receiptNumber}`
+                                : p.paymentType === 'ACOMPTE_CLIENT'
+                                ? 'Acompte client'
+                                : 'Règlement créance'}
+                            </span>
+                            <span className="text-[11px] text-[#595959] font-mono tabular-nums">
+                              · {formatDateTime(p.date)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#595959] flex flex-wrap items-center gap-x-2">
+                            <span>Déclaré par : <strong>{p.userName}</strong></span>
+                            {p.reference && <span>· Réf : <span className="font-mono">{p.reference}</span></span>}
+                            {p.notes && <span className="italic">· {p.notes}</span>}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                          <span className="font-mono font-black text-base text-indigo-900 tabular-nums">
+                            {formatFCFA(p.amount)}
+                          </span>
+                          {currentUser.role === 'ADMIN' && (
+                            <button
+                              type="button"
+                              onClick={() => confirmDirectionPayment(p.id)}
+                              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Confirmer réception</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
 
             {/* Complete, Simple & Clear Transactions Table */}
@@ -1840,17 +1992,37 @@ export const SalesAndCashReportsView: React.FC = () => {
                             </td>
 
                             <td className="py-2.5 px-2 text-center">
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-semibold text-[10px] uppercase truncate max-w-full">
-                                {p.method === 'ORANGE_MONEY'
-                                  ? 'OM'
-                                  : p.method === 'ESPECES'
-                                  ? 'Espèces'
-                                  : p.method === 'VIREMENT'
-                                  ? 'Virement'
-                                  : p.method === 'CARTE'
-                                  ? 'Carte'
-                                  : p.method}
-                              </span>
+                              <div className="flex flex-col items-center gap-1">
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded font-semibold text-[10px] uppercase truncate max-w-full ${
+                                    p.method === 'DIRECTION'
+                                      ? 'bg-indigo-100 text-indigo-900'
+                                      : 'bg-slate-100 text-slate-800'
+                                  }`}
+                                >
+                                  {p.method === 'ORANGE_MONEY'
+                                    ? 'OM'
+                                    : p.method === 'ESPECES'
+                                    ? 'Espèces'
+                                    : p.method === 'VIREMENT'
+                                    ? 'Virement'
+                                    : p.method === 'CARTE'
+                                    ? 'Carte'
+                                    : p.method === 'DIRECTION'
+                                    ? 'Direction'
+                                    : p.method}
+                                </span>
+                                {p.method === 'DIRECTION' &&
+                                  (p.directionConfirmationStatus === 'CONFIRMED' ? (
+                                    <span className="text-[9px] font-bold text-emerald-700">
+                                      ✓ Confirmé
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9px] font-bold text-amber-800">
+                                      ⏳ À confirmer
+                                    </span>
+                                  ))}
+                              </div>
                             </td>
 
                             <td className="py-2.5 px-2.5 text-right font-mono font-extrabold text-xs text-emerald-700 whitespace-nowrap tabular-nums">
@@ -1858,19 +2030,34 @@ export const SalesAndCashReportsView: React.FC = () => {
                             </td>
 
                             <td className="py-2.5 px-2 text-right print:hidden whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setActiveCustomerPaymentReceipt({
-                                    payment: p,
-                                    customer: customerObj,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px] font-semibold transition-colors cursor-pointer"
-                                title="Voir ou imprimer le reçu de cet acompte / règlement"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="inline-flex items-center gap-1">
+                                {p.method === 'DIRECTION' &&
+                                  p.directionConfirmationStatus !== 'CONFIRMED' &&
+                                  currentUser.role === 'ADMIN' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => confirmDirectionPayment(p.id)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[10px] font-bold transition-colors cursor-pointer"
+                                      title="Confirmer réception Direction / Boss"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                      <span>Confirmer</span>
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setActiveCustomerPaymentReceipt({
+                                      payment: p,
+                                      customer: customerObj,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px] font-semibold transition-colors cursor-pointer"
+                                  title="Voir ou imprimer le reçu de cet acompte / règlement"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -2148,6 +2335,8 @@ export const SalesAndCashReportsView: React.FC = () => {
             setActiveSummaryDetail(null);
             setActiveCustomerPaymentReceipt({ payment, customer });
           }}
+          isAdmin={currentUser.role === 'ADMIN'}
+          onConfirmDirectionPayment={confirmDirectionPayment}
         />
       )}
 
@@ -2555,10 +2744,18 @@ const SmartphoneReportModal: React.FC<SmartphoneReportModalProps> = ({
               <strong className="font-mono text-lg font-black text-[#111111] tabular-nums">{formatFCFA(paymentBreakdown.ORANGE_MONEY || 0)}</strong>
             </div>
             {(paymentBreakdown.VIREMENT > 0 || paymentBreakdown.CARTE > 0) && (
-              <div className="flex items-center justify-between py-1.5 text-sm">
+              <div className="flex items-center justify-between py-1.5 border-b border-[#E0E0E0]/70 text-sm">
                 <span className="font-semibold text-[#595959]">Cartes &amp; Virements</span>
                 <strong className="font-mono text-lg font-black text-[#111111] tabular-nums">
                   {formatFCFA((paymentBreakdown.VIREMENT || 0) + (paymentBreakdown.CARTE || 0))}
+                </strong>
+              </div>
+            )}
+            {(paymentBreakdown.DIRECTION || 0) > 0 && (
+              <div className="flex items-center justify-between py-1.5 text-sm">
+                <span className="font-semibold text-indigo-800">Direction / Boss (Hors caisse)</span>
+                <strong className="font-mono text-lg font-black text-indigo-900 tabular-nums">
+                  {formatFCFA(paymentBreakdown.DIRECTION || 0)}
                 </strong>
               </div>
             )}

@@ -3,7 +3,7 @@ import { Sale } from '../../types';
 import { useStock } from '../../context/StockContext';
 import { formatFCFA, formatDate } from '../../utils/formatters';
 import { printElementById, downloadElementAsPdf } from '../../utils/pdfExporter';
-import { Printer, X, FileCheck, Building2, User, MapPin, Download } from 'lucide-react';
+import { Printer, X, FileCheck, Building2, User, MapPin, Download, CheckCircle2 } from 'lucide-react';
 
 interface DeliveryNotePrintModalProps {
   sale: Sale | null;
@@ -16,6 +16,7 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
 }) => {
   const { articles, companyInfo } = useStock();
   const [isDownloadingPdf, setIsDownloadingPdf] = React.useState(false);
+  const [showStamp, setShowStamp] = React.useState(true);
 
   if (!sale) return null;
 
@@ -47,6 +48,21 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {companyInfo.stampUrl && (
+              <button
+                type="button"
+                onClick={() => setShowStamp((v) => !v)}
+                className={`px-2.5 py-1.5 font-semibold text-xs rounded-lg transition-colors inline-flex items-center gap-1.5 border cursor-pointer ${
+                  showStamp
+                    ? 'bg-sky-500/20 text-sky-200 border-sky-400/40 hover:bg-sky-500/30'
+                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                }`}
+                title="Afficher ou masquer le cachet et la signature sur ce bon de livraison"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{showStamp ? 'Cachet activé' : 'Sans cachet'}</span>
+              </button>
+            )}
             <button
               onClick={handleDownloadPdf}
               disabled={isDownloadingPdf}
@@ -234,11 +250,18 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
               </div>
               <div className="border-b border-neutral-300 w-52" />
             </div>
-            <div className="space-y-12 sm:text-right flex flex-col sm:items-end">
+            <div className={`${showStamp && companyInfo.stampUrl ? 'space-y-2' : 'space-y-12'} sm:text-right flex flex-col sm:items-end`}>
               <div>
                 <span className="font-semibold text-[#111111] block">Visa Sortie Magasin {companyInfo.name || 'WKRLI'}</span>
                 <span className="text-[11px] text-neutral-500">{sale.userName} · Magasinier</span>
               </div>
+              {showStamp && companyInfo.stampUrl && (
+                <img
+                  src={companyInfo.stampUrl}
+                  alt={`Cachet et signature ${companyInfo.name || 'WKRLI'}`}
+                  className="h-24 sm:h-28 w-auto object-contain mix-blend-multiply select-none pointer-events-none -mb-3"
+                />
+              )}
               <div className="border-b border-neutral-300 w-52" />
             </div>
           </div>

@@ -17,6 +17,7 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
 }) => {
   const { companyInfo } = useStock();
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [showStamp, setShowStamp] = useState(true);
 
   if (!order) return null;
 
@@ -46,6 +47,21 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {companyInfo.stampUrl && (
+              <button
+                type="button"
+                onClick={() => setShowStamp((v) => !v)}
+                className={`px-2.5 py-1.5 font-semibold text-xs rounded-lg transition-colors inline-flex items-center gap-1.5 border cursor-pointer ${
+                  showStamp
+                    ? 'bg-sky-500/20 text-sky-200 border-sky-400/40 hover:bg-sky-500/30'
+                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                }`}
+                title="Afficher ou masquer le cachet et la signature sur ce bon de commande"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{showStamp ? 'Cachet activé' : 'Sans cachet'}</span>
+              </button>
+            )}
             <button
               onClick={handlePrint}
               className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded-lg transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
@@ -249,11 +265,18 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
               </div>
               <div className="border-b border-neutral-300 w-52" />
             </div>
-            <div className="space-y-12 sm:text-right flex flex-col sm:items-end">
+            <div className={`${showStamp && companyInfo.stampUrl ? 'space-y-2' : 'space-y-12'} sm:text-right flex flex-col sm:items-end`}>
               <div>
                 <span className="font-semibold text-[#111111] block">Approvisionnements — {companyInfo.name}</span>
                 <span className="text-[11px] text-neutral-500">{order.createdByName} · Direction Logistique</span>
               </div>
+              {showStamp && companyInfo.stampUrl && (
+                <img
+                  src={companyInfo.stampUrl}
+                  alt={`Cachet et signature ${companyInfo.name}`}
+                  className="h-24 sm:h-28 w-auto object-contain mix-blend-multiply select-none pointer-events-none -mb-3"
+                />
+              )}
               <div className="border-b border-neutral-300 w-52" />
             </div>
           </div>

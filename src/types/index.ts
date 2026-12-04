@@ -34,6 +34,7 @@ export interface CompanyInfo {
   bankInfo: string;      // Coordonnées bancaires / Wave / Orange Money sur factures
   invoiceFooter: string; // Mentions légales et conditions au bas des factures et reçus
   logoUrl?: string;      // Logo optionnel (dataURI ou URL)
+  stampUrl?: string;     // Cachet et signature de l'entreprise (dataURI ou chemin local)
   currency: string;      // Devise par défaut (ex: FCFA)
   loyaltyPolicy?: LoyaltyPolicyConfig; // Politique clientèle, paliers, remises, RFA & relances
   updatedAt?: string;
@@ -288,6 +289,7 @@ export type PaymentMethod =
   | 'ORANGE_MONEY'
   | 'VIREMENT'
   | 'CARTE'
+  | 'DIRECTION'
   | 'CREDIT';
 
 export interface CustomerDebtAdjustment {
@@ -401,8 +403,12 @@ export interface PaymentRecord {
   amount: number; // En FCFA
   userId: string;
   userName: string;
-  reference?: string; // N° transaction Wave / Orange Money / Chèque
+  reference?: string; // N° transaction Wave / Orange Money / Chèque / Note Direction
   notes?: string;
+  directionConfirmationStatus?: 'PENDING' | 'CONFIRMED'; // Validation par la Direction (Option B)
+  directionConfirmedAt?: string;
+  directionConfirmedBy?: string;
+  directionConfirmedByName?: string;
 }
 
 export interface Sale {

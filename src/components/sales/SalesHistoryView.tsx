@@ -71,6 +71,7 @@ export const SalesHistoryView: React.FC = () => {
     cancelOrRefundSale,
     deleteSale,
     updateSale,
+    confirmDirectionPayment,
     processSaleReturn,
     getStockForArticleAndWarehouse,
     getTotalStockForArticle,
@@ -976,29 +977,70 @@ export const SalesHistoryView: React.FC = () => {
 
                       {/* Payment Status */}
                       <td className="py-2.5 px-2 text-center">
-                        {isCancelled ? (
-                          <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200 text-slate-700">
-                            Annulée
-                          </span>
-                        ) : sale.status === 'REFUNDED' ? (
-                          <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800">
-                            {returnBreakdown.avoirAmount > 0 && returnBreakdown.reimbursedAmount === 0
-                              ? 'Avoir'
-                              : 'Remb.'}
-                          </span>
-                        ) : isPaid ? (
-                          <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
-                            Payé
-                          </span>
-                        ) : isPartial ? (
-                          <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">
-                            Partiel
-                          </span>
-                        ) : (
-                          <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800">
-                            Crédit
-                          </span>
-                        )}
+                        <div className="flex flex-col items-center gap-1">
+                          {isCancelled ? (
+                            <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200 text-slate-700">
+                              Annulée
+                            </span>
+                          ) : sale.status === 'REFUNDED' ? (
+                            <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800">
+                              {returnBreakdown.avoirAmount > 0 && returnBreakdown.reimbursedAmount === 0
+                                ? 'Avoir'
+                                : 'Remb.'}
+                            </span>
+                          ) : isPaid ? (
+                            <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
+                              Payé
+                            </span>
+                          ) : isPartial ? (
+                            <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">
+                              Partiel
+                            </span>
+                          ) : (
+                            <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800">
+                              Crédit
+                            </span>
+                          )}
+                          {(() => {
+                            const dirPayments = payments.filter(
+                              (p) => p.saleId === sale.id && p.method === 'DIRECTION'
+                            );
+                            if (dirPayments.length === 0) return null;
+                            const pendingDir = dirPayments.filter(
+                              (p) => p.directionConfirmationStatus !== 'CONFIRMED'
+                            );
+                            if (pendingDir.length > 0) {
+                              return currentUser.role === 'ADMIN' ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    pendingDir.forEach((dp) => confirmDirectionPayment(dp.id));
+                                  }}
+                                  className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                                  title="Cliquer pour confirmer la réception Direction / Boss"
+                                >
+                                  ✓ Confirmer Boss
+                                </button>
+                              ) : (
+                                <span
+                                  className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-100 text-amber-900 border border-amber-300"
+                                  title="Encaissement direct Direction en attente de confirmation"
+                                >
+                                  ⏳ À conf. Boss
+                                </span>
+                              );
+                            }
+                            return (
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-indigo-100 text-indigo-800"
+                                title="Encaissement direct confirmé par la Direction"
+                              >
+                                ✓ Boss
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </td>
 
                       {/* Actions via Options Menu */}
@@ -1743,6 +1785,7 @@ export const SalesHistoryView: React.FC = () => {
                         <option value="ORANGE_MONEY">Orange Money</option>
                         <option value="VIREMENT">Virement bancaire</option>
                         <option value="CARTE">Carte bancaire (TPE)</option>
+                        <option value="DIRECTION">Direction / Boss (Hors caisse)</option>
                       </select>
                     </div>
                   </div>

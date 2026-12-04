@@ -29,6 +29,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
   const { companyInfo } = useStock();
   const [printPaperSize, setPrintPaperSize] = useState<'A4' | 'TICKET'>('A4');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [showStamp, setShowStamp] = useState<boolean>(true);
 
   if (!quote) return null;
 
@@ -97,6 +98,22 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                 Format Ticket 80mm
               </button>
             </div>
+
+            {companyInfo.stampUrl && printPaperSize === 'A4' && (
+              <button
+                type="button"
+                onClick={() => setShowStamp((prev) => !prev)}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                  showStamp
+                    ? 'bg-slate-800 text-amber-300 border-amber-400/50 hover:bg-slate-700'
+                    : 'bg-slate-800/50 text-slate-400 border-slate-700 hover:text-white'
+                }`}
+                title="Afficher ou masquer le cachet et la signature sur ce devis"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{showStamp ? 'Cachet activé' : 'Sans cachet'}</span>
+              </button>
+            )}
 
             <button
               onClick={handlePrint}
@@ -334,18 +351,29 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                     </div>
 
                     {/* 5. Signatures légères */}
-                    <div className="mt-14 grid grid-cols-2 gap-12 text-[12.5px] text-neutral-500">
+                    <div className="mt-12 grid grid-cols-2 gap-12 text-[12.5px] text-neutral-500 items-end">
                       <div className="space-y-12">
                         <div className="font-medium text-neutral-700">
                           Bon pour accord (Client)
                         </div>
                         <div className="border-b border-neutral-300 w-48" />
                       </div>
-                      <div className="space-y-12 sm:text-right flex flex-col sm:items-end">
+                      <div className="sm:text-right flex flex-col sm:items-end">
                         <div className="font-medium text-neutral-700">
                           Pour {companyInfo.name}
                         </div>
-                        <div className="border-b border-neutral-300 w-48" />
+                        {showStamp && companyInfo.stampUrl ? (
+                          <div className="relative mt-2 flex flex-col sm:items-end">
+                            <img
+                              src={companyInfo.stampUrl}
+                              alt={`Cachet et signature ${companyInfo.name}`}
+                              className="h-28 sm:h-32 w-auto object-contain mix-blend-multiply select-none pointer-events-none -mb-3"
+                            />
+                            <div className="border-b border-neutral-300 w-48" />
+                          </div>
+                        ) : (
+                          <div className="mt-12 border-b border-neutral-300 w-48" />
+                        )}
                       </div>
                     </div>
                   </div>

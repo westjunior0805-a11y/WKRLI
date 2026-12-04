@@ -20,6 +20,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
   const { getWarehouseById, companyInfo, sales, payments } = useStock();
 
   const [isDownloadingPdf, setIsDownloadingPdf] = React.useState(false);
+  const [showStamp, setShowStamp] = React.useState(true);
 
   if (!payment) return null;
 
@@ -53,6 +54,21 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {companyInfo.stampUrl && (
+              <button
+                type="button"
+                onClick={() => setShowStamp((v) => !v)}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 border cursor-pointer ${
+                  showStamp
+                    ? 'bg-sky-500/20 text-sky-200 border-sky-400/40 hover:bg-sky-500/30'
+                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                }`}
+                title="Afficher ou masquer le cachet et la signature sur ce reçu"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{showStamp ? 'Cachet' : 'Sans cachet'}</span>
+              </button>
+            )}
             <button
               onClick={handlePrint}
               className="px-3 py-1.5 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
@@ -127,7 +143,11 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
               </div>
               <div className="text-right">
                 <span className="text-slate-400 block text-[10px] uppercase">Mode de Paiement</span>
-                <span className="font-semibold text-slate-800 uppercase">{payment.method}</span>
+                <span className="font-semibold text-slate-800 uppercase">
+                  {payment.method === 'DIRECTION'
+                    ? 'Direction / Boss (Hors caisse)'
+                    : payment.method.replace('_', ' ')}
+                </span>
                 {payment.reference && (
                   <span className="block font-mono text-[10px] text-slate-500">Réf : {payment.reference}</span>
                 )}
@@ -179,12 +199,19 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
 
             {/* Signatures & Stamp */}
             <div className="pt-6 border-t border-slate-200 grid grid-cols-2 gap-4 text-center text-[10px] text-slate-500">
-              <div className="border border-dashed border-slate-300 rounded p-4 h-24 flex flex-col justify-between">
+              <div className="border border-dashed border-slate-300 rounded p-3 min-h-[116px] flex flex-col justify-between">
                 <span>Signature du Client</span>
                 <span className="text-[9px] text-slate-400 italic">Pour accord et accusé de versement</span>
               </div>
-              <div className="border border-dashed border-slate-300 rounded p-4 h-24 flex flex-col justify-between">
-                <span>Cachet & Opérateur Caissier</span>
+              <div className="border border-dashed border-slate-300 rounded p-3 min-h-[116px] flex flex-col justify-between items-center">
+                <span>Cachet &amp; Opérateur Caissier</span>
+                {showStamp && companyInfo.stampUrl && (
+                  <img
+                    src={companyInfo.stampUrl}
+                    alt={`Cachet et signature ${companyInfo.name || 'WKRLI'}`}
+                    className="h-16 w-auto object-contain mix-blend-multiply select-none pointer-events-none my-0.5"
+                  />
+                )}
                 <span className="font-semibold text-slate-800">{payment.userName}</span>
               </div>
             </div>

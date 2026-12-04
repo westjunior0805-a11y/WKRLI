@@ -37,6 +37,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const { getWarehouseById, articles, companyInfo, payments, customers, sales } = useStock();
   const [format, setFormat] = useState<'THERMAL' | 'A4' | 'BL'>(initialFormat);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [showStamp, setShowStamp] = useState<boolean>(true);
 
   const saleCreditMap = useMemo(
     () => computeEffectiveSaleCreditMap(customers, sales, payments),
@@ -62,6 +63,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         return 'Virement';
       case 'CHEQUE':
         return 'Chèque';
+      case 'DIRECTION':
+        return 'Direction / Boss (Hors caisse)';
       case 'CREDIT':
         return 'Crédit';
       default:
@@ -143,6 +146,21 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {companyInfo.stampUrl && format !== 'THERMAL' && (
+              <button
+                type="button"
+                onClick={() => setShowStamp((prev) => !prev)}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                  showStamp
+                    ? 'bg-slate-800 text-amber-300 border-amber-400/50 hover:bg-slate-700'
+                    : 'bg-slate-800/50 text-slate-400 border-slate-700 hover:text-white'
+                }`}
+                title="Afficher ou masquer le cachet et la signature sur ce document"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{showStamp ? 'Cachet activé' : 'Sans cachet'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDownloadPdf}
@@ -478,16 +496,27 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     </div>
 
                     {/* 5. Zone signatures légère et ouverte */}
-                    <div className="mt-14 grid grid-cols-2 gap-12 text-[12.5px] text-neutral-500">
+                    <div className="mt-12 grid grid-cols-2 gap-12 text-[12.5px] text-neutral-500 items-end">
                       <div className="space-y-12">
                         <div className="font-medium text-neutral-700">Signature du client</div>
                         <div className="border-b border-neutral-300 w-48" />
                       </div>
-                      <div className="space-y-12 sm:text-right flex flex-col sm:items-end">
+                      <div className="sm:text-right flex flex-col sm:items-end">
                         <div className="font-medium text-neutral-700">
                           Cachet &amp; signature ({companyInfo.name})
                         </div>
-                        <div className="border-b border-neutral-300 w-48" />
+                        {showStamp && companyInfo.stampUrl ? (
+                          <div className="relative mt-2 flex flex-col sm:items-end">
+                            <img
+                              src={companyInfo.stampUrl}
+                              alt={`Cachet et signature ${companyInfo.name}`}
+                              className="h-28 sm:h-32 w-auto object-contain mix-blend-multiply select-none pointer-events-none -mb-3"
+                            />
+                            <div className="border-b border-neutral-300 w-48" />
+                          </div>
+                        ) : (
+                          <div className="mt-12 border-b border-neutral-300 w-48" />
+                        )}
                       </div>
                     </div>
                   </div>
@@ -687,11 +716,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               {/* BL Signature Boxes */}
               {format === 'BL' && (
                 <div className="pt-4 pb-2 border-b-2 border-black grid grid-cols-2 gap-3 text-[11px]">
-                  <div className="border-2 border-black rounded p-2 h-20 flex flex-col justify-between">
+                  <div className="border-2 border-black rounded p-2 min-h-[88px] flex flex-col justify-between items-start">
                     <span className="font-black text-black uppercase">Magasin / Sortie :</span>
-                    <span className="text-black font-bold text-[10px]">Visa & Date</span>
+                    {showStamp && companyInfo.stampUrl ? (
+                      <img
+                        src={companyInfo.stampUrl}
+                        alt={`Cachet ${companyInfo.name}`}
+                        className="h-16 w-auto object-contain mix-blend-multiply self-center my-0.5"
+                      />
+                    ) : (
+                      <span className="text-black font-bold text-[10px]">Visa & Date</span>
+                    )}
                   </div>
-                  <div className="border-2 border-black rounded p-2 h-20 flex flex-col justify-between">
+                  <div className="border-2 border-black rounded p-2 min-h-[88px] flex flex-col justify-between">
                     <span className="font-black text-black uppercase">Réception Client :</span>
                     <span className="text-black font-bold text-[10px]">Nom, Date & Signature</span>
                   </div>

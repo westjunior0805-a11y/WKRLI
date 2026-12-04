@@ -138,7 +138,11 @@
         "method": { "type": "string", "maxLength": 50 },
         "amount": { "type": "number" },
         "userId": { "type": "string", "maxLength": 128 },
-        "userName": { "type": "string", "maxLength": 120 }
+        "userName": { "type": "string", "maxLength": 120 },
+        "directionConfirmationStatus": { "type": "string", "enum": ["PENDING", "CONFIRMED"] },
+        "directionConfirmedAt": { "type": "string", "maxLength": 64 },
+        "directionConfirmedBy": { "type": "string", "maxLength": 128 },
+        "directionConfirmedByName": { "type": "string", "maxLength": 120 }
       },
       "required": ["id", "date", "warehouseId", "method", "amount", "userId"]
     },
@@ -284,6 +288,7 @@
         "ninea": { "type": "string", "maxLength": 100 },
         "rc": { "type": "string", "maxLength": 100 },
         "currency": { "type": "string", "maxLength": 20 },
+        "stampUrl": { "type": "string" },
         "loyaltyPolicy": { "type": "object", "description": "Customer loyalty tiers, discounts, RFA, credit guardrails and follow-up thresholds" }
       },
       "required": ["name", "currency"]

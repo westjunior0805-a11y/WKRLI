@@ -366,7 +366,7 @@ export async function downloadElementAsPdf(
     const canvas = await toCanvas(clone, {
       width: finalWidth,
       height: finalHeight,
-      pixelRatio: isTicket ? 3 : 2,
+      pixelRatio: isTicket ? 3 : 2.5,
       backgroundColor: '#ffffff',
       cacheBust: false,
       skipFonts: true,

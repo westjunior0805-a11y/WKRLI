@@ -42,6 +42,7 @@ type CashSortField =
 export const CashRegisterView: React.FC = () => {
   const {
     sales,
+    payments,
     cashSessions,
     cashMovements,
     openCashSession,
@@ -270,10 +271,21 @@ export const CashRegisterView: React.FC = () => {
       return currentOpenSession?.id;
     };
 
+    const directionPaidBySaleId = new Map<string, number>();
+    for (const p of payments) {
+      if (p.saleId && p.method === 'DIRECTION') {
+        directionPaidBySaleId.set(
+          p.saleId,
+          (directionPaidBySaleId.get(p.saleId) || 0) + (Number(p.amount) || 0)
+        );
+      }
+    }
+
     const missingList: { sale: (typeof sales)[number]; missingAmount: number }[] = [];
     for (const s of sales) {
       if (s.status === 'CANCELLED' || s.status === 'REFUNDED') continue;
-      const paid = Number(s.totalPaid) || 0;
+      const directionPaid = directionPaidBySaleId.get(s.id) || 0;
+      const paid = Math.max(0, (Number(s.totalPaid) || 0) - directionPaid);
       if (paid <= 0) continue;
 
       const recordedIn = Math.max(
@@ -295,7 +307,7 @@ export const CashRegisterView: React.FC = () => {
     }
 
     return missingList.sort((a, b) => new Date(a.sale.date).getTime() - new Date(b.sale.date).getTime());
-  }, [sales, cashMovements, cashSessions, targetSession, currentOpenSession]);
+  }, [sales, payments, cashMovements, cashSessions, targetSession, currentOpenSession]);
 
   const handleSyncMissingSale = (saleId: string) => {
     if (!targetSession) return;
