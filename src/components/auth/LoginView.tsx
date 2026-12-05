@@ -40,6 +40,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
   // Operator PIN verification state
   const [selectedOperator, setSelectedOperator] = useState<UserProfile | null>(null);
   const [pinInput, setPinInput] = useState('');
+  const [rememberDevice, setRememberDevice] = useState(false);
 
   const companyName =
     companyInfo?.name && !companyInfo.name.toUpperCase().includes('EQUIPSTOCK')
@@ -58,9 +59,15 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
 
     try {
       if (isRegisterMode) {
-        await registerWithEmail(nameInput || emailInput.split('@')[0], emailInput, passwordInput);
+        await registerWithEmail(
+          nameInput || emailInput.split('@')[0],
+          emailInput,
+          passwordInput,
+          'MAGASINIER',
+          rememberDevice
+        );
       } else {
-        await loginWithEmail(emailInput, passwordInput);
+        await loginWithEmail(emailInput, passwordInput, rememberDevice);
       }
       onSuccess();
     } catch (err: any) {
@@ -75,7 +82,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
     if (!selectedOperator) return;
     setErrorMessage(null);
 
-    const res = authenticateOperator(selectedOperator.id, pinInput);
+    const res = authenticateOperator(selectedOperator.id, pinInput, rememberDevice);
     if (!res.success) {
       setErrorMessage(res.error || 'Code PIN invalide.');
       setPinInput('');
@@ -273,6 +280,23 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
                     )}
                   </div>
 
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-md bg-[#F8F7F4] border border-[#E5E5E5] cursor-pointer select-none hover:border-[#FFCD11] transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={rememberDevice}
+                      onChange={(e) => setRememberDevice(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-[#CFCFCF] accent-[#111111] cursor-pointer shrink-0"
+                    />
+                    <span className="leading-tight">
+                      <span className="block text-xs font-semibold text-[#1B1B1B]">
+                        Rester connecté sur cet appareil (30 jours)
+                      </span>
+                      <span className="block text-[11px] text-[#1B1B1B]/55 mt-0.5">
+                        Laissez décoché sur un ordinateur partagé en boutique.
+                      </span>
+                    </span>
+                  </label>
+
                   <button
                     type="submit"
                     className="w-full py-2.5 px-4 bg-[#FFCD11] hover:bg-[#E5B700] text-[#111111] font-semibold text-xs sm:text-sm rounded transition-all flex items-center justify-center gap-2 cursor-pointer"
@@ -346,6 +370,23 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
                   </button>
                 </div>
               </div>
+
+              <label className="flex items-start gap-2.5 p-2.5 rounded-md bg-[#F8F7F4] border border-[#E5E5E5] cursor-pointer select-none hover:border-[#FFCD11] transition-colors">
+                <input
+                  type="checkbox"
+                  checked={rememberDevice}
+                  onChange={(e) => setRememberDevice(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[#CFCFCF] accent-[#111111] cursor-pointer shrink-0"
+                />
+                <span className="leading-tight">
+                  <span className="block text-xs font-semibold text-[#1B1B1B]">
+                    Rester connecté sur cet appareil (30 jours)
+                  </span>
+                  <span className="block text-[11px] text-[#1B1B1B]/55 mt-0.5">
+                    Laissez décoché sur un ordinateur partagé en boutique.
+                  </span>
+                </span>
+              </label>
 
               <button
                 type="submit"

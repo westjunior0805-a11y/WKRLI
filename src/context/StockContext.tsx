@@ -186,7 +186,7 @@ interface StockContextType {
   users: UserProfile[];
   firebaseUser: FirebaseUser | null;
   isAuthenticated: boolean;
-  authenticateOperator: (userId: string, pinCode: string) => { success: boolean; error?: string };
+  authenticateOperator: (userId: string, pinCode: string, rememberDevice?: boolean) => { success: boolean; error?: string };
   lockSession: () => void;
   addUser: (userData: Omit<UserProfile, 'id' | 'createdAt'>) => Promise<{ success: boolean; user?: UserProfile; error?: string }>;
   updateUser: (userId: string, updates: Partial<UserProfile>) => Promise<{ success: boolean; error?: string }>;
@@ -202,8 +202,8 @@ interface StockContextType {
   updateLoyaltyPolicy: (updates: Partial<LoyaltyPolicyConfig>) => void;
   resetLoyaltyPolicy: () => void;
   loginWithGoogle: () => Promise<void>;
-  loginWithEmail: (email: string, pass: string) => Promise<void>;
-  registerWithEmail: (name: string, email: string, pass: string, role?: UserRole) => Promise<void>;
+  loginWithEmail: (email: string, pass: string, rememberDevice?: boolean) => Promise<void>;
+  registerWithEmail: (name: string, email: string, pass: string, role?: UserRole, rememberDevice?: boolean) => Promise<void>;
   logout: () => Promise<void>;
 
   // Selected warehouse filter in UI (null = all warehouses)
@@ -1565,14 +1565,73 @@ const mergeStocks = (localStocks: WarehouseStock[], remoteStocks: WarehouseStock
   return Array.from(map.values());
 };
 
+const SESSION_ACTIVE_KEY = 'equipstock_v3_session_active';
+const REMEMBERED_SESSION_KEY = 'equipstock_v3_remembered_session';
+const REMEMBERED_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 jours
+
+interface RememberedSessionRecord {
+  active: boolean;
+  userId: string;
+  expiresAt: number;
+}
+
+const readRememberedSession = (): RememberedSessionRecord | null => {
+  try {
+    const raw = localStorage.getItem(REMEMBERED_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      parsed.active === true &&
+      typeof parsed.userId === 'string' &&
+      parsed.userId.length > 0 &&
+      typeof parsed.expiresAt === 'number' &&
+      parsed.expiresAt > Date.now()
+    ) {
+      return parsed as RememberedSessionRecord;
+    }
+    localStorage.removeItem(REMEMBERED_SESSION_KEY);
+    return null;
+  } catch {
+    try {
+      localStorage.removeItem(REMEMBERED_SESSION_KEY);
+    } catch {}
+    return null;
+  }
+};
+
+const persistActiveSession = (userId: string, rememberDevice: boolean) => {
+  if (rememberDevice) {
+    const record: RememberedSessionRecord = {
+      active: true,
+      userId,
+      expiresAt: Date.now() + REMEMBERED_SESSION_TTL_MS,
+    };
+    try {
+      localStorage.setItem(REMEMBERED_SESSION_KEY, JSON.stringify(record));
+      sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+    } catch {
+      // Fallback to tab-only session if localStorage is unavailable
+      sessionStorage.setItem(SESSION_ACTIVE_KEY, 'true');
+    }
+  } else {
+    sessionStorage.setItem(SESSION_ACTIVE_KEY, 'true');
+    try {
+      localStorage.removeItem(REMEMBERED_SESSION_KEY);
+    } catch {}
+  }
+};
+
+const clearActiveSession = () => {
+  sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+  try {
+    localStorage.removeItem(REMEMBERED_SESSION_KEY);
+  } catch {}
+};
+
 export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Real Firebase Auth user state
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-
-  // Explicit authenticated session flag (requires Google Auth, Email Auth, or valid Operator PIN)
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return sessionStorage.getItem('equipstock_v3_session_active') === 'true';
-  });
 
   // Users directory state (synced with Firestore and localStorage)
   const [users, setUsers] = useState<UserProfile[]>(() => {
@@ -1582,8 +1641,36 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Current active operator / user profile
   const [currentUser, setCurrentUser] = useState<UserProfile>(() => {
+    const remembered = readRememberedSession();
+    if (remembered) {
+      try {
+        const savedUsersRaw = localStorage.getItem(STORAGE_KEY_PREFIX + 'users');
+        const userList: UserProfile[] = savedUsersRaw ? sanitizeUniqueList(JSON.parse(savedUsersRaw)) : INITIAL_USERS;
+        const matched = userList.find((u) => u.id === remembered.userId && u.isActive !== false);
+        if (matched) return matched;
+      } catch {}
+    }
     const saved = localStorage.getItem(STORAGE_KEY_PREFIX + 'user');
     return saved ? JSON.parse(saved) : INITIAL_USERS[0];
+  });
+
+  // Explicit authenticated session flag (tab-only sessionStorage OR opt-in 30-day remembered device session)
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    if (sessionStorage.getItem(SESSION_ACTIVE_KEY) === 'true') {
+      return true;
+    }
+    const remembered = readRememberedSession();
+    if (!remembered) return false;
+    try {
+      const savedUsersRaw = localStorage.getItem(STORAGE_KEY_PREFIX + 'users');
+      const userList: UserProfile[] = savedUsersRaw ? sanitizeUniqueList(JSON.parse(savedUsersRaw)) : INITIAL_USERS;
+      const matched = userList.find((u) => u.id === remembered.userId && u.isActive !== false);
+      if (matched) return true;
+      clearActiveSession();
+      return false;
+    } catch {
+      return false;
+    }
   });
 
   // Company Information state (persisted in localStorage, IndexedDB, and Firestore)
@@ -1924,6 +2011,41 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     safeSetLocalStorage('user', currentUser);
   }, [currentUser]);
+
+  // Revoke session automatically if account is disabled/deleted remotely or remembered session expires
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    if (users.length > 0) {
+      const matched = users.find((u) => u.id === currentUser.id);
+      if (!matched || matched.isActive === false) {
+        clearActiveSession();
+        setIsAuthenticated(false);
+      }
+    }
+  }, [users, currentUser.id, isAuthenticated]);
+
+  // Synchronize manual logout/lock across open tabs and verify remembered session expiration on focus
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === REMEMBERED_SESSION_KEY && e.newValue === null) {
+        sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+        setIsAuthenticated(false);
+      }
+    };
+    const handleFocusCheck = () => {
+      if (!isAuthenticated) return;
+      if (sessionStorage.getItem(SESSION_ACTIVE_KEY) === 'true') return;
+      if (!readRememberedSession()) {
+        setIsAuthenticated(false);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('focus', handleFocusCheck);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', handleFocusCheck);
+    };
+  }, [isAuthenticated]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -12137,7 +12259,11 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return allowedRolesOrPerm.includes(currentUser.role);
   };
 
-  const authenticateOperator = (userId: string, pinCode: string): { success: boolean; error?: string } => {
+  const authenticateOperator = (
+    userId: string,
+    pinCode: string,
+    rememberDevice: boolean = false
+  ): { success: boolean; error?: string } => {
     const targetUser = users.find((u) => u.id === userId);
     if (!targetUser) {
       return { success: false, error: 'Profil opérateur introuvable.' };
@@ -12159,20 +12285,20 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setSelectedWarehouseId(updatedUser.assignedWarehouseId);
     }
     setIsAuthenticated(true);
-    sessionStorage.setItem('equipstock_v3_session_active', 'true');
+    persistActiveSession(updatedUser.id, rememberDevice);
     return { success: true };
   };
 
   const lockSession = () => {
     setIsAuthenticated(false);
-    sessionStorage.removeItem('equipstock_v3_session_active');
+    clearActiveSession();
   };
 
   const loginWithGoogle = async () => {
     throw new Error('Connexion Cloud désactivée. Veuillez utiliser votre Code PIN Opérateur ou vos identifiants locaux.');
   };
 
-  const loginWithEmail = async (email: string, pass: string) => {
+  const loginWithEmail = async (email: string, pass: string, rememberDevice: boolean = false) => {
     const cleanEmail = email.trim().toLowerCase();
     const matched = users.find((u) => u.email.toLowerCase() === cleanEmail);
     if (!matched) {
@@ -12195,10 +12321,16 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setSelectedWarehouseId(updatedUser.assignedWarehouseId);
     }
     setIsAuthenticated(true);
-    sessionStorage.setItem('equipstock_v3_session_active', 'true');
+    persistActiveSession(updatedUser.id, rememberDevice);
   };
 
-  const registerWithEmail = async (name: string, email: string, pass: string, role: UserRole = 'MAGASINIER') => {
+  const registerWithEmail = async (
+    name: string,
+    email: string,
+    pass: string,
+    role: UserRole = 'MAGASINIER',
+    rememberDevice: boolean = false
+  ) => {
     const cleanEmail = email.trim().toLowerCase();
     const isSuperAdmin = cleanEmail === 'westjunior0805@gmail.com';
     const res = await addUser({
@@ -12214,13 +12346,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     setCurrentUser(res.user);
     setIsAuthenticated(true);
-    sessionStorage.setItem('equipstock_v3_session_active', 'true');
+    persistActiveSession(res.user.id, rememberDevice);
   };
 
   const logout = async () => {
     setFirebaseUser(null);
     setIsAuthenticated(false);
-    sessionStorage.removeItem('equipstock_v3_session_active');
+    clearActiveSession();
   };
 
   const loadDataFromCloud = (cloudData: any) => {
