@@ -57,6 +57,7 @@ import {
   Layers,
   ShoppingBag,
   Wrench,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { ReceiptModal } from './ReceiptModal';
 import { QuotePrintModal } from '../quotes/QuotePrintModal';
@@ -189,7 +190,12 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     loyaltyPolicy,
     users,
     getTotalStockForArticle,
+    getStockForArticleAndWarehouse,
     getActiveOrderForArticle,
+    boutiqueWarehouseId,
+    getBoutiqueMinThreshold,
+    replenishmentQueue,
+    addToReplenishmentQueue,
     recordSale,
     createQuote,
     updateArticle,
@@ -335,6 +341,29 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
   const [completedSale, setCompletedSale] = useState<Sale | null>(null);
   const [createdQuoteForPrint, setCreatedQuoteForPrint] = useState<Quote | null>(null);
   const [receiptFormat] = useState<'THERMAL' | 'A4' | 'BL'>('A4');
+
+  // Post-sale boutique under-threshold replenishment proposal popup
+  interface PostSaleReplenishItem {
+    articleId: string;
+    mainReference: string;
+    designation: string;
+    brand: string;
+    unit: string;
+    postSaleBoutiqueStock: number;
+    boutiqueNorm: number;
+    missingQty: number;
+    otherDepots: Array<{ warehouseId: string; warehouseName: string; availableQty: number }>;
+    selected: boolean;
+    sourceWarehouseId: string;
+    quantity: number;
+    alreadyQueuedQty: number;
+  }
+  const [postSaleReplenishModal, setPostSaleReplenishModal] = useState<{
+    receiptNumber: string;
+    boutiqueWarehouseId: string;
+    boutiqueWarehouseName: string;
+    items: PostSaleReplenishItem[];
+  } | null>(null);
 
   // Price override modal state
   const [overrideItemIndex, setOverrideItemIndex] = useState<number | null>(null);
@@ -1703,14 +1732,123 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
         setErrorMessage(result.error || 'Erreur lors de la validation de la vente.');
         setIsSubmitting(false);
       } else if (result.sale) {
+        // Détecter les pièces vendues passées sous le seuil Boutique pour proposer le réapprovisionnement
+        const createdSale = result.sale;
+        const boutiqueWh =
+          warehouses.find((w) => w.id === boutiqueWarehouseId) || warehouses[0];
+        if (boutiqueWh && !isStockFrozen && !createdSale.isHistoricalFrozen) {
+          const otherWhs = warehouses.filter((w) => w.id !== boutiqueWh.id);
+          const deductedByArtAndWh = new Map<string, Map<string, number>>();
+          const soldMetaByArt = new Map<string, { brand: string }>();
+
+          for (const soldItem of createdSale.items) {
+            const whUsed = soldItem.sourceWarehouseId || createdSale.warehouseId;
+            let whMap = deductedByArtAndWh.get(soldItem.articleId);
+            if (!whMap) {
+              whMap = new Map<string, number>();
+              deductedByArtAndWh.set(soldItem.articleId, whMap);
+            }
+            whMap.set(whUsed, (whMap.get(whUsed) || 0) + (Number(soldItem.quantity) || 0));
+            if (!soldMetaByArt.has(soldItem.articleId)) {
+              soldMetaByArt.set(soldItem.articleId, { brand: soldItem.brand || '' });
+            }
+          }
+
+          const underThresholdItems: PostSaleReplenishItem[] = [];
+          deductedByArtAndWh.forEach((whDeductions, artId) => {
+            const articleObj = articles.find((a) => a.id === artId && a.status === 'active');
+            if (!articleObj) return;
+            const boutiqueNorm = getBoutiqueMinThreshold(articleObj, boutiqueWh.id);
+            if (boutiqueNorm <= 0) return;
+
+            const preSaleBoutiqueQty = getStockForArticleAndWarehouse(artId, boutiqueWh.id);
+            const deductedFromBoutique = whDeductions.get(boutiqueWh.id) || 0;
+            const postSaleBoutiqueStock = Math.max(0, preSaleBoutiqueQty - deductedFromBoutique);
+
+            if (postSaleBoutiqueStock < boutiqueNorm) {
+              const missingQty = Math.max(1, boutiqueNorm - postSaleBoutiqueStock);
+              const otherDepots = otherWhs
+                .map((wh) => {
+                  const preWhQty = getStockForArticleAndWarehouse(artId, wh.id);
+                  const deductedFromWh = whDeductions.get(wh.id) || 0;
+                  return {
+                    warehouseId: wh.id,
+                    warehouseName: wh.name,
+                    availableQty: Math.max(0, preWhQty - deductedFromWh),
+                  };
+                })
+                .sort((a, b) => b.availableQty - a.availableQty);
+
+              const bestDepot = otherDepots.find((d) => d.availableQty > 0);
+              const alreadyQueuedQty = replenishmentQueue
+                .filter((q) => q.targetWarehouseId === boutiqueWh.id && q.articleId === artId)
+                .reduce((sum, q) => sum + (Number(q.quantity) || 0), 0);
+
+              underThresholdItems.push({
+                articleId: articleObj.id,
+                mainReference: articleObj.mainReference,
+                designation: articleObj.designation,
+                brand: soldMetaByArt.get(artId)?.brand || articleObj.brand || '',
+                unit: articleObj.unit || 'Unité',
+                postSaleBoutiqueStock,
+                boutiqueNorm,
+                missingQty,
+                otherDepots,
+                selected: Boolean(bestDepot),
+                sourceWarehouseId: bestDepot?.warehouseId || otherDepots[0]?.warehouseId || '',
+                quantity: bestDepot
+                  ? Math.max(1, Math.min(missingQty, bestDepot.availableQty))
+                  : missingQty,
+                alreadyQueuedQty,
+              });
+            }
+          });
+
+          if (underThresholdItems.length > 0) {
+            setPostSaleReplenishModal({
+              receiptNumber: createdSale.receiptNumber,
+              boutiqueWarehouseId: boutiqueWh.id,
+              boutiqueWarehouseName: boutiqueWh.name,
+              items: underThresholdItems,
+            });
+          }
+        }
+
         // Rafraîchir immédiatement toute la page comme neuf (revient au grand div de recherche centré)
         resetSalePageAsNew();
         setIsSubmitting(false);
-        setCompletedSale(result.sale);
+        setCompletedSale(createdSale);
       }
     } catch (err: any) {
       setErrorMessage(err.message || 'Une erreur inattendue est survenue.');
       setIsSubmitting(false);
+    }
+  };
+
+  const handleConfirmPostSaleReplenish = () => {
+    if (!postSaleReplenishModal) return;
+    const entries = postSaleReplenishModal.items
+      .filter((it) => it.selected && it.sourceWarehouseId && it.quantity > 0)
+      .map((it) => ({
+        articleId: it.articleId,
+        sourceWarehouseId: it.sourceWarehouseId,
+        targetWarehouseId: postSaleReplenishModal.boutiqueWarehouseId,
+        quantity: it.quantity,
+        notes: `Sous-seuil boutique après vente ${postSaleReplenishModal.receiptNumber}`,
+      }));
+
+    if (entries.length === 0) {
+      setPostSaleReplenishModal(null);
+      return;
+    }
+
+    const res = addToReplenishmentQueue(entries);
+    const totalAffected = res.addedCount + res.updatedCount;
+    setPostSaleReplenishModal(null);
+    if (totalAffected > 0) {
+      setSuccessBanner(
+        `${totalAffected} pièce${totalAffected > 1 ? 's' : ''} ajoutée${totalAffected > 1 ? 's' : ''} à la liste de réapprovisionnement (${postSaleReplenishModal.boutiqueWarehouseName}).`
+      );
     }
   };
 
@@ -3906,6 +4044,273 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
           resetSalePageAsNew();
         }}
       />
+
+      {/* Post-Sale Under-Threshold Boutique Replenishment Proposal Popup */}
+      {postSaleReplenishModal && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in"
+          onClick={() => setPostSaleReplenishModal(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-[#E0E0E0] dark:border-slate-800 max-w-2xl w-full overflow-hidden my-4 flex flex-col max-h-[88vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-5 py-4 bg-[#111111] text-white flex items-center justify-between gap-3 border-b-2 border-[#FFCD11] shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded bg-[#FFCD11] text-[#111111] flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                    Alerte sous-seuil boutique — Réapprovisionnement
+                  </h3>
+                  <p className="text-[11px] text-white/75 truncate">
+                    {postSaleReplenishModal.items.length} pièce
+                    {postSaleReplenishModal.items.length > 1 ? 's' : ''} sous le seuil dans{' '}
+                    <strong>{postSaleReplenishModal.boutiqueWarehouseName}</strong> suite à la vente{' '}
+                    <span className="font-mono">{postSaleReplenishModal.receiptNumber}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPostSaleReplenishModal(null)}
+                className="p-1 text-white/70 hover:text-white cursor-pointer shrink-0"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 sm:p-5 space-y-3 overflow-y-auto flex-1 text-xs">
+              <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                Souhaitez-vous ajouter {postSaleReplenishModal.items.length > 1 ? 'ces pièces' : 'cette pièce'} à la{' '}
+                <strong>liste de réapprovisionnement boutique</strong> ?
+              </p>
+
+              <div className="space-y-2.5">
+                {postSaleReplenishModal.items.map((item, idx) => {
+                  const hasOtherDepotStock = item.otherDepots.some((d) => d.availableQty > 0);
+                  const selectedDepot = item.otherDepots.find(
+                    (d) => d.warehouseId === item.sourceWarehouseId
+                  );
+                  const maxForSelectedDepot = selectedDepot?.availableQty || 0;
+
+                  return (
+                    <div
+                      key={item.articleId}
+                      className={`p-3.5 rounded-lg border transition-colors space-y-2.5 ${
+                        item.selected
+                          ? 'bg-[#FFFDF2] border-[#E5C130] dark:bg-slate-800 dark:border-[#FFCD11]/50'
+                          : 'bg-slate-50 border-slate-200 dark:bg-slate-900 dark:border-slate-700 opacity-80'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <label className="flex items-start gap-2.5 cursor-pointer min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={item.selected}
+                            disabled={item.otherDepots.length === 0}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setPostSaleReplenishModal((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      items: prev.items.map((row, i) =>
+                                        i === idx ? { ...row, selected: checked } : row
+                                      ),
+                                    }
+                                  : null
+                              );
+                            }}
+                            className="mt-0.5 rounded text-[#7A5C00] focus:ring-[#FFCD11] cursor-pointer"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono font-bold text-[#111111] dark:text-white px-1.5 py-0.5 bg-[#FFF9DF] border border-[#E5C130] rounded text-[11px]">
+                                {item.mainReference}
+                              </span>
+                              {item.brand && (
+                                <span className="text-[10px] font-semibold text-slate-500">
+                                  {item.brand}
+                                </span>
+                              )}
+                              {item.alreadyQueuedQty > 0 && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800">
+                                  Déjà en liste ({item.alreadyQueuedQty})
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5 leading-snug">
+                              {item.designation}
+                            </div>
+                          </div>
+                        </label>
+
+                        {/* Boutique stock vs norm badge */}
+                        <div className="text-right shrink-0">
+                          <div
+                            className={`font-mono font-extrabold text-xs px-2 py-0.5 rounded ${
+                              item.postSaleBoutiqueStock === 0
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-amber-100 text-amber-900'
+                            }`}
+                          >
+                            Stock : {item.postSaleBoutiqueStock} / Seuil : {item.boutiqueNorm}
+                          </div>
+                          <div className="text-[10px] text-slate-500 mt-0.5">
+                            Manque : <strong className="font-mono">{item.missingQty}</strong> {item.unit}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Source depot & quantity controls */}
+                      {item.otherDepots.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end pt-2 border-t border-slate-200/70 dark:border-slate-700">
+                          <div className="sm:col-span-7">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Dépôt source pour le transfert
+                            </label>
+                            <select
+                              value={item.sourceWarehouseId}
+                              onChange={(e) => {
+                                const nextWhId = e.target.value;
+                                const depotObj = item.otherDepots.find(
+                                  (d) => d.warehouseId === nextWhId
+                                );
+                                const nextQty =
+                                  depotObj && depotObj.availableQty > 0
+                                    ? Math.max(1, Math.min(item.missingQty, depotObj.availableQty))
+                                    : item.quantity;
+                                setPostSaleReplenishModal((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        items: prev.items.map((row, i) =>
+                                          i === idx
+                                            ? { ...row, sourceWarehouseId: nextWhId, quantity: nextQty }
+                                            : row
+                                        ),
+                                      }
+                                    : null
+                                );
+                              }}
+                              className="w-full px-2.5 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800 focus:outline-none focus:border-[#FFCD11]"
+                            >
+                              {item.otherDepots.map((d) => (
+                                <option key={d.warehouseId} value={d.warehouseId}>
+                                  {d.warehouseName} — Dispo : {d.availableQty} {item.unit}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="sm:col-span-5 flex items-end gap-2">
+                            <div className="flex-1">
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Qté à réapprovisionner
+                              </label>
+                              <NumericInput
+                                min={1}
+                                max={maxForSelectedDepot > 0 ? maxForSelectedDepot : 9999}
+                                value={item.quantity}
+                                onChange={(val) => {
+                                  const clamped = Math.max(1, Math.floor(val || 1));
+                                  setPostSaleReplenishModal((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          items: prev.items.map((row, i) =>
+                                            i === idx ? { ...row, quantity: clamped } : row
+                                          ),
+                                        }
+                                      : null
+                                  );
+                                }}
+                                className="w-full px-2.5 py-1.5 text-center font-mono font-bold text-xs border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800 focus:outline-none focus:border-[#FFCD11]"
+                              />
+                            </div>
+                            {!hasOtherDepotStock && onOpenPurchaseOrder && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPostSaleReplenishModal(null);
+                                  setCompletedSale(null);
+                                  onOpenPurchaseOrder(item.articleId, item.brand || undefined);
+                                }}
+                                className="px-2.5 py-1.5 text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-white rounded cursor-pointer whitespace-nowrap"
+                                title="Aucun stock dans les autres dépôts : préparer une commande fournisseur"
+                              >
+                                Commander
+                              </button>
+                            )}
+                          </div>
+
+                          {!hasOtherDepotStock && (
+                            <div className="sm:col-span-12 text-[10px] text-rose-700 font-medium">
+                              Aucun stock disponible dans les autres dépôts — vous pouvez tout de même l&apos;ajouter à la liste ou lancer une commande fournisseur.
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span>Aucun autre dépôt configuré pour un transfert interne.</span>
+                          {onOpenPurchaseOrder && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPostSaleReplenishModal(null);
+                                setCompletedSale(null);
+                                onOpenPurchaseOrder(item.articleId, item.brand || undefined);
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-bold bg-slate-900 hover:bg-slate-800 text-white rounded cursor-pointer"
+                            >
+                              Commander fournisseur
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Footer */}
+            {(() => {
+              const selectedCount = postSaleReplenishModal.items.filter(
+                (it) => it.selected && it.sourceWarehouseId && it.quantity > 0
+              ).length;
+              return (
+                <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setPostSaleReplenishModal(null)}
+                    className="px-4 py-2 text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-100 font-semibold cursor-pointer"
+                  >
+                    Ignorer / Plus tard
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedCount === 0}
+                    onClick={handleConfirmPostSaleReplenish}
+                    className="px-4 py-2 bg-[#FFCD11] hover:bg-[#E5B700] disabled:opacity-50 disabled:cursor-not-allowed text-[#111111] font-bold rounded-lg shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    <span>
+                      Ajouter à la liste de réapprovisionnement
+                      {selectedCount > 0 ? ` (${selectedCount})` : ''}
+                    </span>
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
 
       {/* Saved Quote / Proforma Print Modal directly from POS */}
       <QuotePrintModal
