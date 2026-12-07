@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { SupplierOrder } from '../../types';
 import { useStock } from '../../context/StockContext';
+import { cleanBrandName } from '../../utils/articleHelpers';
 import { PackageCheck, X, AlertCircle, CheckCircle2, ShieldCheck, ArrowDownLeft } from 'lucide-react';
 import { NumericInput } from '../common/NumericInput';
 
@@ -37,7 +38,7 @@ export const ReceiveOrderModal: React.FC<ReceiveOrderModalProps> = ({
     order.items.forEach((item) => {
       const remaining = Math.max(0, item.quantityOrdered - item.quantityReceived);
       initialQty[item.id] = remaining; // default propose remaining
-      initialBrands[item.id] = item.brand || '';
+      initialBrands[item.id] = cleanBrandName(item.brand);
     });
     setReceivedInputs(initialQty);
     setReceivedBrands(initialBrands);
@@ -75,7 +76,7 @@ export const ReceiveOrderModal: React.FC<ReceiveOrderModalProps> = ({
       const itemsPayload = Object.entries(receivedInputs).map(([itemId, qty]) => ({
         itemId,
         quantityReceivedNow: qty,
-        brand: receivedBrands[itemId]?.trim() || undefined,
+        brand: cleanBrandName(receivedBrands[itemId] ?? ''),
       }));
 
       const res = receiveSupplierOrder({
@@ -175,14 +176,14 @@ export const ReceiveOrderModal: React.FC<ReceiveOrderModalProps> = ({
                         <input
                           type="text"
                           disabled={isFullyReceived}
-                          value={receivedBrands[item.id] ?? item.brand ?? ''}
+                          value={receivedBrands[item.id] ?? ''}
                           onChange={(e) =>
                             setReceivedBrands((prev) => ({
                               ...prev,
                               [item.id]: e.target.value,
                             }))
                           }
-                          placeholder="Marque..."
+                          placeholder="Sans marque (optionnel)"
                           className="w-full px-2 py-1 text-xs font-semibold border border-slate-200 rounded bg-white"
                         />
                       </td>

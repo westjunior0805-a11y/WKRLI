@@ -1422,18 +1422,10 @@ const reconcileWarehouseStock = (st: WarehouseStock): WarehouseStock => {
     namedSum += entry.qty;
   }
 
-  let droppedGhostPlaceholder = false;
   if (namedMap.size > 0) {
-    if (hadPlaceholderKey) {
-      if (namedSum > 0) {
-        // Real named brands already hold stock -> drop ghost placeholder key left by legacy edits
-        droppedGhostPlaceholder = true;
-      } else if (placeholderQty > 0) {
-        // All named brands are 0 -> preserve stock by migrating placeholder qty to primary named brand
-        const firstLabel = Array.from(namedMap.values())[0].label;
-        nextBd[firstLabel] = placeholderQty;
-        namedSum = placeholderQty;
-      }
+    if (hadPlaceholderKey && placeholderQty > 0) {
+      // Preserve explicit unbranded stock alongside named brands (never attribute it to a named brand)
+      nextBd[''] = placeholderQty;
     }
   } else if (hadPlaceholderKey) {
     nextBd[''] = placeholderQty;
@@ -1468,9 +1460,11 @@ const reconcileWarehouseStock = (st: WarehouseStock): WarehouseStock => {
     }
     bdSum = cleanQty;
   } else if (bdSum < cleanQty) {
-    // Distribute missing breakdown remainder to the first existing brand key so sum(nextBd) === cleanQty
+    // Distribute missing breakdown remainder to unbranded bucket if present, otherwise first existing key
     const diff = cleanQty - bdSum;
-    if (finalKeys.length > 0) {
+    if (Object.prototype.hasOwnProperty.call(nextBd, '')) {
+      nextBd[''] = (nextBd[''] || 0) + diff;
+    } else if (finalKeys.length > 0) {
       nextBd[finalKeys[0]] = (nextBd[finalKeys[0]] || 0) + diff;
     } else {
       nextBd[''] = diff;
@@ -3015,12 +3009,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   ): WarehouseStock[] => {
     const nowIso = new Date().toISOString();
     const art = articleByIdMap.get(articleId) || articles.find((a) => a.id === articleId);
-    const fallbackBrand = (
-      brand ||
-      art?.brand ||
-      art?.brandOffers?.[0]?.brand ||
-      ''
-    ).trim();
+    const fallbackBrand =
+      brand !== undefined
+        ? cleanBrandName(brand)
+        : cleanBrandName(art?.brand || art?.brandOffers?.[0]?.brand);
 
     const existingIndex = currentStocks.findIndex(
       (s) => s.articleId === articleId && s.warehouseId === warehouseId
@@ -4615,18 +4607,24 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const validatedItems: SaleItem[] = params.items.map((it) => {
       const art = articles.find((a) => a.id === it.articleId)!;
+      const hasExplicitBrand = it.brand !== undefined;
+      const cleanRequestedBrand = hasExplicitBrand ? cleanBrandName(it.brand) : undefined;
       let chosenBrandOffer = art.brandOffers?.find((bo) => bo.id === it.selectedBrandOfferId);
-      if (!chosenBrandOffer && it.brand && art.brandOffers && art.brandOffers.length > 0) {
-        const normTargetBrand = it.brand.toLowerCase().trim();
+      if (!chosenBrandOffer && hasExplicitBrand && art.brandOffers && art.brandOffers.length > 0) {
+        const normTargetBrand = cleanRequestedBrand!.toLowerCase();
         chosenBrandOffer = art.brandOffers.find(
-          (bo) => bo.brand.toLowerCase().trim() === normTargetBrand
+          (bo) => cleanBrandName(bo.brand).toLowerCase() === normTargetBrand
         );
       }
-      if (!chosenBrandOffer && !it.brand && art.brandOffers && art.brandOffers.length > 0) {
+      if (!chosenBrandOffer && !hasExplicitBrand && art.brandOffers && art.brandOffers.length > 0) {
         chosenBrandOffer = art.brandOffers.find((bo) => bo.isDefault) || art.brandOffers[0];
       }
 
-      const brandName = chosenBrandOffer ? chosenBrandOffer.brand : it.brand || art.brand;
+      const brandName = hasExplicitBrand
+        ? cleanRequestedBrand!
+        : chosenBrandOffer
+        ? cleanBrandName(chosenBrandOffer.brand)
+        : cleanBrandName(art.brand);
       const unitCost = chosenBrandOffer ? chosenBrandOffer.purchasePrice : art.purchasePrice;
       const catalogPrice = chosenBrandOffer ? chosenBrandOffer.salePrice : art.salePrice;
       const appliedPrice = it.unitPrice !== undefined && it.unitPrice >= 0 ? it.unitPrice : catalogPrice;
@@ -5388,7 +5386,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               cleanBrandName(old.brand).toLowerCase() === cleanBrandName(it.brand).toLowerCase()
           ) || existingSale.items.find((old) => old.articleId === it.articleId);
 
-        const cleanB = cleanBrandName(it.brand || prevMatch?.brand || art?.brand || '');
+        const cleanB =
+          it.brand !== undefined
+            ? cleanBrandName(it.brand)
+            : cleanBrandName(prevMatch?.brand || art?.brand || '');
         const matchingOffer = art
           ? getArticleBrandOffers(art).find(
               (o) => cleanBrandName(o.brand).toLowerCase() === cleanB.toLowerCase()
@@ -5430,7 +5431,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           articleId: it.articleId,
           mainReference: it.mainReference || prevMatch?.mainReference || art?.mainReference || '',
           designation: it.designation || prevMatch?.designation || art?.designation || 'Pièce',
-          brand: cleanB || prevMatch?.brand || art?.brand || '',
+          brand: cleanB,
           unit: it.unit || prevMatch?.unit || art?.unit || 'Unité',
           quantity: qty,
           unitCost,
@@ -6610,7 +6611,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const currentQty = getStockForArticleAndWarehouse(params.articleId, params.warehouseId);
     const newQty = currentQty + params.quantity;
     const unitPrice = params.unitPrice !== undefined && params.unitPrice >= 0 ? params.unitPrice : article.purchasePrice;
-    const targetBrand = (params.brand || article.brand || '').trim();
+    const targetBrand = cleanBrandName(params.brand);
     const formattedInLoc =
       params.location && params.location.trim() && params.location.trim() !== 'Non renseigné'
         ? prefixLocationWithWarehouse(params.location, warehouse.name, warehouses)
@@ -6683,11 +6684,17 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         const normTarget = targetBrand.toLowerCase().trim();
         const existingIdx = currentOffers.findIndex(
-          (o) => o.brand.toLowerCase().trim() === normTarget
+          (o) => cleanBrandName(o.brand).toLowerCase() === normTarget
         );
 
         if (existingIdx === -1) {
-          if (currentOffers.length === 1 && !cleanBrandName(currentOffers[0].brand)) {
+          const existingUnbrandedStock = getBrandStockAcrossWarehouses(stocks, art, '', null);
+          if (
+            targetBrand &&
+            currentOffers.length === 1 &&
+            !cleanBrandName(currentOffers[0].brand) &&
+            existingUnbrandedStock === 0
+          ) {
             currentOffers[0] = {
               ...currentOffers[0],
               brand: targetBrand,
@@ -6704,6 +6711,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               salePrice: hasOtherNamedBrand ? 0 : art.salePrice,
               location: formattedInLoc || art.defaultLocation || 'Non renseigné',
               preferredSupplier: params.supplier?.trim() || art.preferredSupplier,
+              stockQuantity: params.quantity,
               isDefault: currentOffers.length === 0,
             });
           }
@@ -6711,6 +6719,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           currentOffers[existingIdx] = {
             ...currentOffers[existingIdx],
             purchasePrice: unitPrice > 0 ? unitPrice : currentOffers[existingIdx].purchasePrice,
+            stockQuantity: Math.max(0, Number(currentOffers[existingIdx].stockQuantity) || 0) + params.quantity,
             ...(formattedInLoc ? { location: formattedInLoc } : {}),
           };
         }
@@ -6798,7 +6807,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     setStocks((prev) => {
-      const next = applyStockDelta(prev, params.articleId, params.warehouseId, -params.quantity, params.brand);
+      const cleanOutBrand = params.brand !== undefined ? cleanBrandName(params.brand) : undefined;
+      const next = applyStockDelta(prev, params.articleId, params.warehouseId, -params.quantity, cleanOutBrand);
       safeSetLocalStorage('stocks', next);
       const updatedStock = next.find((s) => s.articleId === params.articleId && s.warehouseId === params.warehouseId);
       if (updatedStock) saveStockToFirebase(updatedStock).catch(console.warn);
@@ -6852,18 +6862,19 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     }
 
-    const requestedBrand = params.brand?.trim();
-    if (requestedBrand && sourceStockRecord?.brandBreakdown && Object.keys(sourceStockRecord.brandBreakdown).length > 0) {
-      const normReq = requestedBrand.toLowerCase();
+    const hasExplicitBrand = params.brand !== undefined;
+    const requestedBrand = hasExplicitBrand ? cleanBrandName(params.brand) : undefined;
+    if (hasExplicitBrand && sourceStockRecord?.brandBreakdown && Object.keys(sourceStockRecord.brandBreakdown).length > 0) {
+      const normReq = requestedBrand!.toLowerCase();
       const matchedKey = Object.keys(sourceStockRecord.brandBreakdown).find(
-        (k) => k.toLowerCase().trim() === normReq
+        (k) => cleanBrandName(k).toLowerCase() === normReq
       );
       if (matchedKey !== undefined) {
         const brandAvail = Math.max(0, Number(sourceStockRecord.brandBreakdown[matchedKey]) || 0);
         if (brandAvail > 0 && brandAvail < params.quantity) {
           return {
             success: false,
-            error: `Stock insuffisant pour la marque "${requestedBrand}" dans ${sourceWh.name}. Disponible : ${brandAvail}, demandé : ${params.quantity}.`,
+            error: `Stock insuffisant pour ${requestedBrand ? `la marque "${requestedBrand}"` : 'les pièces sans marque'} dans ${sourceWh.name}. Disponible : ${brandAvail}, demandé : ${params.quantity}.`,
           };
         }
       }
@@ -6912,20 +6923,22 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       // Compute exact per-brand quantities to deduct from source and add to target
       const transferredByBrand: Record<string, number> = {};
-      const defaultBrandName = (requestedBrand || article.brand || article.brandOffers?.[0]?.brand || '').trim();
+      const defaultBrandName = hasExplicitBrand
+        ? requestedBrand!
+        : cleanBrandName(article.brand || article.brandOffers?.[0]?.brand);
 
       if (prevSource?.brandBreakdown && Object.keys(prevSource.brandBreakdown).length > 0) {
         let remainingToDeduct = params.quantity;
-        if (requestedBrand) {
-          const normReq = requestedBrand.toLowerCase();
+        if (hasExplicitBrand) {
+          const normReq = requestedBrand!.toLowerCase();
           const matchedKey = Object.keys(prevSource.brandBreakdown).find(
-            (k) => k.toLowerCase().trim() === normReq
+            (k) => cleanBrandName(k).toLowerCase() === normReq
           );
           if (matchedKey !== undefined) {
             const avail = Math.max(0, Number(prevSource.brandBreakdown[matchedKey]) || 0);
             const take = Math.min(avail, remainingToDeduct);
             if (take > 0) {
-              transferredByBrand[matchedKey] = take;
+              transferredByBrand[cleanBrandName(matchedKey)] = take;
               remainingToDeduct -= take;
             }
           }
@@ -7117,50 +7130,48 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
-      const requestedBrand = item.brand?.trim();
+      const hasExplicitBrand = item.brand !== undefined;
+      const requestedBrand = hasExplicitBrand ? cleanBrandName(item.brand) : undefined;
       if (
-        requestedBrand &&
+        hasExplicitBrand &&
         sourceStockRecord?.brandBreakdown &&
         Object.keys(sourceStockRecord.brandBreakdown).length > 0
       ) {
-        const normReq = requestedBrand.toLowerCase();
+        const normReq = requestedBrand!.toLowerCase();
         const matchedKey = Object.keys(sourceStockRecord.brandBreakdown).find(
-          (k) => k.toLowerCase().trim() === normReq
+          (k) => cleanBrandName(k).toLowerCase() === normReq
         );
         if (matchedKey !== undefined) {
           const brandAvail = Math.max(0, Number(sourceStockRecord.brandBreakdown[matchedKey]) || 0);
           if (brandAvail > 0 && brandAvail < qty) {
             failedItems.push({
               articleId: item.articleId,
-              reason: `${article.mainReference} (${requestedBrand}) : stock insuffisant dans ${sourceWh.name} (${brandAvail} dispo, ${qty} demandé).`,
+              reason: `${article.mainReference} (${requestedBrand || 'Sans marque'}) : stock insuffisant dans ${sourceWh.name} (${brandAvail} dispo, ${qty} demandé).`,
             });
             return;
           }
         }
       }
       const transferredByBrand: Record<string, number> = {};
-      const defaultBrandName = (
-        requestedBrand ||
-        article.brand ||
-        article.brandOffers?.[0]?.brand ||
-        ''
-      ).trim();
+      const defaultBrandName = hasExplicitBrand
+        ? requestedBrand!
+        : cleanBrandName(article.brand || article.brandOffers?.[0]?.brand);
 
       if (
         sourceStockRecord?.brandBreakdown &&
         Object.keys(sourceStockRecord.brandBreakdown).length > 0
       ) {
         let remainingToDeduct = qty;
-        if (requestedBrand) {
-          const normReq = requestedBrand.toLowerCase();
+        if (hasExplicitBrand) {
+          const normReq = requestedBrand!.toLowerCase();
           const matchedKey = Object.keys(sourceStockRecord.brandBreakdown).find(
-            (k) => k.toLowerCase().trim() === normReq
+            (k) => cleanBrandName(k).toLowerCase() === normReq
           );
           if (matchedKey !== undefined) {
             const avail = Math.max(0, Number(sourceStockRecord.brandBreakdown[matchedKey]) || 0);
             const take = Math.min(avail, remainingToDeduct);
             if (take > 0) {
-              transferredByBrand[matchedKey] = take;
+              transferredByBrand[cleanBrandName(matchedKey)] = take;
               remainingToDeduct -= take;
             }
           }
@@ -8932,13 +8943,16 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      // Always strip placeholder keys whenever real named brands exist in breakdown or brandUpdates
+      // Only strip zero-qty placeholder keys when named brands exist and user didn't explicitly edit an unbranded slot
+      const hasExplicitUnbrandedSlot = params.brandUpdates.some((b) => !cleanBrandName(b.brandName));
       const hasAnyNamedBrand =
         Object.keys(nextBreakdown).some((k) => Boolean(cleanBrandName(k))) ||
         params.brandUpdates.some((b) => Boolean(cleanBrandName(b.brandName)));
       if (hasAnyNamedBrand) {
         for (const k of Object.keys(nextBreakdown)) {
-          if (isPlaceholderBrand(k)) delete nextBreakdown[k];
+          if (isPlaceholderBrand(k) && (Number(nextBreakdown[k]) || 0) <= 0 && !hasExplicitUnbrandedSlot) {
+            delete nextBreakdown[k];
+          }
         }
       }
 
@@ -9075,12 +9089,18 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // Deduplicate offers & strip empty placeholder offers when real brands exist
+    // Deduplicate offers; preserve explicit unbranded ('') offers when they exist in brandUpdates or hold stock
     const dedupOfferMap = new Map<string, ArticleBrandOffer>();
+    const hasExplicitUnbrandedUpdate = params.brandUpdates.some((b) => !cleanBrandName(b.brandName));
+    const hasPositiveUnbrandedStock = affectedStocks.some((st) =>
+      Object.entries(st.brandBreakdown || {}).some(
+        ([k, v]) => !cleanBrandName(k) && (Number(v) || 0) > 0
+      )
+    );
     const hasRealOffer = currentOffers.some((o) => Boolean(cleanBrandName(o.brand)));
     for (const o of currentOffers) {
       const cb = cleanBrandName(o.brand);
-      if (!cb && hasRealOffer) continue;
+      if (!cb && hasRealOffer && !hasExplicitUnbrandedUpdate && !hasPositiveUnbrandedStock) continue;
       const key = cb.toLowerCase();
       const prev = dedupOfferMap.get(key);
       if (!prev) {
@@ -9141,7 +9161,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const updatedArticle: Article = {
       ...existing,
-      brand: cleanBrandName(primaryOffer?.brand) || cleanBrandName(existing.brand),
+      brand: primaryOffer ? cleanBrandName(primaryOffer.brand) : cleanBrandName(existing.brand),
       purchasePrice: primaryOffer ? primaryOffer.purchasePrice : existing.purchasePrice,
       salePrice: primaryOffer ? primaryOffer.salePrice : existing.salePrice,
       defaultLocation:
@@ -10468,7 +10488,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       const isMultiBrandArticle = offers.length > 1;
       for (const o of offers) {
-        const cleanB = cleanBrandName(o.brand) || cleanBrandName(art.brand);
+        const cleanB = cleanBrandName(o.brand);
         const normB = cleanB.toLowerCase();
         if (!brandMap.has(normB)) {
           brandMap.set(normB, {
@@ -10483,9 +10503,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (whStock?.brandBreakdown) {
-        for (const bKey of Object.keys(whStock.brandBreakdown)) {
-          const cleanB = bKey.trim();
-          if (!cleanB) continue;
+        for (const [bKey, bVal] of Object.entries(whStock.brandBreakdown)) {
+          const cleanB = cleanBrandName(bKey);
+          const bQty = Math.max(0, Number(bVal) || 0);
+          if (!cleanB && bQty <= 0) continue;
           const normB = cleanB.toLowerCase();
           if (!brandMap.has(normB)) {
             const hasNamedBrandAlready = Array.from(brandMap.keys()).some((k) => Boolean(k));
@@ -10516,9 +10537,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      // Drop ghost empty-brand placeholder if at least one real brand exists for this article
+      // Drop ghost empty-brand placeholder ONLY if its stock in this warehouse is 0 and a named brand exists
       if (brandMap.size > 1 && brandMap.has('')) {
-        brandMap.delete('');
+        const unbrandedWhQty = getBrandStockAcrossWarehouses(stocks, art, '', warehouseId);
+        if (unbrandedWhQty <= 0) {
+          brandMap.delete('');
+        }
       }
 
       for (const bEntry of brandMap.values()) {
@@ -10662,8 +10686,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   ): boolean => {
     if (item.articleId !== articleId) return false;
     if (brand === undefined) return true;
-    const art = articles.find((a) => a.id === articleId);
-    const resolvedItemBrand = cleanBrandName(item.brand || art?.brand).toLowerCase();
+    const resolvedItemBrand = cleanBrandName(item.brand).toLowerCase();
     const targetBrand = cleanBrandName(brand).toLowerCase();
     return resolvedItemBrand === targetBrand;
   };
@@ -10803,25 +10826,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let addedLines = 0;
 
     for (const fresh of freshItems) {
-      const art = articles.find((a) => a.id === fresh.articleId);
-      const freshBrandNorm = cleanBrandName(fresh.brand || art?.brand).toLowerCase();
+      const freshBrandNorm = cleanBrandName(fresh.brand).toLowerCase();
 
-      let oldIdx = session.items.findIndex(
+      const oldIdx = session.items.findIndex(
         (old, idx) =>
           !matchedOldIndices.has(idx) &&
           old.articleId === fresh.articleId &&
           cleanBrandName(old.brand).toLowerCase() === freshBrandNorm
       );
-
-      if (oldIdx === -1) {
-        oldIdx = session.items.findIndex(
-          (old, idx) =>
-            !matchedOldIndices.has(idx) &&
-            old.articleId === fresh.articleId &&
-            !old.brand &&
-            cleanBrandName(art?.brand).toLowerCase() === freshBrandNorm
-        );
-      }
 
       if (oldIdx >= 0) {
         matchedOldIndices.add(oldIdx);
@@ -10851,7 +10863,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (art) {
           mergedItems.push({
             ...old,
-            brand: cleanBrandName(old.brand) || cleanBrandName(art.brand),
+            brand: cleanBrandName(old.brand),
           });
         }
       }
@@ -10891,7 +10903,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Recompute variances cleanly; uncounted lines keep their theoretical quantity (variance = 0)
     const normalizedItems: InventoryItemCount[] = session.items.map((it) => {
       const art = articles.find((a) => a.id === it.articleId);
-      const resolvedBrand = cleanBrandName(it.brand) || cleanBrandName(art?.brand);
+      const resolvedBrand = cleanBrandName(it.brand);
       const unitCost = Math.max(0, Number(it.unitCost) || art?.purchasePrice || 0);
       if (it.countedQty === null || it.countedQty === undefined) {
         return {
@@ -10939,7 +10951,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (existingStock?.brandBreakdown) {
         for (const [k, v] of Object.entries(existingStock.brandBreakdown)) {
           const ck = cleanBrandName(k);
-          if (ck) nextBrandBreakdown[ck] = Math.max(0, Number(v) || 0);
+          const qtyVal = Math.max(0, Number(v) || 0);
+          if (ck || qtyVal > 0) {
+            nextBrandBreakdown[ck] = (nextBrandBreakdown[ck] || 0) + qtyVal;
+          }
         }
       }
 
@@ -10947,13 +10962,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (existingStock?.brandLocations) {
         for (const [k, v] of Object.entries(existingStock.brandLocations)) {
           const ck = cleanBrandName(k);
-          if (ck && v) nextBrandLocations[ck] = v;
+          if (v) nextBrandLocations[ck] = v;
         }
       }
 
       const hasNamedBrands =
-        Object.keys(nextBrandBreakdown).length > 0 ||
-        artItems.some((it) => Boolean(cleanBrandName(it.brand || art.brand)));
+        Object.keys(nextBrandBreakdown).some(Boolean) ||
+        artItems.some((it) => Boolean(cleanBrandName(it.brand)));
 
       // Seed default brand if existing stock had total qty without brand breakdown yet
       if (
@@ -10973,7 +10988,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       let updatedShelfLocation = existingStock?.shelfLocation;
 
       for (const item of artItems) {
-        const itemBrand = cleanBrandName(item.brand) || cleanBrandName(art.brand);
+        const itemBrand = cleanBrandName(item.brand);
         const countedVal = Math.max(0, item.countedQty ?? item.theoreticalQty);
 
         if (itemBrand) {
@@ -10992,7 +11007,11 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         } else {
           directUnbrandedQty = countedVal;
+          if (hasNamedBrands || countedVal > 0 || Object.keys(nextBrandBreakdown).length > 0) {
+            nextBrandBreakdown[''] = countedVal;
+          }
           if (item.location && item.location !== 'Non renseigné') {
+            nextBrandLocations[''] = item.location;
             updatedShelfLocation = item.location;
           }
         }
@@ -11147,7 +11166,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!wh) return { success: false, error: 'Magasin introuvable.' };
 
     const cleanLoc = newLocation.trim() || 'Non renseigné';
-    const targetBrand = cleanBrandName(brand ?? art.brand);
+    const targetBrand = brand !== undefined ? cleanBrandName(brand) : cleanBrandName(art.brand);
 
     // 1. Update stocks
     const updatedStocks = [...stocks];
@@ -11158,17 +11177,15 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (stockIdx >= 0) {
       const existingStock = updatedStocks[stockIdx];
       const nextBrandLocations = { ...(existingStock.brandLocations || {}) };
-      if (targetBrand) {
-        const matchKey =
-          Object.keys(nextBrandLocations).find(
-            (k) => k.toLowerCase().trim() === targetBrand.toLowerCase().trim()
-          ) || targetBrand;
-        nextBrandLocations[matchKey] = cleanLoc;
-      }
+      const matchKey =
+        Object.keys(nextBrandLocations).find(
+          (k) => cleanBrandName(k).toLowerCase() === targetBrand.toLowerCase()
+        ) ?? targetBrand;
+      nextBrandLocations[matchKey] = cleanLoc;
       updatedStocks[stockIdx] = {
         ...existingStock,
         shelfLocation:
-          !brand || targetBrand.toLowerCase() === (art.brand || '').toLowerCase().trim()
+          brand === undefined || targetBrand.toLowerCase() === cleanBrandName(art.brand).toLowerCase()
             ? cleanLoc
             : existingStock.shelfLocation || cleanLoc,
         brandLocations:
@@ -11180,7 +11197,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         warehouseId,
         quantity: 0,
         shelfLocation: cleanLoc,
-        brandLocations: targetBrand ? { [targetBrand]: cleanLoc } : undefined,
+        brandLocations: { [targetBrand]: cleanLoc },
       });
     }
 
@@ -11487,7 +11504,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const unit = art?.unit || 'Unité';
       const desig = art?.designation || 'Article';
       const ref = art?.mainReference || '';
-      const brand = cleanBrandName(it.brand) || cleanBrandName(art?.brand);
+      const brand = cleanBrandName(it.brand);
       const minThresh = art?.minStockThreshold || 0;
       const lineTot = it.quantityOrdered * it.purchasePrice;
 
@@ -11658,7 +11675,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const desig = art?.designation || prevLine?.designation || 'Article';
       const ref = art?.mainReference || prevLine?.mainReference || '';
       const brand =
-        cleanBrandName(it.brand) || cleanBrandName(prevLine?.brand) || cleanBrandName(art?.brand);
+        it.brand !== undefined ? cleanBrandName(it.brand) : cleanBrandName(prevLine?.brand);
       const minThresh = art?.minStockThreshold || prevLine?.minThreshold || 0;
       const lineTot = it.quantityOrdered * it.purchasePrice;
 
@@ -11823,7 +11840,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const updatedItems = order.items.map((item) => {
       const rec = params.itemsReceived.find((r) => r.itemId === item.id);
       const qtyNow = rec ? Math.max(0, rec.quantityReceivedNow) : 0;
-      const effectiveBrand = (rec?.brand && rec.brand.trim()) || item.brand || '';
+      const effectiveBrand =
+        rec && rec.brand !== undefined
+          ? cleanBrandName(rec.brand)
+          : cleanBrandName(item.brand);
       if (qtyNow > 0) {
         const currentQtyInWh = getStockForArticleAndWarehouse(item.articleId, wh.id);
         const newQtyInWh = currentQtyInWh + qtyNow;
@@ -11843,7 +11863,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           userId: currentUser.id,
           userName: currentUser.name,
           documentRef: order.orderNumber,
-          reason: `Réception bon de commande ${order.orderNumber} (${order.supplierName}) — Marque: ${effectiveBrand}`,
+          reason: `Réception bon de commande ${order.orderNumber} (${order.supplierName})${effectiveBrand ? ` — Marque: ${effectiveBrand}` : ''}`,
           thirdParty: order.supplierName,
           unitPrice: item.purchasePrice,
           totalPrice: item.purchasePrice * qtyNow,

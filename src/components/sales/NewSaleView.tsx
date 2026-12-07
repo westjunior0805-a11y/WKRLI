@@ -516,17 +516,17 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       };
 
       offers.forEach((offer, offerIdx) => {
-        const brandLabel = cleanBrandName(offer.brand) || cleanBrandName(article.brand);
+        const brandLabel = cleanBrandName(offer.brand);
         let addedPositiveForOffer = false;
 
         whList.forEach((wh) => {
           const st = articleStocks.find((s) => s.warehouseId === wh.id);
           const qtyInWh = st
-            ? getBrandStockAcrossWarehouses([st], article, offer.brand || brandLabel, wh.id)
+            ? getBrandStockAcrossWarehouses([st], article, brandLabel, wh.id)
             : 0;
 
           if (qtyInWh > 0) {
-            const loc = getPureWarehouseLocation(article, offer.brand || brandLabel, wh.id);
+            const loc = getPureWarehouseLocation(article, brandLabel, wh.id);
             options.push({
               key: `${article.id}__${offer.id}__${wh.id}__${offerIdx}`,
               article,
@@ -552,7 +552,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
           if (fallbackWh) {
             const loc = getPureWarehouseLocation(
               article,
-              offer.brand || brandLabel,
+              brandLabel,
               fallbackWh.id
             );
             options.push({
@@ -574,8 +574,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       // Fallback if total stock > 0 globally but brand breakdown missed a warehouse
       if (options.length === 0) {
         const defaultOffer = offers[0];
-        const brandLabel =
-          cleanBrandName(defaultOffer?.brand) || cleanBrandName(article.brand);
+        const brandLabel = defaultOffer
+          ? cleanBrandName(defaultOffer.brand)
+          : cleanBrandName(article.brand);
         const positiveWhStocks = articleStocks.filter((s) => (Number(s.quantity) || 0) > 0);
         if (positiveWhStocks.length > 0) {
           positiveWhStocks.forEach((st, idx) => {
@@ -871,8 +872,10 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     const existingIndex = cart.findIndex(
       (i) =>
         i.article.id === params.article.id &&
-        (i.selectedBrandOffer?.brand || i.article.brand).toLowerCase().trim() ===
-          params.chosenBrand.toLowerCase().trim() &&
+        (i.selectedBrandOffer
+          ? cleanBrandName(i.selectedBrandOffer.brand)
+          : cleanBrandName(i.article.brand)
+        ).toLowerCase() === cleanBrandName(params.chosenBrand).toLowerCase() &&
         (i.sourceWarehouseId || warehouseId) === params.chosenWhId
     );
 
@@ -937,10 +940,11 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     const allOffers = getAllBrandOffersForArticle(article);
     const isMultiBrand = allOffers.length > 1;
     const chosenOffer = chosenOption?.brandOffer || allOffers[0];
-    const chosenBrand =
-      cleanBrandName(chosenOption?.brand) ||
-      cleanBrandName(chosenOffer?.brand) ||
-      cleanBrandName(article.brand);
+    const chosenBrand = chosenOption
+      ? cleanBrandName(chosenOption.brand)
+      : chosenOffer
+      ? cleanBrandName(chosenOffer.brand)
+      : cleanBrandName(article.brand);
     const chosenWhId = chosenOption?.warehouseId || warehouseId;
     const chosenWhName =
       chosenOption?.warehouseName ||
@@ -958,8 +962,10 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     const existingIndex = cart.findIndex(
       (i) =>
         i.article.id === article.id &&
-        (i.selectedBrandOffer?.brand || i.article.brand).toLowerCase().trim() ===
-          chosenBrand.toLowerCase().trim() &&
+        (i.selectedBrandOffer
+          ? cleanBrandName(i.selectedBrandOffer.brand)
+          : cleanBrandName(i.article.brand)
+        ).toLowerCase() === chosenBrand.toLowerCase() &&
         (i.sourceWarehouseId || warehouseId) === chosenWhId
     );
 
@@ -1159,7 +1165,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
   const handleSelectWarehouse = (index: number, newWarehouseId: string) => {
     const item = cart[index];
     const wh = warehouses.find((w) => w.id === newWarehouseId);
-    const brandName = item.selectedBrandOffer?.brand || item.article.brand;
+    const brandName = item.selectedBrandOffer
+      ? cleanBrandName(item.selectedBrandOffer.brand)
+      : cleanBrandName(item.article.brand);
     const updated = [...cart];
     updated[index] = {
       ...item,
@@ -1699,7 +1707,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
           isPriceOverridden: c.isPriceOverridden,
           overriddenReason: c.overriddenReason,
           selectedBrandOfferId: c.selectedBrandOffer?.id,
-          brand: c.selectedBrandOffer?.brand || c.article.brand,
+          brand: c.selectedBrandOffer
+            ? cleanBrandName(c.selectedBrandOffer.brand)
+            : cleanBrandName(c.article.brand),
           sourceWarehouseId: c.sourceWarehouseId,
           sourceWarehouseName: c.sourceWarehouseName,
           sourceLocation: c.sourceLocation,
@@ -1788,7 +1798,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                 articleId: articleObj.id,
                 mainReference: articleObj.mainReference,
                 designation: articleObj.designation,
-                brand: soldMetaByArt.get(artId)?.brand || articleObj.brand || '',
+                brand: soldMetaByArt.get(artId)?.brand ?? '',
                 unit: articleObj.unit || 'Unité',
                 postSaleBoutiqueStock,
                 boutiqueNorm,
@@ -2275,7 +2285,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                                     className="font-semibold text-xs text-[#111111] truncate"
                                     title={opt.brand}
                                   >
-                                    {opt.brand || '—'}
+                                    {opt.brand || 'Sans marque'}
                                   </span>
                                 </div>
 
@@ -2966,7 +2976,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                                       <div className="flex items-center gap-2 flex-wrap min-w-0 flex-1">
                                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#1B1B1B] text-white font-semibold text-[11px]">
                                           <Tag className="w-3 h-3 text-[#7A5C00]" />
-                                          {opt.brand}
+                                          {opt.brand || 'Sans marque'}
                                         </span>
                                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-[#E5E5E5] text-[#1B1B1B] font-semibold text-[11px]">
                                           <Building2 className="w-3 h-3 text-[#7A5C00]" />
@@ -3187,7 +3197,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
             <div className="md:hidden border border-[#E0E0E0] divide-y divide-[#E0E0E0]">
               {cart.map((item, idx) => {
                 const brandOffers = getAllBrandOffersForArticle(item.article);
-                const activeBrand = item.selectedBrandOffer?.brand || item.article.brand;
+                const activeBrand = item.selectedBrandOffer
+                  ? cleanBrandName(item.selectedBrandOffer.brand)
+                  : cleanBrandName(item.article.brand);
                 const activeWhId = item.sourceWarehouseId || warehouseId;
                 const activeWhName =
                   item.sourceWarehouseName ||
@@ -3215,7 +3227,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                           {item.article.designation}
                         </div>
                         <div className="text-[11px] text-[#595959] mt-0.5 flex flex-wrap items-center gap-2">
-                          <span>{cleanBrandName(activeBrand) || '—'}</span>
+                          <span>{cleanBrandName(activeBrand) || 'Sans marque'}</span>
                           <span>• {activeWhName}</span>
                         </div>
                       </div>
@@ -3238,7 +3250,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                       >
                         {brandOffers.map((bo) => (
                           <option key={bo.id} value={bo.id}>
-                            Marque : {cleanBrandName(bo.brand) || '—'}
+                            Marque : {cleanBrandName(bo.brand) || 'Sans marque'}
                           </option>
                         ))}
                       </select>
@@ -3320,7 +3332,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                 <tbody className="divide-y divide-[#E5E5E5] text-xs">
                   {cart.map((item, idx) => {
                     const brandOffers = getAllBrandOffersForArticle(item.article);
-                    const activeBrand = item.selectedBrandOffer?.brand || item.article.brand;
+                    const activeBrand = item.selectedBrandOffer
+                      ? cleanBrandName(item.selectedBrandOffer.brand)
+                      : cleanBrandName(item.article.brand);
                     const activeWhId = item.sourceWarehouseId || warehouseId;
                     const activeWhName =
                       item.sourceWarehouseName ||
@@ -3376,14 +3390,16 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                             >
                               {brandOffers.map((bo) => (
                                 <option key={bo.id} value={bo.id}>
-                                  {cleanBrandName(bo.brand) || '—'}
+                                  {cleanBrandName(bo.brand) || 'Sans marque'}
                                 </option>
                               ))}
                             </select>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#1B1B1B] text-white font-semibold text-[11px] max-w-full truncate">
                               <Tag className="w-2.5 h-2.5 text-white shrink-0" />
-                              <span className="truncate">{cleanBrandName(activeBrand) || '—'}</span>
+                              <span className="truncate">
+                                {cleanBrandName(activeBrand) || 'Sans marque'}
+                              </span>
                             </span>
                           )}
                         </td>

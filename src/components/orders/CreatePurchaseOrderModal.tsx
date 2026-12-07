@@ -126,17 +126,8 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
     );
   }, [supplierOrders]);
 
-  const resolveDefaultBrandForArticle = (artId: string, requestedBrand?: string): string => {
-    const cleanReq = cleanBrandName(requestedBrand);
-    if (cleanReq) return cleanReq;
-    const art = articles.find((a) => a.id === artId);
-    if (!art) return '';
-    const offers = getArticleBrandOffers(art);
-    const defaultOfferBrand = cleanBrandName(
-      (offers.find((o) => o.isDefault) || offers[0])?.brand
-    );
-    if (defaultOfferBrand) return defaultOfferBrand;
-    return cleanBrandName(art.brand);
+  const resolveDefaultBrandForArticle = (_artId: string, requestedBrand?: string): string => {
+    return cleanBrandName(requestedBrand);
   };
 
   const resetToNewOrderForm = (extraItems?: typeof initialItems) => {
@@ -287,12 +278,11 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
     setIsArticleDropdownOpen(false);
     const art = articles.find((a) => a.id === artId);
     if (art) {
-      const resolvedBrand = resolveDefaultBrandForArticle(art.id);
-      setBrandToAdd(resolvedBrand);
-      const matchingOffer = getArticleBrandOffers(art).find(
-        (bo) => cleanBrandName(bo.brand).toLowerCase() === resolvedBrand.toLowerCase()
+      setBrandToAdd('');
+      const unbrandedOffer = getArticleBrandOffers(art).find(
+        (bo) => cleanBrandName(bo.brand) === ''
       );
-      setPriceToAdd(matchingOffer?.purchasePrice || art.purchasePrice || 0);
+      setPriceToAdd(unbrandedOffer?.purchasePrice || art.purchasePrice || 0);
       const stock = getTotalStockForArticle(art.id);
       const suggested = Math.max(1, (art.minStockThreshold || 5) * 2 - stock);
       setQtyToAdd(suggested);
@@ -313,8 +303,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
 
   const handleAddLine = () => {
     if (!selectedArticleIdToAdd) return;
-    const cleanBrand =
-      cleanBrandName(brandToAdd) || cleanBrandName(selectedArtObj?.brand);
+    const cleanBrand = cleanBrandName(brandToAdd);
     const existsIndex = orderLines.findIndex(
       (l) =>
         l.articleId === selectedArticleIdToAdd &&
@@ -470,7 +459,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
 
     let finalOrderLines = [...orderLines];
     if (selectedArticleIdToAdd) {
-      const cleanBrand = brandToAdd.trim() || selectedArtObj?.brand || '';
+      const cleanBrand = cleanBrandName(brandToAdd);
       const existsIndex = finalOrderLines.findIndex(
         (l) =>
           l.articleId === selectedArticleIdToAdd &&
@@ -935,11 +924,22 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
                               list="po-brands-datalist"
                               value={line.brand}
                               onChange={(e) => handleUpdateLineBrand(originalIndex, e.target.value)}
-                              placeholder="Marque (ex: CAT, CTP...)"
+                              placeholder="Sans marque (optionnel)"
                               className="w-full px-2 py-1 text-xs font-semibold border border-slate-300 rounded bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20"
                             />
                             {lineKnownBrands.length > 0 && (
                               <div className="flex flex-wrap gap-1 mt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateLineBrand(originalIndex, '')}
+                                  className={`px-1.5 py-0.2 rounded text-[9px] font-bold border transition-colors cursor-pointer ${
+                                    cleanBrandName(line.brand) === ''
+                                      ? 'bg-amber-500 text-slate-950 border-amber-600'
+                                      : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-amber-50'
+                                  }`}
+                                >
+                                  Sans marque
+                                </button>
                                 {lineKnownBrands.map((kb) => {
                                   const isSelectedBrand =
                                     cleanBrandName(line.brand).toLowerCase() === kb.toLowerCase();
@@ -1134,8 +1134,31 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
               {selectedArtKnownBrands.length > 0 && (
                 <div className="flex items-center gap-1.5 flex-wrap pt-1">
                   <span className="text-[10px] text-slate-400">
-                    Marques connues sur {selectedArtObj?.mainReference} :
+                    Choix rapide sur {selectedArtObj?.mainReference} :
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBrandToAdd('');
+                      if (selectedArtObj) {
+                        const unbrandedOffer = getArticleBrandOffers(selectedArtObj).find(
+                          (bo) => cleanBrandName(bo.brand) === ''
+                        );
+                        if (unbrandedOffer && unbrandedOffer.purchasePrice > 0) {
+                          setPriceToAdd(unbrandedOffer.purchasePrice);
+                        } else if (selectedArtObj.purchasePrice > 0) {
+                          setPriceToAdd(selectedArtObj.purchasePrice);
+                        }
+                      }
+                    }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                      cleanBrandName(brandToAdd) === ''
+                        ? 'bg-amber-500 text-slate-950 border-amber-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                    }`}
+                  >
+                    Sans marque
+                  </button>
                   {selectedArtKnownBrands.map((kb) => (
                     <button
                       key={kb}

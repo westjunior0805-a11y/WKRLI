@@ -178,8 +178,8 @@ export const InventoryListView: React.FC<InventoryListViewProps> = ({ onSuccess 
         }
       }
 
-      // Supprimer l'entrée fantôme "" si au moins une vraie marque existe
-      if (brandMap.size > 1 && brandMap.has('')) {
+      // Supprimer l'entrée fantôme "" uniquement si son stock est 0 et qu'au moins une vraie marque existe
+      if (brandMap.size > 1 && brandMap.has('') && (brandMap.get('')?.qty || 0) <= 0) {
         brandMap.delete('');
       }
 

@@ -299,7 +299,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
       session.id,
       uncountedInFiltered.map((it) => ({
         articleId: it.articleId,
-        brand: it.brand || undefined,
+        brand: it.brand,
         countedQty: it.theoreticalQty,
       }))
     );
@@ -331,7 +331,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
         item.articleId,
         session.warehouseId,
         trimmed,
-        item.brand || undefined
+        item.brand
       );
       if (res.success) {
         onSuccess(`Emplacement mis à jour : ${trimmed}`);
@@ -961,7 +961,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                     item.articleId,
                                     Math.max(0, current - 1),
                                     item.notes,
-                                    item.brand || undefined
+                                    item.brand
                                   );
                                 }}
                                 className="w-8 h-8 flex items-center justify-center bg-[#F4F4F4] dark:bg-[#262626] hover:bg-[#E5E5E5] dark:hover:bg-[#333333] text-[#111111] dark:text-white border border-[#CCCCCC] dark:border-[#444444] cursor-pointer"
@@ -982,7 +982,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                   item.articleId,
                                   val,
                                   item.notes,
-                                  item.brand || undefined
+                                  item.brand
                                 )
                               }
                             />
@@ -997,7 +997,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                     item.articleId,
                                     current + 1,
                                     item.notes,
-                                    item.brand || undefined
+                                    item.brand
                                   );
                                 }}
                                 className="w-8 h-8 flex items-center justify-center bg-[#F4F4F4] dark:bg-[#262626] hover:bg-[#E5E5E5] dark:hover:bg-[#333333] text-[#111111] dark:text-white border border-[#CCCCCC] dark:border-[#444444] cursor-pointer"
@@ -1017,7 +1017,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                     item.articleId,
                                     item.theoreticalQty,
                                     item.notes,
-                                    item.brand || undefined
+                                    item.brand
                                   )
                                 }
                                 className={`w-8 h-8 flex items-center justify-center border transition-colors cursor-pointer ${
@@ -1080,7 +1080,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                   item.articleId,
                                   item.countedQty,
                                   nextNote,
-                                  item.brand || undefined
+                                  item.brand
                                 );
                               }
                             }}
@@ -1180,7 +1180,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                 item.articleId,
                                 Math.max(0, current - 1),
                                 item.notes,
-                                item.brand || undefined
+                                item.brand
                               );
                             }}
                             className="w-9 h-9 flex items-center justify-center bg-[#F4F4F4] dark:bg-[#262626] border border-[#CCCCCC] dark:border-[#444444] text-[#111111] dark:text-white"
@@ -1200,7 +1200,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                               item.articleId,
                               val,
                               item.notes,
-                              item.brand || undefined
+                              item.brand
                             )
                           }
                         />
@@ -1215,7 +1215,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                 item.articleId,
                                 current + 1,
                                 item.notes,
-                                item.brand || undefined
+                                item.brand
                               );
                             }}
                             className="w-9 h-9 flex items-center justify-center bg-[#F4F4F4] dark:bg-[#262626] border border-[#CCCCCC] dark:border-[#444444] text-[#111111] dark:text-white"
@@ -1234,7 +1234,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                 item.articleId,
                                 item.theoreticalQty,
                                 item.notes,
-                                item.brand || undefined
+                                item.brand
                               )
                             }
                             className={`px-2.5 h-9 text-xs font-bold border ${
@@ -1262,7 +1262,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                               item.articleId,
                               item.countedQty,
                               nextNote,
-                              item.brand || undefined
+                              item.brand
                             );
                           }
                         }}

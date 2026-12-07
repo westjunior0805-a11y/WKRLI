@@ -1086,7 +1086,7 @@ export const InvoicePdfPriceImportModal: React.FC<InvoicePdfPriceImportModalProp
                                     >
                                       {offers.map((o, idx) => (
                                         <option key={o.id || idx} value={cleanBrandName(o.brand)}>
-                                          {cleanBrandName(o.brand) || 'Standard'}
+                                          {cleanBrandName(o.brand) || 'Sans marque'}
                                         </option>
                                       ))}
                                     </select>

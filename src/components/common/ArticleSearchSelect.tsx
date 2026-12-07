@@ -299,15 +299,15 @@ export const ArticleSearchSelect: React.FC<ArticleSearchSelectProps> = ({
 
   const currentAvailableStock = useMemo(() => {
     if (!selectedArticle) return undefined;
-    if (selectedBrand && warehouseId) {
+    if ((selectedBrand || (expandByBrandAndWarehouse && selectedBrand !== undefined)) && warehouseId) {
       const artStocks = stocksByArticleId.get(selectedArticle.id) || [];
-      return getBrandStockAcrossWarehouses(artStocks, selectedArticle, selectedBrand, warehouseId);
+      return getBrandStockAcrossWarehouses(artStocks, selectedArticle, selectedBrand || '', warehouseId);
     }
     if (warehouseId && getStockForWarehouse) {
       return getStockForWarehouse(selectedArticle.id, warehouseId);
     }
     return undefined;
-  }, [selectedArticle, selectedBrand, warehouseId, getStockForWarehouse, stocksByArticleId]);
+  }, [selectedArticle, selectedBrand, expandByBrandAndWarehouse, warehouseId, getStockForWarehouse, stocksByArticleId]);
 
   const selectedArticleAllBrands = useMemo(
     () => (selectedArticle ? getAllBrandsForArticle(selectedArticle) : []),
@@ -347,11 +347,22 @@ export const ArticleSearchSelect: React.FC<ArticleSearchSelectProps> = ({
                 <span className="font-mono font-bold text-slate-900 text-xs sm:text-sm truncate">
                   {selectedArticle.mainReference}
                 </span>
-                {!hideBrandInSelector && (selectedBrand || selectedArticle.brand) && (
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
-                    {selectedBrand || selectedArticle.brand}
-                  </span>
-                )}
+                {!hideBrandInSelector &&
+                  (expandByBrandAndWarehouse && selectedBrand !== undefined ? (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                        selectedBrand
+                          ? 'bg-amber-100 text-amber-900 border-amber-300'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {selectedBrand || 'Sans marque'}
+                    </span>
+                  ) : (selectedBrand || selectedArticle.brand) ? (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                      {selectedBrand || selectedArticle.brand}
+                    </span>
+                  ) : null)}
                 {!hideBrandInSelector && selectedArticleAllBrands.length > 1 && (
                   <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 shrink-0">
                     {selectedArticleAllBrands.length} marques dispo
@@ -523,7 +534,7 @@ export const ArticleSearchSelect: React.FC<ArticleSearchSelectProps> = ({
                         {brandWhRows.map((row) => {
                           const isRowSelected =
                             isSelected &&
-                            (!selectedBrand ||
+                            (selectedBrand === undefined ||
                               selectedBrand.toLowerCase().trim() === row.brand.toLowerCase().trim()) &&
                             (!warehouseId || warehouseId === row.warehouseId);
 
@@ -541,8 +552,14 @@ export const ArticleSearchSelect: React.FC<ArticleSearchSelectProps> = ({
                               }`}
                             >
                               <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
-                                <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-900 text-amber-400 shrink-0">
-                                  {row.brand}
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[11px] font-bold shrink-0 ${
+                                    row.brand
+                                      ? 'bg-slate-900 text-amber-400'
+                                      : 'bg-slate-200 text-slate-700'
+                                  }`}
+                                >
+                                  {row.brand || 'Sans marque'}
                                 </span>
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px] shrink-0">
                                   <Building2 className="w-3 h-3 text-amber-600" />

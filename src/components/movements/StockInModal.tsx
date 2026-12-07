@@ -85,7 +85,7 @@ export const StockInModal: React.FC<StockInModalProps> = ({
       const art = articles.find((a) => a.id === defaultArt);
       if (art) {
         setUnitPrice(art.purchasePrice);
-        setBrand(cleanBrandName(art.brand));
+        setBrand('');
       } else {
         setUnitPrice(0);
         setBrand('');
@@ -107,7 +107,7 @@ export const StockInModal: React.FC<StockInModalProps> = ({
     if (!art) return;
     const targetWh = warehouses.find((w) => w.id === warehouseId);
     const articleStocks = stocks.filter((s) => s.articleId === articleId);
-    const targetBrand = cleanBrandName(brand) || cleanBrandName(art.brand);
+    const targetBrand = cleanBrandName(brand);
     const existingLoc = getBrandLocation(articleStocks, art, targetBrand, warehouseId, warehouses);
     const rawLoc = stripWarehousePrefix(existingLoc, warehouses, targetWh?.name);
     setLocation(rawLoc);
@@ -153,7 +153,7 @@ export const StockInModal: React.FC<StockInModalProps> = ({
       return;
     }
 
-    const effectiveBrand = cleanBrandName(brand) || cleanBrandName(selectedArticle?.brand);
+    const effectiveBrand = cleanBrandName(brand);
 
     const result = recordStockIn({
       articleId,
@@ -238,7 +238,7 @@ export const StockInModal: React.FC<StockInModalProps> = ({
             hideBrandInSelector={true}
             onSelectArticle={(art) => {
               setArticleId(art.id);
-              setBrand(art.brand || '');
+              setBrand('');
               setUnitPrice(art.purchasePrice);
               if (art.preferredSupplier) {
                 setSupplier(art.preferredSupplier);
@@ -290,7 +290,30 @@ export const StockInModal: React.FC<StockInModalProps> = ({
             {/* Quick selection chips for brands already known on this reference */}
             {articleKnownBrands.length > 0 && (
               <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
-                <span className="text-[10px] text-slate-400">Marques connues sur cette réf :</span>
+                <span className="text-[10px] text-slate-400">Choix rapide :</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBrand('');
+                    if (selectedArticle) {
+                      const unbrandedOffer = getArticleBrandOffers(selectedArticle).find(
+                        (bo) => cleanBrandName(bo.brand) === ''
+                      );
+                      if (unbrandedOffer && unbrandedOffer.purchasePrice > 0) {
+                        setUnitPrice(unbrandedOffer.purchasePrice);
+                      } else if (selectedArticle.purchasePrice > 0) {
+                        setUnitPrice(selectedArticle.purchasePrice);
+                      }
+                    }
+                  }}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                    cleanBrandName(brand) === ''
+                      ? 'bg-emerald-600 text-white border-emerald-700'
+                      : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-emerald-50'
+                  }`}
+                >
+                  Sans marque
+                </button>
                 {articleKnownBrands.map((kb) => (
                   <button
                     key={kb}

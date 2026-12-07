@@ -411,7 +411,7 @@ export const SalesHistoryView: React.FC = () => {
     if (!art) return;
     const offers = getArticleBrandOffers(art);
     const defOffer = offers.find((o) => o.isDefault) || offers[0];
-    const defaultBrand = cleanBrandName(defOffer?.brand || art.brand);
+    const defaultBrand = defOffer ? cleanBrandName(defOffer.brand) : '';
     const defaultPrice = defOffer?.salePrice || art.salePrice || 0;
     const defaultCost = defOffer?.purchasePrice || art.purchasePrice || 0;
 
@@ -1674,11 +1674,14 @@ export const SalesHistoryView: React.FC = () => {
                                   }}
                                   className="w-full px-2 py-1.5 text-xs font-semibold border border-[#E0E0E0] bg-white dark:bg-slate-800 focus:outline-none focus:border-[#FFCD11]"
                                 >
+                                  {!brandOffers.some((o) => cleanBrandName(o.brand) === '') && (
+                                    <option value="">Sans marque</option>
+                                  )}
                                   {brandOffers.map((o) => {
                                     const cb = cleanBrandName(o.brand);
                                     return (
                                       <option key={o.id} value={cb}>
-                                        {cb || 'Standard'}
+                                        {cb || 'Sans marque'}
                                       </option>
                                     );
                                   })}
@@ -1696,7 +1699,7 @@ export const SalesHistoryView: React.FC = () => {
                                   onChange={(e) =>
                                     handleUpdateEditLine(line.rowKey, { brand: e.target.value })
                                   }
-                                  placeholder="Marque"
+                                  placeholder="Sans marque (optionnel)"
                                   className="w-full px-2 py-1.5 text-xs font-semibold border border-[#E0E0E0] bg-white dark:bg-slate-800 focus:outline-none focus:border-[#FFCD11]"
                                 />
                               )}

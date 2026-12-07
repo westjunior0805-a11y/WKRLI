@@ -171,8 +171,17 @@ export function getArticleBrandOffers(article: Article): ArticleBrandOffer[] {
 
     const dedupMap = new Map<string, ArticleBrandOffer>();
     for (const bo of normalized) {
-      // Skip empty placeholder offers if the article already has at least one real named brand offer
-      if (!bo.brand && hasRealBrand && normalized.some((other) => Boolean(other.brand))) {
+      // Only skip stale zero-stock/zero-price empty placeholder offers if a real named brand exists
+      const hasOwnData =
+        (bo.stockQuantity || 0) > 0 ||
+        (bo.salePrice || 0) > 0 ||
+        (bo.purchasePrice || 0) > 0;
+      if (
+        !bo.brand &&
+        !hasOwnData &&
+        hasRealBrand &&
+        normalized.some((other) => Boolean(other.brand))
+      ) {
         continue;
       }
       const key = bo.brand.toLowerCase();
@@ -196,9 +205,6 @@ export function getArticleBrandOffers(article: Article): ArticleBrandOffer[] {
 
     const list = Array.from(dedupMap.values());
     if (list.length > 0) {
-      if (list.length === 1 && !list[0].brand && cleanPrimaryBrand) {
-        list[0] = { ...list[0], brand: cleanPrimaryBrand };
-      }
       return list;
     }
   }
@@ -234,10 +240,10 @@ export function getDefaultBrandOffer(article: Article): ArticleBrandOffer {
  * (never silently falls back to another brand's offer/price).
  */
 export function getBrandOffer(article: Article, brandName?: string): ArticleBrandOffer | undefined {
-  const cleanTarget = cleanBrandName(brandName);
-  if (!cleanTarget) return getDefaultBrandOffer(article);
+  if (brandName === undefined) return getDefaultBrandOffer(article);
+  const cleanTarget = cleanBrandName(brandName).toLowerCase();
   const offers = getArticleBrandOffers(article);
-  return offers.find((o) => cleanBrandName(o.brand).toLowerCase() === cleanTarget.toLowerCase());
+  return offers.find((o) => cleanBrandName(o.brand).toLowerCase() === cleanTarget);
 }
 
 /**
@@ -304,19 +310,20 @@ export function getEffectiveArticleBrandOffers(
   );
   const extras: ArticleBrandOffer[] = [];
 
+  let hasPositiveUnbrandedStock = false;
   for (const st of articleStocks) {
     if (st.articleId !== article.id || !st.brandBreakdown) continue;
     for (const [rawKey, rawQty] of Object.entries(st.brandBreakdown)) {
       const qty = Math.max(0, Number(rawQty) || 0);
       if (qty <= 0) continue;
       const cleanKey = cleanBrandName(rawKey);
-      if (!cleanKey) continue;
+      if (!cleanKey) hasPositiveUnbrandedStock = true;
       const norm = cleanKey.toLowerCase();
       if (!existingKeys.has(norm)) {
         existingKeys.add(norm);
         const canInheritLegacyRootPrice = !hasRealNamedBaseOffer && extras.length === 0;
         extras.push({
-          id: `bo_stock_${article.id}_${norm}`,
+          id: `bo_stock_${article.id}_${norm || 'unbranded'}`,
           brand: cleanKey,
           brandReference: article.mainReference,
           purchasePrice: canInheritLegacyRootPrice ? article.purchasePrice || 0 : 0,
@@ -331,7 +338,7 @@ export function getEffectiveArticleBrandOffers(
   }
 
   if (extras.length === 0) return baseOffers;
-  if (!hasRealNamedBaseOffer) {
+  if (!hasRealNamedBaseOffer && !hasPositiveUnbrandedStock) {
     const cleanedBase = baseOffers.filter((o) => Boolean(cleanBrandName(o.brand)));
     return [...cleanedBase, ...extras];
   }
@@ -376,7 +383,7 @@ export function getBrandStock(
         }
         return matchedSum;
       }
-      if (keys.length === 1 && isPlaceholderBrand(keys[0])) {
+      if (!normBrand && keys.length === 1 && isPlaceholderBrand(keys[0])) {
         return whQty;
       }
       return 0;
@@ -450,7 +457,7 @@ export function getBrandStockAcrossWarehouses(
           } else {
             totalForBrand += matchedSum;
           }
-        } else if (offers.length === 1 && keys.length === 1 && isPlaceholderBrand(keys[0])) {
+        } else if (!normBrand && offers.length === 1 && keys.length === 1 && isPlaceholderBrand(keys[0])) {
           totalForBrand += whQty;
         }
         continue;

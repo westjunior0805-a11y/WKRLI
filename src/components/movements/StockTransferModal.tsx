@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { ArticleSearchSelect } from '../common/ArticleSearchSelect';
 import {
-  getArticleBrandOffers,
+  cleanBrandName,
+  getEffectiveArticleBrandOffers,
   getBrandStockAcrossWarehouses,
   getSingleWarehouseBrandLocation,
   stripWarehousePrefix,
@@ -59,7 +60,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
 
   // Composer fields for adding a piece
   const [articleId, setArticleId] = useState('');
-  const [selectedBrand, setSelectedBrand] = useState<string>('');
+  const [selectedBrand, setSelectedBrand] = useState<string | undefined>(undefined);
   const [quantity, setQuantity] = useState<number>(1);
   const [targetLocation, setTargetLocation] = useState<string>('');
 
@@ -81,7 +82,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
       setSourceWhId('');
       setTargetWhId('');
       setArticleId(initArtId);
-      setSelectedBrand('');
+      setSelectedBrand(undefined);
       setQuantity(1);
       setTargetLocation('');
       setTransferItems([]);
@@ -106,7 +107,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     const artStocks = stocks.filter((s) => s.articleId === articleId);
     const tgtStock = artStocks.find((s) => s.warehouseId === targetWhId);
     const tgtWh = warehouses.find((w) => w.id === targetWhId);
-    const bName = selectedBrand || art.brand || '';
+    const bName = selectedBrand !== undefined ? selectedBrand : cleanBrandName(art.brand);
     const existingLoc = getSingleWarehouseBrandLocation(
       tgtStock,
       art,
@@ -141,52 +142,29 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     if (!art) return 0;
     const srcRec = stocks.find((s) => s.articleId === artId && s.warehouseId === sourceWhId);
     if (!srcRec) return 0;
-    if (brand && brand.trim()) {
-      return getBrandStockAcrossWarehouses([srcRec], art, brand.trim(), sourceWhId);
+    if (brand !== undefined) {
+      return getBrandStockAcrossWarehouses([srcRec], art, cleanBrandName(brand), sourceWhId);
     }
     return getStockForArticleAndWarehouse(artId, sourceWhId);
   };
 
   // Helper: quantity already queued in transferItems for (artId, brand)
   const getQueuedQuantity = (artId: string, brand?: string): number => {
-    const normB = (brand || '').toLowerCase().trim();
     return transferItems.reduce((sum, item) => {
       if (item.articleId !== artId) return sum;
-      if (normB) {
-        return (item.brand || '').toLowerCase().trim() === normB ? sum + item.quantity : sum;
+      if (brand !== undefined) {
+        const normB = cleanBrandName(brand).toLowerCase();
+        const itemB = item.brand !== undefined ? cleanBrandName(item.brand).toLowerCase() : null;
+        return itemB === normB ? sum + item.quantity : sum;
       }
       return sum + item.quantity;
     }, 0);
   };
 
-  // Collect all distinct brands for the selected article (from brandOffers + any stock brandBreakdown)
-  const allArticleBrands = useMemo(() => {
+  // Collect all distinct brands for the selected article (from brandOffers + any stock brandBreakdown, including unbranded)
+  const allArticleBrands = useMemo((): ArticleBrandOffer[] => {
     if (!selectedArticle) return [];
-    const baseOffers = getArticleBrandOffers(selectedArticle);
-    const offers: ArticleBrandOffer[] = [...baseOffers];
-
-    articleStocksForSelected.forEach((s) => {
-      if (s.brandBreakdown) {
-        Object.keys(s.brandBreakdown).forEach((bName) => {
-          const cleanB = bName.trim();
-          if (
-            cleanB &&
-            !offers.some((o) => o.brand.toLowerCase().trim() === cleanB.toLowerCase())
-          ) {
-            offers.push({
-              id: `bo_dyn_${selectedArticle.id}_${cleanB}`,
-              brand: cleanB,
-              brandReference: selectedArticle.mainReference,
-              purchasePrice: selectedArticle.purchasePrice,
-              salePrice: selectedArticle.salePrice,
-              location: s.shelfLocation || selectedArticle.defaultLocation || 'Non renseigné',
-            });
-          }
-        });
-      }
-    });
-
-    return offers;
+    return getEffectiveArticleBrandOffers(selectedArticle, articleStocksForSelected);
   }, [selectedArticle, articleStocksForSelected]);
 
   // Compute all (Brand x Warehouse) stock lines across ALL warehouses for the selected article
@@ -298,18 +276,22 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
 
   const totalAvailableAtSource =
     sourceWhId && articleId ? getStockForArticleAndWarehouse(articleId, sourceWhId) : 0;
-  const selectedBrandEntry = selectedBrand
-    ? sourceBrandsList.find(
-        (b) => b.brand.toLowerCase().trim() === selectedBrand.toLowerCase().trim()
-      )
-    : undefined;
+  const selectedBrandEntry =
+    selectedBrand !== undefined
+      ? sourceBrandsList.find(
+          (b) => cleanBrandName(b.brand).toLowerCase() === cleanBrandName(selectedBrand).toLowerCase()
+        )
+      : undefined;
   const availableAtSource = selectedBrandEntry
     ? selectedBrandEntry.qty
     : totalAvailableAtSource;
 
   const effectiveComposerBrand =
-    selectedBrand ||
-    (sourceBrandsList.length === 1 ? sourceBrandsList[0].brand : undefined);
+    selectedBrand !== undefined
+      ? selectedBrand
+      : sourceBrandsList.length === 1
+      ? sourceBrandsList[0].brand
+      : undefined;
 
   const alreadyQueuedForComposer = articleId
     ? getQueuedQuantity(articleId, effectiveComposerBrand)
@@ -358,7 +340,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     whId: string
   ) => {
     setArticleId(art.id);
-    setSelectedBrand(brand);
+    setSelectedBrand(cleanBrandName(brand));
     setErrorMessage('');
     setInfoMessage('');
 
@@ -382,8 +364,9 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
 
   const buildComposerItem = (): TransferCartItem | null => {
     if (!selectedArticle) return null;
-    const cleanBrand = effectiveComposerBrand?.trim() || undefined;
-    const itemKey = `${selectedArticle.id}__${(cleanBrand || '').toLowerCase()}`;
+    const cleanBrand =
+      effectiveComposerBrand !== undefined ? cleanBrandName(effectiveComposerBrand) : undefined;
+    const itemKey = `${selectedArticle.id}__${cleanBrand !== undefined ? cleanBrand.toLowerCase() : '__all__'}`;
     return {
       key: itemKey,
       articleId: selectedArticle.id,
@@ -439,7 +422,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
 
     // Reset composer for fast next-piece addition
     setArticleId('');
-    setSelectedBrand('');
+    setSelectedBrand(undefined);
     setQuantity(1);
     setTargetLocation('');
     setInfoMessage(
@@ -707,7 +690,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                 onSelectBrandAndWarehouse={handleSelectBrandAndWarehouseLine}
                 onSelectArticle={(art) => {
                   setArticleId(art.id);
-                  setSelectedBrand('');
+                  setSelectedBrand(undefined);
                   setErrorMessage('');
                   setInfoMessage('');
                   if (transferItems.length === 0) {
@@ -761,8 +744,9 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                         transferItems.length > 0 && !!sourceWhId && line.warehouseId !== sourceWhId;
                       const isCurrentSelection =
                         sourceWhId === line.warehouseId &&
-                        (selectedBrand
-                          ? selectedBrand.toLowerCase().trim() === line.brand.toLowerCase().trim()
+                        (selectedBrand !== undefined
+                          ? cleanBrandName(selectedBrand).toLowerCase() ===
+                            cleanBrandName(line.brand).toLowerCase()
                           : allArticleBrands.length === 1);
 
                       return (
@@ -789,7 +773,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                         >
                           <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
                             <span className="font-semibold text-slate-900 shrink-0">
-                              {line.brand}
+                              {line.brand || 'Sans marque'}
                             </span>
                             <span className="text-slate-400">·</span>
                             <span className="inline-flex items-center gap-1 text-slate-600 font-medium text-[11px] shrink-0">
@@ -824,19 +808,29 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                     Marque à transférer ({sourceWh?.name || 'Source'})
                   </label>
                   <select
-                    value={selectedBrand}
+                    value={
+                      selectedBrand === undefined
+                        ? '__ALL__'
+                        : selectedBrand === ''
+                        ? '__UNBRANDED__'
+                        : selectedBrand
+                    }
                     onChange={(e) => {
-                      const nextBrand = e.target.value;
+                      const raw = e.target.value;
+                      const nextBrand =
+                        raw === '__ALL__' ? undefined : raw === '__UNBRANDED__' ? '' : raw;
                       setSelectedBrand(nextBrand);
-                      if (nextBrand && transferItems.length === 0) {
+                      if (nextBrand !== undefined && transferItems.length === 0) {
                         const entryInCurrentWh = sourceBrandsList.find(
-                          (b) => b.brand.toLowerCase().trim() === nextBrand.toLowerCase().trim()
+                          (b) =>
+                            cleanBrandName(b.brand).toLowerCase() ===
+                            cleanBrandName(nextBrand).toLowerCase()
                         );
                         if (!entryInCurrentWh || entryInCurrentWh.qty <= 0) {
                           const lineWithStock = allBrandWarehouseStockLines.find(
                             (l) =>
-                              l.brand.toLowerCase().trim() === nextBrand.toLowerCase().trim() &&
-                              l.qty > 0
+                              cleanBrandName(l.brand).toLowerCase() ===
+                                cleanBrandName(nextBrand).toLowerCase() && l.qty > 0
                           );
                           if (lineWithStock) {
                             setSourceWhId(lineWithStock.warehouseId);
@@ -852,12 +846,12 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                     }}
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 font-medium"
                   >
-                    <option value="">
+                    <option value="__ALL__">
                       Toutes marques disponibles dans {sourceWh?.name || 'la source'} ({totalAvailableAtSource})
                     </option>
                     {sourceBrandsList.map((b) => (
-                      <option key={b.brand} value={b.brand}>
-                        {b.brand} — Dispo source : {b.qty}
+                      <option key={b.brand || '__UNBRANDED__'} value={b.brand || '__UNBRANDED__'}>
+                        {b.brand || 'Sans marque'} — Dispo source : {b.qty}
                         {b.qty === 0 && b.totalAllWh > 0 ? ` (Autre dépôt : ${b.totalAllWh})` : ''}
                       </option>
                     ))}
@@ -988,8 +982,10 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                             <span className="font-mono font-bold text-slate-900">
                               {item.mainReference}
                             </span>
-                            {item.brand && (
-                              <span className="text-[11px] text-slate-500">· {item.brand}</span>
+                            {item.brand !== undefined && (
+                              <span className="text-[11px] text-slate-500">
+                                · {item.brand || 'Sans marque'}
+                              </span>
                             )}
                             <span className="text-[11px] font-mono text-slate-500 tabular-nums">
                               (Dispo : {availInSrc})
@@ -1183,8 +1179,10 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                         </td>
                         <td className="py-2 px-3">
                           <div className="font-medium text-slate-900">{it.designation}</div>
-                          {it.brand && (
-                            <div className="text-[11px] text-slate-500">{it.brand}</div>
+                          {it.brand !== undefined && (
+                            <div className="text-[11px] text-slate-500">
+                              {it.brand || 'Sans marque'}
+                            </div>
                           )}
                         </td>
                         <td className="py-2 px-3 font-mono text-[11px] text-slate-600">

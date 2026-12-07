@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useStock } from '../../context/StockContext';
 import { Article } from '../../types';
 import { formatFCFA } from '../../utils/formatters';
+import { cleanBrandName, getBrandStockAcrossWarehouses } from '../../utils/articleHelpers';
 import { X, ArrowUpRight, AlertTriangle, ShieldAlert } from 'lucide-react';
 import { ArticleSearchSelect } from '../common/ArticleSearchSelect';
 import { NumericInput } from '../common/NumericInput';
@@ -21,6 +22,7 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
 }) => {
   const {
     articles,
+    stocks,
     warehouses,
     selectedWarehouseId,
     getStockForArticleAndWarehouse,
@@ -30,7 +32,7 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
 
   const [warehouseId, setWarehouseId] = useState('');
   const [articleId, setArticleId] = useState('');
-  const [selectedBrand, setSelectedBrand] = useState('');
+  const [selectedBrand, setSelectedBrand] = useState<string | undefined>(undefined);
   const [quantity, setQuantity] = useState<number>(1);
   const [client, setClient] = useState('');
   const [documentRef, setDocumentRef] = useState('');
@@ -50,7 +52,7 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
 
       const defaultArt = preselectedArticleId || '';
       setArticleId(defaultArt);
-      setSelectedBrand('');
+      setSelectedBrand(undefined);
 
       setQuantity(1);
       setClient('');
@@ -65,8 +67,13 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
   if (!isOpen) return null;
 
   const selectedArticle = articles.find((a) => a.id === articleId);
+  const articleStocks = articleId ? stocks.filter((s) => s.articleId === articleId) : [];
   const currentStock =
-    warehouseId && articleId ? getStockForArticleAndWarehouse(articleId, warehouseId) : 0;
+    warehouseId && articleId
+      ? selectedArticle && selectedBrand !== undefined
+        ? getBrandStockAcrossWarehouses(articleStocks, selectedArticle, selectedBrand, warehouseId)
+        : getStockForArticleAndWarehouse(articleId, warehouseId)
+      : 0;
   const isNegativeRisk = quantity > currentStock;
   const newStockPreview = currentStock - (Number(quantity) || 0);
 
@@ -103,7 +110,7 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
       articleId,
       warehouseId,
       quantity: Number(quantity),
-      brand: selectedBrand || undefined,
+      brand: selectedBrand,
       client: client.trim(),
       documentRef: documentRef.trim(),
       reason: reason.trim(),
@@ -179,12 +186,12 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
             expandByBrandAndWarehouse={true}
             onSelectBrandAndWarehouse={(art, brand, whId) => {
               setArticleId(art.id);
-              setSelectedBrand(brand);
+              setSelectedBrand(cleanBrandName(brand));
               if (whId) setWarehouseId(whId);
             }}
             onSelectArticle={(art) => {
               setArticleId(art.id);
-              setSelectedBrand('');
+              setSelectedBrand(undefined);
             }}
             warehouseId={warehouseId}
             getStockForWarehouse={getStockForArticleAndWarehouse}

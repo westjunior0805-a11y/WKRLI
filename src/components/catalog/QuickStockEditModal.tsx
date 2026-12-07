@@ -374,29 +374,26 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
       return;
     }
 
-    // Validate all new brand slots have a name and no negative numbers exist
+    // Validate no duplicate brand names (at most one unbranded '' slot) and no negative numbers
     const seenNames = new Set<string>();
     for (const slot of brandSlots) {
       const cleanName = cleanBrandName(slot.brandName);
-      if (slot.isNew && !cleanName) {
-        setActiveSlotId(slot.slotId);
-        setError('Veuillez saisir le nom de la nouvelle marque ajoutée (ou la supprimer).');
-        return;
-      }
       if (slot.purchasePrice < 0 || slot.salePrice < 0) {
         setActiveSlotId(slot.slotId);
         setError('Les prix ne peuvent pas être négatifs.');
         return;
       }
-      if (cleanName) {
-        const lower = cleanName.toLowerCase();
-        if (seenNames.has(lower)) {
-          setActiveSlotId(slot.slotId);
-          setError(`La marque "${cleanName}" apparaît en double. Veuillez utiliser un nom distinct.`);
-          return;
-        }
-        seenNames.add(lower);
+      const lower = cleanName.toLowerCase();
+      if (seenNames.has(lower)) {
+        setActiveSlotId(slot.slotId);
+        setError(
+          cleanName
+            ? `La marque "${cleanName}" apparaît en double. Veuillez utiliser un nom distinct.`
+            : 'Un lot « Sans marque » existe déjà sur cette référence.'
+        );
+        return;
       }
+      seenNames.add(lower);
       for (const wh of warehouses) {
         const c = cellDrafts[makeCellKey(wh.id, slot.slotId)];
         if (c && c.quantity < 0) {
@@ -644,10 +641,7 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
                             title="Modifications en attente pour cette marque"
                           />
                         )}
-                        <span>
-                          {slot.brandName.trim() ||
-                            (slot.isNew ? 'Nouvelle marque' : 'Sans marque')}
-                        </span>
+                        <span>{slot.brandName.trim() || 'Sans marque'}</span>
                         <span
                           className={`font-mono text-[10px] px-1.5 py-0.2 ${
                             isActive
@@ -683,8 +677,8 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
                   onChange={(e) => updateActiveSlot({ brandName: e.target.value })}
                   placeholder={
                     activeSlot.isNew
-                      ? 'Saisir le nom de la nouvelle marque (ex: Donaldson, CTP...)'
-                      : 'Nom de la marque (ex: Caterpillar, CTP, ITR...)'
+                      ? 'Laisser vide pour « Sans marque », ou saisir une marque (ex: Donaldson, CTP...)'
+                      : 'Laisser vide pour « Sans marque », ou nom de marque (ex: Caterpillar, CTP...)'
                   }
                   className="w-full px-3 py-2 bg-[#F4F4F4] border border-[#E0E0E0] font-semibold text-[#111111] focus:outline-none focus:border-[#FFCD11]"
                 />
