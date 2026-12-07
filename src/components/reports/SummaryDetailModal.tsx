@@ -20,6 +20,7 @@ import {
   EffectiveSaleCreditInfo,
   getEffectiveSaleCreditInfo,
   getNetSaleAmount,
+  getEffectiveSaleItems,
 } from '../../utils/customerAccount';
 
 export type SummaryDetailType =
@@ -535,14 +536,20 @@ export const SummaryDetailModal: React.FC<SummaryDetailModalProps> = ({
                             </div>
                           </div>
                           <div className="pt-2 border-t border-[#E0E0E0] text-xs text-[#595959] leading-relaxed">
-                            {s.items.map((it, i) => (
-                              <span key={i} className="mr-2.5 inline-block">
-                                <strong className="font-mono text-[#111111]">{it.quantity}x</strong>{' '}
-                                <span className="font-mono font-semibold text-[#7A5C00]">{it.mainReference}</span>
-                                {' — '}
-                                <span>{it.designation}</span>
-                              </span>
-                            ))}
+                            {(() => {
+                              const eff = getEffectiveSaleItems(s);
+                              if (eff.activeItems.length === 0) {
+                                return <span className="italic text-rose-600">Toutes les pièces ont été retournées</span>;
+                              }
+                              return eff.activeItems.map((it, i) => (
+                                <span key={i} className="mr-2.5 inline-block">
+                                  <strong className="font-mono text-[#111111]">{it.quantity}x</strong>{' '}
+                                  <span className="font-mono font-semibold text-[#7A5C00]">{it.mainReference}</span>
+                                  {' — '}
+                                  <span>{it.designation}</span>
+                                </span>
+                              ));
+                            })()}
                           </div>
                         </button>
                       );

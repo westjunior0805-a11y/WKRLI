@@ -1,4 +1,201 @@
-import { Customer, CustomerDebtAdjustment, PaymentRecord, Sale } from '../types';
+import { Customer, CustomerDebtAdjustment, PaymentRecord, Sale, SaleItem } from '../types';
+
+export interface EffectiveSaleItem extends SaleItem {
+  /** Index d'origine dans sale.items */
+  originalIndex: number;
+  /** Quantité initiale vendue avant retours */
+  originalQuantity: number;
+  /** Quantité déjà retournée sur cette ligne */
+  returnedQuantity: number;
+}
+
+export interface ReturnedItemSummary {
+  articleId: string;
+  mainReference: string;
+  designation: string;
+  brand: string;
+  quantity: number;
+  unitPrice: number;
+  totalRefund: number;
+  returnNumbers: string[];
+  reasons: string[];
+}
+
+export interface EffectiveSaleItemsResult {
+  /** Lignes actives (quantité restante > 0) avec remise et totalLine proratisés */
+  activeItems: EffectiveSaleItem[];
+  /** Quantité déjà retournée indexée par position dans sale.items */
+  returnedQtyByItemIndex: number[];
+  /** Synthèse consolidée des pièces retournées sur cette facture */
+  returnedItemsSummary: ReturnedItemSummary[];
+  /** Sous-total brut des pièces actives restantes */
+  activeSubtotal: number;
+  /** Somme des remises ligne proratisées sur les pièces actives */
+  activeItemsDiscount: number;
+  /** Total net des lignes actives (avant éventuelle remise globale) */
+  activeLinesNetTotal: number;
+  /** Nombre total d'unités encore actives (non retournées) */
+  totalActiveQty: number;
+  /** Nombre total d'unités retournées */
+  totalReturnedQty: number;
+}
+
+const normalizeBrandKey = (brand?: string): string =>
+  (brand || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+
+/**
+ * Calcule de manière canonique et déterministe les lignes actives (non retournées) d'une vente
+ * en déduisant exactement toutes les quantités enregistrées dans `sale.returns`.
+ * Gère les ventes multi-marques (même articleId, marques ou prix différents) en associant
+ * chaque retour en priorité par (articleId + marque + prix unitaire), puis (articleId + marque),
+ * puis (articleId).
+ */
+export function getEffectiveSaleItems(sale: Sale): EffectiveSaleItemsResult {
+  const items = sale?.items || [];
+  const returnsList = sale?.returns || [];
+  const returnedQtyByItemIndex = items.map(() => 0);
+  const remainingByIndex = items.map((it) => Math.max(0, Number(it.quantity) || 0));
+
+  const returnedSummaryMap = new Map<string, ReturnedItemSummary>();
+
+  for (const ret of returnsList) {
+    const retNum = ret.returnNumber || ret.id;
+    for (const ri of ret.items || []) {
+      let qtyToAllocate = Math.max(0, Number(ri.quantity) || 0);
+      if (qtyToAllocate <= 0) continue;
+
+      const riBrand = normalizeBrandKey(ri.brand);
+      const riPrice = Math.round(Number(ri.unitPrice) || 0);
+
+      // Synthèse consolidée des pièces retournées (pour affichage lecture seule / audit)
+      const summaryKey = `${ri.articleId}__${riBrand}__${riPrice}`;
+      const existingSum = returnedSummaryMap.get(summaryKey);
+      if (existingSum) {
+        existingSum.quantity += qtyToAllocate;
+        existingSum.totalRefund += Number(ri.totalRefund) || 0;
+        if (retNum && !existingSum.returnNumbers.includes(retNum)) {
+          existingSum.returnNumbers.push(retNum);
+        }
+        if (ri.reason && !existingSum.reasons.includes(ri.reason)) {
+          existingSum.reasons.push(ri.reason);
+        }
+      } else {
+        returnedSummaryMap.set(summaryKey, {
+          articleId: ri.articleId,
+          mainReference: ri.mainReference || '',
+          designation: ri.designation || 'Pièce',
+          brand: ri.brand || '',
+          quantity: qtyToAllocate,
+          unitPrice: riPrice,
+          totalRefund: Number(ri.totalRefund) || 0,
+          returnNumbers: retNum ? [retNum] : [],
+          reasons: ri.reason ? [ri.reason] : [],
+        });
+      }
+
+      // Allocation en 3 passes pour déduire de la bonne ligne dans sale.items
+      const passes: Array<(si: SaleItem) => boolean> = [
+        (si) =>
+          si.articleId === ri.articleId &&
+          normalizeBrandKey(si.brand) === riBrand &&
+          (Math.round(Number(si.unitPrice) || 0) === riPrice ||
+            Math.round((Number(si.totalLine) || 0) / Math.max(1, Number(si.quantity) || 1)) === riPrice),
+        (si) =>
+          si.articleId === ri.articleId &&
+          normalizeBrandKey(si.brand) === riBrand,
+        (si) => si.articleId === ri.articleId,
+      ];
+
+      for (const predicate of passes) {
+        if (qtyToAllocate <= 0) break;
+        for (let idx = 0; idx < items.length; idx++) {
+          if (qtyToAllocate <= 0) break;
+          if (remainingByIndex[idx] <= 0) continue;
+          if (!predicate(items[idx])) continue;
+
+          const take = Math.min(remainingByIndex[idx], qtyToAllocate);
+          remainingByIndex[idx] -= take;
+          returnedQtyByItemIndex[idx] += take;
+          qtyToAllocate -= take;
+        }
+      }
+    }
+  }
+
+  const activeItems: EffectiveSaleItem[] = [];
+  let activeSubtotal = 0;
+  let activeItemsDiscount = 0;
+  let activeLinesNetTotal = 0;
+  let totalActiveQty = 0;
+  let totalReturnedQty = 0;
+
+  items.forEach((item, idx) => {
+    const origQty = Math.max(0, Number(item.quantity) || 0);
+    const retQty = returnedQtyByItemIndex[idx] || 0;
+    const remQty = Math.max(0, origQty - retQty);
+    totalReturnedQty += retQty;
+
+    if (remQty <= 0) return;
+
+    const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
+    const grossActive = remQty * unitPrice;
+    const origDisc = Math.max(0, Number(item.discountAmount) || 0);
+    const proratedDiscount =
+      remQty === origQty
+        ? origDisc
+        : origQty > 0
+        ? Math.min(grossActive, Math.round((origDisc * remQty) / origQty))
+        : 0;
+    const totalLineActive = Math.max(0, grossActive - proratedDiscount);
+    const discountPercent =
+      grossActive > 0 ? Math.round((proratedDiscount / grossActive) * 1000) / 10 : 0;
+
+    activeSubtotal += grossActive;
+    activeItemsDiscount += proratedDiscount;
+    activeLinesNetTotal += totalLineActive;
+    totalActiveQty += remQty;
+
+    activeItems.push({
+      ...item,
+      quantity: remQty,
+      discountAmount: proratedDiscount,
+      discountPercent,
+      totalLine: totalLineActive,
+      originalIndex: idx,
+      originalQuantity: origQty,
+      returnedQuantity: retQty,
+    });
+  });
+
+  return {
+    activeItems,
+    returnedQtyByItemIndex,
+    returnedItemsSummary: Array.from(returnedSummaryMap.values()),
+    activeSubtotal,
+    activeItemsDiscount,
+    activeLinesNetTotal,
+    totalActiveQty,
+    totalReturnedQty,
+  };
+}
+
+/**
+ * Calcule le coût d'achat net (COGS) d'une vente en excluant les pièces retournées
+ * ainsi que les ventes annulées ou intégralement remboursées.
+ */
+export function getNetSaleCost(sale: Sale): number {
+  if (!sale || sale.status === 'CANCELLED' || sale.status === 'REFUNDED') {
+    return 0;
+  }
+  const { activeItems } = getEffectiveSaleItems(sale);
+  return activeItems.reduce(
+    (sum, item) => sum + (Number(item.quantity) || 0) * (Number(item.unitCost) || 0),
+    0
+  );
+}
 
 export interface CustomerCreditSummary {
   /** Achats à crédit (non payés directement au comptoir) */

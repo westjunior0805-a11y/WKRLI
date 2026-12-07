@@ -36,6 +36,7 @@ import {
   getSaleReturnBreakdown,
   getNetSaleAmount,
   getSaleItemReturnRefund,
+  getEffectiveSaleItems,
   computeEffectiveSaleCreditMap,
   getEffectiveSaleCreditInfo,
 } from '../../utils/customerAccount';
@@ -218,8 +219,8 @@ export const SalesHistoryView: React.FC = () => {
           cmp = (a.customerName || '').localeCompare(b.customerName || '', 'fr');
           break;
         case 'itemsCount': {
-          const qtyA = a.items.reduce((sum, i) => sum + i.quantity, 0);
-          const qtyB = b.items.reduce((sum, i) => sum + i.quantity, 0);
+          const qtyA = getEffectiveSaleItems(a).totalActiveQty;
+          const qtyB = getEffectiveSaleItems(b).totalActiveQty;
           cmp = qtyA - qtyB;
           break;
         }
@@ -269,6 +270,8 @@ export const SalesHistoryView: React.FC = () => {
 
     const rows = filteredSales.map((s) => {
       const creditInfo = getEffectiveSaleCreditInfo(s, saleCreditMap);
+      const effective = getEffectiveSaleItems(s);
+      const activeDiscount = Math.max(0, effective.activeSubtotal - creditInfo.netSaleAmount);
       return [
         s.id,
         s.receiptNumber,
@@ -276,14 +279,18 @@ export const SalesHistoryView: React.FC = () => {
         s.warehouseName,
         s.customerName,
         s.userName,
-        s.subtotal,
-        s.totalDiscount,
+        effective.activeSubtotal,
+        activeDiscount,
         creditInfo.netSaleAmount,
         creditInfo.effectivePaid,
         creditInfo.effectiveRemainingDue,
         creditInfo.effectivePaymentStatus,
         s.status,
-        s.items.map((i) => `${i.quantity}x ${i.mainReference}`).join(' | '),
+        effective.activeItems.length > 0
+          ? effective.activeItems.map((i) => `${i.quantity}x ${i.mainReference}`).join(' | ')
+          : effective.totalReturnedQty > 0
+          ? 'Pièces retournées'
+          : '',
         s.notes || '',
       ];
     });
@@ -316,13 +323,15 @@ export const SalesHistoryView: React.FC = () => {
   };
 
   const handleOpenEditModal = (sale: Sale) => {
+    const effective = getEffectiveSaleItems(sale);
+    const netSaleAmt = getNetSaleAmount(sale);
     setSaleToEdit(sale);
     setEditDate(sale.date ? sale.date.slice(0, 10) : new Date().toISOString().slice(0, 10));
     setEditWarehouseId(sale.warehouseId || warehouses[0]?.id || '');
     setEditCustomerId(sale.customerId || '');
     setEditCustomerName(sale.customerName || '');
     setEditCustomerPhone(sale.customerPhone || '');
-    const mappedLines: EditableSaleLine[] = sale.items.map((it, idx) => ({
+    const mappedLines: EditableSaleLine[] = effective.activeItems.map((it, idx) => ({
       rowKey: `line_${idx}_${it.articleId}_${Date.now()}`,
       articleId: it.articleId,
       mainReference: it.mainReference,
@@ -337,15 +346,23 @@ export const SalesHistoryView: React.FC = () => {
       sourceWarehouseId: it.sourceWarehouseId || sale.warehouseId || warehouses[0]?.id || '',
     }));
     setEditItems(mappedLines);
-    const itemsDiscSum = mappedLines.reduce((s, l) => s + l.discountAmount, 0);
-    setEditExtraDiscount(Math.max(0, (sale.totalDiscount || 0) - itemsDiscSum));
-    setEditTotalPaid(sale.totalPaid);
+    const activeLinesNet = mappedLines.reduce(
+      (s, l) => s + Math.max(0, l.quantity * l.unitPrice - l.discountAmount),
+      0
+    );
+    setEditExtraDiscount(Math.max(0, Math.round(activeLinesNet - netSaleAmt)));
+    setEditTotalPaid(Math.min(netSaleAmt, Math.max(0, sale.totalPaid || 0)));
     const existingPayment = payments.find((p) => p.saleId === sale.id);
     setEditPaymentMethod(existingPayment?.method || 'ESPECES');
     setEditNotes(sale.notes || '');
     setEditArticleSearch('');
     setEditError('');
   };
+
+  const saleToEditEffective = useMemo(
+    () => (saleToEdit ? getEffectiveSaleItems(saleToEdit) : null),
+    [saleToEdit]
+  );
 
   const editFinancialSummary = useMemo(() => {
     const subtotal = editItems.reduce((sum, it) => sum + it.quantity * it.unitPrice, 0);
@@ -355,18 +372,19 @@ export const SalesHistoryView: React.FC = () => {
     );
     const extraDiscount = Math.max(0, Math.round(editExtraDiscount || 0));
     const totalDiscount = Math.min(subtotal, itemsDiscount + extraDiscount);
+    // editItems contient uniquement les pièces actives (hors retours déjà enregistrés),
+    // donc totalAmount est directement le nouveau montant net actif de la facture.
     const totalAmount = Math.max(0, Math.round(subtotal - totalDiscount));
-    const refunded = saleToEdit?.refundedAmount || 0;
-    const netAfterRefund = Math.max(0, totalAmount - refunded);
     const clampedPaid = Math.max(0, Math.min(totalAmount, Math.round(editTotalPaid || 0)));
-    const remainingDue = Math.max(0, netAfterRefund - clampedPaid);
+    const remainingDue = Math.max(0, totalAmount - clampedPaid);
+    const previousNetAmount = saleToEdit ? getNetSaleAmount(saleToEdit) : 0;
     return {
       subtotal,
       itemsDiscount,
       extraDiscount,
       totalDiscount,
       totalAmount,
-      netAfterRefund,
+      previousNetAmount,
       clampedPaid,
       remainingDue,
     };
@@ -456,6 +474,7 @@ export const SalesHistoryView: React.FC = () => {
       extraDiscount: editExtraDiscount,
       totalPaid: editFinancialSummary.clampedPaid,
       paymentMethod: editFinancialSummary.clampedPaid > 0 ? editPaymentMethod : undefined,
+      itemsAreNetAfterReturns: true,
       updatedItems: editItems.map((it) => ({
         articleId: it.articleId,
         mainReference: it.mainReference,
@@ -480,6 +499,7 @@ export const SalesHistoryView: React.FC = () => {
 
   const handleOpenReturnModal = (sale: Sale) => {
     setSaleForReturn(sale);
+    const effective = getEffectiveSaleItems(sale);
     const initialSelections: Record<
       string,
       {
@@ -490,14 +510,11 @@ export const SalesHistoryView: React.FC = () => {
       }
     > = {};
 
-    sale.items.forEach((it) => {
-      const alreadyReturned = (sale.returns || []).reduce((sum, ret) => {
-        const matching = ret.items.find((ri) => ri.articleId === it.articleId);
-        return sum + (matching ? matching.quantity : 0);
-      }, 0);
+    sale.items.forEach((it, idx) => {
+      const alreadyReturned = effective.returnedQtyByItemIndex[idx] || 0;
       const remainingQty = Math.max(0, it.quantity - alreadyReturned);
 
-      initialSelections[it.articleId] = {
+      initialSelections[String(idx)] = {
         selected: remainingQty > 0,
         quantity: remainingQty > 0 ? 1 : 0,
         reason: 'CUSTOMER_RETRACTION',
@@ -519,16 +536,23 @@ export const SalesHistoryView: React.FC = () => {
 
     const itemsToReturn: {
       articleId: string;
+      brand?: string;
+      saleItemIndex?: number;
       quantity: number;
       reason: 'DEFECTIVE' | 'WRONG_ITEM' | 'CUSTOMER_RETRACTION' | 'OTHER';
       reasonDetail?: string;
       warehouseId?: string;
     }[] = [];
 
-    Object.entries(returnItemSelections).forEach(([artId, val]) => {
+    Object.entries(returnItemSelections).forEach(([idxKey, val]) => {
       if (val.selected && val.quantity > 0) {
+        const lineIdx = Number(idxKey);
+        const saleItem = Number.isInteger(lineIdx) ? saleForReturn.items[lineIdx] : undefined;
+        if (!saleItem) return;
         itemsToReturn.push({
-          articleId: artId,
+          articleId: saleItem.articleId,
+          brand: saleItem.brand,
+          saleItemIndex: lineIdx,
           quantity: val.quantity,
           reason: val.reason,
           reasonDetail: val.detail || undefined,
@@ -673,6 +697,7 @@ export const SalesHistoryView: React.FC = () => {
                 const isPaid = creditInfo.effectivePaymentStatus === 'PAID';
                 const isPartial = creditInfo.effectivePaymentStatus === 'PARTIALLY_PAID';
                 const returnBreakdown = getSaleReturnBreakdown(sale);
+                const effectiveSale = getEffectiveSaleItems(sale);
                 const netSaleTotal = creditInfo.netSaleAmount;
 
                 return (
@@ -770,7 +795,16 @@ export const SalesHistoryView: React.FC = () => {
                     </div>
 
                     <div className="text-[11px] text-[#595959] truncate">
-                      {sale.items.map((i) => `${i.quantity}x ${i.mainReference}`).join(', ')}
+                      {effectiveSale.activeItems.length > 0
+                        ? effectiveSale.activeItems.map((i) => `${i.quantity}x ${i.mainReference}`).join(', ')
+                        : effectiveSale.totalReturnedQty > 0
+                        ? 'Toutes les pièces retournées'
+                        : '—'}
+                      {effectiveSale.totalReturnedQty > 0 && effectiveSale.activeItems.length > 0 && (
+                        <span className="ml-1.5 text-[10px] font-semibold text-amber-700">
+                          (-{effectiveSale.totalReturnedQty} ret.)
+                        </span>
+                      )}
                     </div>
 
                     <div className="pt-2 border-t border-[#EFEFEF] grid grid-cols-3 gap-2 text-[11px]">
@@ -869,6 +903,7 @@ export const SalesHistoryView: React.FC = () => {
                   const isPaid = creditInfo.effectivePaymentStatus === 'PAID';
                   const isPartial = creditInfo.effectivePaymentStatus === 'PARTIALLY_PAID';
                   const returnBreakdown = getSaleReturnBreakdown(sale);
+                  const effectiveSale = getEffectiveSaleItems(sale);
                   const netSaleTotal = creditInfo.netSaleAmount;
 
                   return (
@@ -932,12 +967,35 @@ export const SalesHistoryView: React.FC = () => {
                         )}
                       </td>
 
-                      {/* Items summary */}
+                      {/* Items summary (pièces actives hors retours) */}
                       <td
                         className="py-2.5 px-2 text-slate-600 truncate hidden lg:table-cell"
-                        title={sale.items.map((i) => `${i.quantity}x ${i.mainReference}`).join(', ')}
+                        title={
+                          effectiveSale.activeItems.length > 0
+                            ? `${effectiveSale.activeItems.map((i) => `${i.quantity}x ${i.mainReference}`).join(', ')}${
+                                effectiveSale.totalReturnedQty > 0
+                                  ? ` (${effectiveSale.totalReturnedQty} pièce(s) retournée(s))`
+                                  : ''
+                              }`
+                            : 'Toutes les pièces ont été retournées'
+                        }
                       >
-                        {sale.items.map((i) => `${i.quantity}x ${i.mainReference}`).join(', ')}
+                        {effectiveSale.activeItems.length > 0 ? (
+                          <>
+                            <span>
+                              {effectiveSale.activeItems.map((i) => `${i.quantity}x ${i.mainReference}`).join(', ')}
+                            </span>
+                            {effectiveSale.totalReturnedQty > 0 && (
+                              <span className="ml-1 text-[10px] font-semibold text-amber-700">
+                                (-{effectiveSale.totalReturnedQty} ret.)
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="italic text-rose-600 text-[11px]">
+                            Toutes pièces retournées
+                          </span>
+                        )}
                       </td>
 
                       {/* Net Amount */}
@@ -1143,9 +1201,23 @@ export const SalesHistoryView: React.FC = () => {
               </button>
             </div>
 
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Cette opération va <strong>remettre en stock</strong> les {saleToCancel.items.reduce((s, i) => s + i.quantity, 0)} pièce(s) dans le magasin <strong>{saleToCancel.warehouseName}</strong> et consigner un mouvement de régularisation d'entrée.
-            </p>
+            {(() => {
+              const cancelEffective = getEffectiveSaleItems(saleToCancel);
+              return (
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Cette opération va <strong>remettre en stock</strong> les{' '}
+                  {cancelEffective.totalActiveQty} pièce(s) restante(s) dans le magasin{' '}
+                  <strong>{saleToCancel.warehouseName}</strong>
+                  {cancelEffective.totalReturnedQty > 0 && (
+                    <span>
+                      {' '}
+                      (les {cancelEffective.totalReturnedQty} pièce(s) déjà retournée(s) ne seront pas réintégrées une seconde fois)
+                    </span>
+                  )}{' '}
+                  et consigner un mouvement de régularisation d&apos;entrée.
+                </p>
+              );
+            })()}
 
             {cancelError && (
               <div className="p-3 bg-rose-50 border border-rose-200 rounded text-rose-700 text-xs">
@@ -1227,9 +1299,9 @@ export const SalesHistoryView: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Voulez-vous vraiment supprimer définitivement la vente <strong>{saleToDelete.receiptNumber}</strong> ({formatFCFA(saleToDelete.totalAmount)}) ?
+              Voulez-vous vraiment supprimer définitivement la vente <strong>{saleToDelete.receiptNumber}</strong> (Net : {formatFCFA(getNetSaleAmount(saleToDelete))}) ?
               {saleToDelete.status !== 'CANCELLED' && saleToDelete.status !== 'REFUNDED' && (
-                <span> Les pièces non retournées seront réintégrées au stock, l'éventuelle créance client sera annulée et cette transaction disparaîtra de tous les tableaux et rapports.</span>
+                <span> Les pièces non retournées seront réintégrées au stock, l&apos;éventuelle créance client sera annulée et cette transaction disparaîtra de tous les tableaux et rapports.</span>
               )}
             </p>
 
@@ -1421,13 +1493,60 @@ export const SalesHistoryView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Section 2 : Pièces vendues (Prix, Quantité, Marque, Remise, Ajout/Suppression) */}
+                {/* Rappel en lecture seule des pièces déjà retournées (déduites de la facture) */}
+                {saleToEditEffective && saleToEditEffective.returnedItemsSummary.length > 0 && (
+                  <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber-200">
+                        <Undo2 className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                        <span>
+                          Pièces déjà retournées ({saleToEditEffective.totalReturnedQty} unité
+                          {saleToEditEffective.totalReturnedQty > 1 ? 's' : ''}) — retirées de la facture
+                        </span>
+                      </div>
+                      <span className="font-mono font-bold text-xs text-rose-700">
+                        -{formatFCFA(getSaleReturnBreakdown(saleToEdit).totalReturned)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                      Ces pièces ont été enregistrées en retour et ne figurent plus dans les lignes actives ci-dessous. Elles restent archivées pour l&apos;historique des retours et du stock.
+                    </p>
+                    <div className="divide-y divide-amber-200/80 border-t border-amber-200 pt-1">
+                      {saleToEditEffective.returnedItemsSummary.map((retItem, rIdx) => (
+                        <div
+                          key={`${retItem.articleId}-${retItem.brand || ''}-${rIdx}`}
+                          className="py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono font-bold text-amber-950 dark:text-amber-100">
+                              {retItem.quantity}x {retItem.mainReference}
+                            </span>
+                            <span className="text-amber-900/80 dark:text-amber-200/80 ml-1.5">
+                              {retItem.designation}
+                              {retItem.brand ? ` (${retItem.brand})` : ''}
+                            </span>
+                            {retItem.returnNumbers.length > 0 && (
+                              <span className="ml-1.5 font-mono text-[10px] text-amber-700">
+                                [{retItem.returnNumbers.join(', ')}]
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono font-semibold text-rose-700 shrink-0">
+                            -{formatFCFA(retItem.totalRefund)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Section 2 : Pièces actives de la facture (hors pièces retournées) */}
                 <div className="border border-[#E0E0E0] dark:border-slate-700 bg-white dark:bg-slate-900">
                   <div className="px-4 py-3 bg-[#FFF9DF] dark:bg-slate-800/80 border-b border-[#E5C130] dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Package className="w-4 h-4 text-[#7A5C00]" />
                       <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#111111] dark:text-white">
-                        Pièces vendues ({editItems.length} {editItems.length > 1 ? 'lignes' : 'ligne'})
+                        Pièces actives de la facture ({editItems.length} {editItems.length > 1 ? 'lignes' : 'ligne'})
                       </h4>
                     </div>
 
@@ -1480,6 +1599,11 @@ export const SalesHistoryView: React.FC = () => {
 
                   {/* Editable items list */}
                   <div className="divide-y divide-[#E0E0E0] dark:divide-slate-800">
+                    {editItems.length === 0 && (
+                      <div className="p-6 text-center text-xs text-[#595959]">
+                        Toutes les pièces de cette facture ont été retournées. Vous pouvez rechercher et ajouter une nouvelle pièce ci-dessus si vous souhaitez remplacer ou compléter la facture.
+                      </div>
+                    )}
                     {editItems.map((line) => {
                       const catalogArt = articles.find((a) => a.id === line.articleId);
                       const brandOffers = catalogArt ? getArticleBrandOffers(catalogArt) : [];
@@ -1728,9 +1852,9 @@ export const SalesHistoryView: React.FC = () => {
                       <span className="font-mono font-extrabold text-base text-[#111111] dark:text-white">
                         {formatFCFA(editFinancialSummary.totalAmount)}
                       </span>
-                      {editFinancialSummary.totalAmount !== saleToEdit.totalAmount && (
+                      {editFinancialSummary.totalAmount !== editFinancialSummary.previousNetAmount && (
                         <span className="block text-[10px] font-mono text-[#7A5C00]">
-                          Ancien : {formatFCFA(saleToEdit.totalAmount)}
+                          Ancien net : {formatFCFA(editFinancialSummary.previousNetAmount)}
                         </span>
                       )}
                     </div>
@@ -1897,17 +2021,24 @@ export const SalesHistoryView: React.FC = () => {
               </div>
             )}
 
-            {saleForReturn.remainingDue > 0 && (
-              <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 rounded-xl text-xs space-y-1">
-                <div className="flex items-center gap-1.5 font-bold text-amber-900 dark:text-amber-200">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>Vente à crédit / Solde restant dû : {formatFCFA(saleForReturn.remainingDue)}</span>
+            {(() => {
+              const returnCreditInfo = getEffectiveSaleCreditInfo(saleForReturn, saleCreditMap);
+              if (returnCreditInfo.effectiveRemainingDue <= 0) return null;
+              return (
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 rounded-xl text-xs space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>
+                      Vente à crédit / Solde restant dû :{' '}
+                      {formatFCFA(returnCreditInfo.effectiveRemainingDue)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                    Cette vente comporte une créance en cours. La valeur des pièces retournées sera <strong>d&apos;abord déduite de la créance due par le client</strong>. Seul l&apos;éventuel surplus pourra faire l&apos;objet d&apos;un remboursement ou d&apos;un avoir.
+                  </p>
                 </div>
-                <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                  Cette vente comporte une créance en cours. La valeur des pièces retournées sera <strong>d&apos;abord déduite de la créance due par le client</strong>. Seul l&apos;éventuel surplus pourra faire l&apos;objet d&apos;un remboursement ou d&apos;un avoir.
-                </p>
-              </div>
-            )}
+              );
+            })()}
 
             <form onSubmit={handleExecuteReturn} className="space-y-4 text-xs">
               <div>
@@ -1916,158 +2047,191 @@ export const SalesHistoryView: React.FC = () => {
                 </label>
 
                 <div className="space-y-2 border border-slate-200 dark:border-slate-700 rounded-xl p-3 bg-slate-50/50 dark:bg-slate-800/40">
-                  {saleForReturn.items.map((it) => {
-                    const sel = returnItemSelections[it.articleId] || {
-                      selected: false,
-                      quantity: 0,
-                      reason: 'CUSTOMER_RETRACTION',
-                      detail: '',
-                    };
+                  {(() => {
+                    const returnEffective = getEffectiveSaleItems(saleForReturn);
+                    return saleForReturn.items.map((it, idx) => {
+                      const lineKey = String(idx);
+                      const sel = returnItemSelections[lineKey] || {
+                        selected: false,
+                        quantity: 0,
+                        reason: 'CUSTOMER_RETRACTION' as const,
+                        detail: '',
+                      };
 
-                    const alreadyReturned = (saleForReturn.returns || []).reduce((sum, ret) => {
-                      const match = ret.items.find((ri) => ri.articleId === it.articleId);
-                      return sum + (match ? match.quantity : 0);
-                    }, 0);
-                    const maxReturnable = Math.max(0, it.quantity - alreadyReturned);
+                      const alreadyReturned = returnEffective.returnedQtyByItemIndex[idx] || 0;
+                      const maxReturnable = Math.max(0, it.quantity - alreadyReturned);
 
-                    return (
-                      <div
-                        key={it.articleId}
-                        className={`p-3 rounded-lg border transition-all ${
-                          sel.selected
-                            ? 'bg-white dark:bg-slate-800 border-[#E5C130] dark:border-[#FFCD11]/40 shadow-2xs'
-                            : 'bg-white/60 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 opacity-70'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <label className="flex items-start gap-2.5 cursor-pointer flex-1">
-                            <input
-                              type="checkbox"
-                              checked={sel.selected}
-                              disabled={maxReturnable <= 0}
-                              onChange={(e) => {
-                                setReturnItemSelections((prev) => ({
-                                  ...prev,
-                                  [it.articleId]: {
-                                    ...sel,
-                                    selected: e.target.checked,
-                                    quantity: e.target.checked ? (sel.quantity > 0 ? sel.quantity : 1) : 0,
-                                  },
-                                }));
-                              }}
-                              className="mt-1 rounded text-[#7A5C00] focus:ring-[#FFCD11]"
-                            />
-                            <div>
-                              <span className="font-mono font-bold text-slate-900 dark:text-white">
-                                {it.mainReference}
-                              </span>
-                              <span className="block font-cormorant text-[15px] font-semibold text-slate-600 dark:text-slate-300 leading-tight">{it.designation}</span>
-                              <span className="text-[10px] text-slate-400 font-mono">
-                                {(() => {
-                                  const { netUnitPrice } = getSaleItemReturnRefund(
-                                    saleForReturn,
-                                    it,
-                                    it.quantity
-                                  );
-                                  return (
-                                    <>
-                                      Vendu : {it.quantity} {it.unit} à {formatFCFA(netUnitPrice)}
-                                      {netUnitPrice < it.unitPrice && (
-                                        <span className="text-amber-600 ml-1">
-                                          (net après remise · brut : {formatFCFA(it.unitPrice)})
-                                        </span>
-                                      )}
-                                      {alreadyReturned > 0
-                                        ? ` (Déjà retourné : ${alreadyReturned})`
-                                        : ''}
-                                    </>
-                                  );
-                                })()}
-                              </span>
-                            </div>
-                          </label>
-
-                          {maxReturnable > 0 ? (
-                            <div className="flex items-center gap-1 shrink-0">
-                              <span className="text-[10px] text-slate-400 font-semibold">Qte retour :</span>
-                              <NumericInput
-                                min={1}
-                                max={maxReturnable}
-                                disabled={!sel.selected}
-                                value={sel.quantity}
-                                onChange={(val) => {
-                                  const clamped = Math.max(1, Math.min(maxReturnable, Math.floor(val)));
+                      return (
+                        <div
+                          key={`${it.articleId}-${idx}`}
+                          className={`p-3 rounded-lg border transition-all ${
+                            sel.selected
+                              ? 'bg-white dark:bg-slate-800 border-[#E5C130] dark:border-[#FFCD11]/40 shadow-2xs'
+                              : 'bg-white/60 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 opacity-70'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <label className="flex items-start gap-2.5 cursor-pointer flex-1">
+                              <input
+                                type="checkbox"
+                                checked={sel.selected}
+                                disabled={maxReturnable <= 0}
+                                onChange={(e) => {
                                   setReturnItemSelections((prev) => ({
                                     ...prev,
-                                    [it.articleId]: { ...sel, quantity: clamped },
+                                    [lineKey]: {
+                                      ...sel,
+                                      selected: e.target.checked,
+                                      quantity: e.target.checked
+                                        ? sel.quantity > 0
+                                          ? sel.quantity
+                                          : 1
+                                        : 0,
+                                    },
                                   }));
                                 }}
-                                placeholder="1"
-                                className="w-16 px-2 py-1 text-center font-mono font-bold border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800"
+                                className="mt-1 rounded text-[#7A5C00] focus:ring-[#FFCD11]"
                               />
-                            </div>
-                          ) : (
-                            <span className="text-[10px] font-bold text-slate-400">Totalement retourné</span>
-                          )}
-                        </div>
-
-                        {sel.selected && (
-                          <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-[11px]">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               <div>
-                                <span className="text-slate-500 font-medium block mb-0.5">Motif du retour :</span>
-                                <select
-                                  value={sel.reason}
-                                  onChange={(e) => {
-                                    setReturnItemSelections((prev) => ({
-                                      ...prev,
-                                      [it.articleId]: { ...sel, reason: e.target.value as any },
-                                    }));
-                                  }}
-                                  className="w-full px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800"
-                                >
-                                  <option value="CUSTOMER_RETRACTION">Rétractation / Non utilisé (Réintégré au stock)</option>
-                                  <option value="WRONG_ITEM">Erreur de référence / Incompatible (Réintégré au stock)</option>
-                                  <option value="DEFECTIVE">Pièce défectueuse / Problème usine (NON réintégrée au stock)</option>
-                                  <option value="OTHER">Autre motif (Réintégré au stock)</option>
-                                </select>
-                              </div>
-
-                              <div>
-                                <span className="text-slate-500 font-medium block mb-0.5">Précision (optionnelle) :</span>
-                                <input
-                                  type="text"
-                                  value={sel.detail}
-                                  placeholder="Détail du problème..."
-                                  onChange={(e) => {
-                                    setReturnItemSelections((prev) => ({
-                                      ...prev,
-                                      [it.articleId]: { ...sel, detail: e.target.value },
-                                    }));
-                                  }}
-                                  className="w-full px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800"
-                                />
-                              </div>
-                            </div>
-
-                            {sel.reason === 'DEFECTIVE' ? (
-                              <div className="px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 font-semibold text-[10px] flex items-center gap-1.5">
-                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                                <span>
-                                  Pièce défectueuse : le stock physique disponible ne sera PAS augmenté (le remboursement ou avoir client reste pris en compte).
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                                    {it.mainReference}
+                                  </span>
+                                  {it.brand && (
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 rounded">
+                                      {it.brand}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="block font-cormorant text-[15px] font-semibold text-slate-600 dark:text-slate-300 leading-tight">
+                                  {it.designation}
+                                </span>
+                                <span className="text-[10px] text-slate-400 font-mono">
+                                  {(() => {
+                                    const { netUnitPrice } = getSaleItemReturnRefund(
+                                      saleForReturn,
+                                      it,
+                                      it.quantity
+                                    );
+                                    return (
+                                      <>
+                                        Vendu : {it.quantity} {it.unit} à {formatFCFA(netUnitPrice)}
+                                        {netUnitPrice < it.unitPrice && (
+                                          <span className="text-amber-600 ml-1">
+                                            (net après remise · brut : {formatFCFA(it.unitPrice)})
+                                          </span>
+                                        )}
+                                        {alreadyReturned > 0
+                                          ? ` (Déjà retourné : ${alreadyReturned})`
+                                          : ''}
+                                      </>
+                                    );
+                                  })()}
                                 </span>
                               </div>
-                            ) : (
-                              <div className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-medium text-[10px] flex items-center gap-1.5">
-                                <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
-                                <span>Cette pièce sera réintégrée au stock physique disponible.</span>
+                            </label>
+
+                            {maxReturnable > 0 ? (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <span className="text-[10px] text-slate-400 font-semibold">
+                                  Qte retour :
+                                </span>
+                                <NumericInput
+                                  min={1}
+                                  max={maxReturnable}
+                                  disabled={!sel.selected}
+                                  value={sel.quantity}
+                                  onChange={(val) => {
+                                    const clamped = Math.max(
+                                      1,
+                                      Math.min(maxReturnable, Math.floor(val))
+                                    );
+                                    setReturnItemSelections((prev) => ({
+                                      ...prev,
+                                      [lineKey]: { ...sel, quantity: clamped },
+                                    }));
+                                  }}
+                                  placeholder="1"
+                                  className="w-16 px-2 py-1 text-center font-mono font-bold border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800"
+                                />
                               </div>
+                            ) : (
+                              <span className="text-[10px] font-bold text-slate-400">
+                                Totalement retourné
+                              </span>
                             )}
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
+
+                          {sel.selected && (
+                            <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-[11px]">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <span className="text-slate-500 font-medium block mb-0.5">
+                                    Motif du retour :
+                                  </span>
+                                  <select
+                                    value={sel.reason}
+                                    onChange={(e) => {
+                                      setReturnItemSelections((prev) => ({
+                                        ...prev,
+                                        [lineKey]: { ...sel, reason: e.target.value as any },
+                                      }));
+                                    }}
+                                    className="w-full px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800"
+                                  >
+                                    <option value="CUSTOMER_RETRACTION">
+                                      Rétractation / Non utilisé (Réintégré au stock)
+                                    </option>
+                                    <option value="WRONG_ITEM">
+                                      Erreur de référence / Incompatible (Réintégré au stock)
+                                    </option>
+                                    <option value="DEFECTIVE">
+                                      Pièce défectueuse / Problème usine (NON réintégrée au stock)
+                                    </option>
+                                    <option value="OTHER">Autre motif (Réintégré au stock)</option>
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <span className="text-slate-500 font-medium block mb-0.5">
+                                    Précision (optionnelle) :
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={sel.detail}
+                                    placeholder="Détail du problème..."
+                                    onChange={(e) => {
+                                      setReturnItemSelections((prev) => ({
+                                        ...prev,
+                                        [lineKey]: { ...sel, detail: e.target.value },
+                                      }));
+                                    }}
+                                    className="w-full px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800"
+                                  />
+                                </div>
+                              </div>
+
+                              {sel.reason === 'DEFECTIVE' ? (
+                                <div className="px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 font-semibold text-[10px] flex items-center gap-1.5">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>
+                                    Pièce défectueuse : le stock physique disponible ne sera PAS augmenté (le remboursement ou avoir client reste pris en compte).
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="px-2.5 py-1.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-medium text-[10px] flex items-center gap-1.5">
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                                  <span>
+                                    Cette pièce sera réintégrée au stock physique disponible.
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    });
+                  })()}
                 </div>
               </div>
 
@@ -2111,9 +2275,10 @@ export const SalesHistoryView: React.FC = () => {
               {/* Calcul du montant du remboursement ou de l'avoir et déduction créance */}
               {(() => {
                 const rawRefundEst = Object.entries(returnItemSelections).reduce(
-                  (sum, [artId, val]) => {
+                  (sum, [idxKey, val]) => {
                     if (!val.selected || val.quantity <= 0) return sum;
-                    const item = saleForReturn.items.find((i) => i.articleId === artId);
+                    const lineIdx = Number(idxKey);
+                    const item = Number.isInteger(lineIdx) ? saleForReturn.items[lineIdx] : undefined;
                     if (!item) return sum;
                     return sum + getSaleItemReturnRefund(saleForReturn, item, val.quantity).lineRefund;
                   },
@@ -2129,7 +2294,8 @@ export const SalesHistoryView: React.FC = () => {
                 );
                 const totalRefundEst = Math.min(rawRefundEst, maxRemainingRefundable);
 
-                const currentDebt = Math.max(0, saleForReturn.remainingDue || 0);
+                const returnCreditInfo = getEffectiveSaleCreditInfo(saleForReturn, saleCreditMap);
+                const currentDebt = Math.max(0, returnCreditInfo.effectiveRemainingDue || 0);
                 const debtDeductionEst = Math.min(currentDebt, totalRefundEst);
                 const surplusRefundEst = Math.max(0, totalRefundEst - debtDeductionEst);
                 const remainingDebtAfterEst = Math.max(0, currentDebt - debtDeductionEst);

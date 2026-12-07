@@ -4,6 +4,7 @@ import { formatFCFA, formatDateTime, formatDate } from '../../utils/formatters';
 import {
   getSaleReturnBreakdown,
   getNetSaleAmount,
+  getEffectiveSaleItems,
   computeEffectiveSaleCreditMap,
   getEffectiveSaleCreditInfo,
 } from '../../utils/customerAccount';
@@ -47,6 +48,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   if (!sale) return null;
 
   const creditInfo = getEffectiveSaleCreditInfo(sale, saleCreditMap);
+  const effective = getEffectiveSaleItems(sale);
   const warehouse: Warehouse | undefined = getWarehouseById(sale.warehouseId);
   const salePayments = payments.filter((p) => p.saleId === sale.id && p.amount > 0);
   const formatMethodLabel = (method: string) => {
@@ -208,14 +210,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             (() => {
               const rb = getSaleReturnBreakdown(sale);
               const netTotal = getNetSaleAmount(sale);
-              const hasItemDiscount = sale.items.some((it) => (it.discountAmount || 0) > 0);
+              const hasItemDiscount = effective.activeItems.some((it) => (it.discountAmount || 0) > 0);
+              const activeDiscount = Math.max(0, effective.activeSubtotal - netTotal);
               const hasReturns =
-                rb.reimbursedAmount > 0 || rb.avoirAmount > 0 || rb.debtDeductedAmount > 0;
-              const showSubtotalBreakdown = sale.totalDiscount > 0 || hasReturns;
+                effective.returnedItemsSummary.length > 0 || rb.totalReturned > 0;
+              const showSubtotalBreakdown = activeDiscount > 0;
               const paymentStatusLabel =
-                sale.paymentStatus === 'PAID'
+                sale.status === 'CANCELLED'
+                  ? 'Annulée'
+                  : sale.status === 'REFUNDED'
+                  ? 'Retournée / Remboursée'
+                  : creditInfo.effectivePaymentStatus === 'PAID'
                   ? 'Payée'
-                  : sale.totalPaid > 0
+                  : creditInfo.effectivePaid > 0
                   ? 'Paiement partiel'
                   : 'Non réglée';
 
@@ -289,7 +296,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                             <dt className="text-neutral-500">Statut</dt>
                             <dd
                               className={`font-semibold ${
-                                sale.paymentStatus === 'PAID'
+                                sale.status === 'CANCELLED' || sale.status === 'REFUNDED'
+                                  ? 'text-rose-700'
+                                  : creditInfo.effectivePaymentStatus === 'PAID'
                                   ? 'text-emerald-700'
                                   : 'text-amber-700'
                               }`}
@@ -363,46 +372,85 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-neutral-200">
-                          {sale.items.map((item, idx) => (
-                            <tr key={idx}>
-                              <td className="py-3 pr-3 font-mono text-[12.5px] font-semibold text-[#111111] align-top tabular-nums">
-                                {item.mainReference}
-                              </td>
-                              <td className="py-3 px-2 align-top">
-                                <div className="font-medium text-[#111111] leading-snug">
-                                  {item.designation}
-                                </div>
-                                {item.brand && (
-                                  <div className="text-[11.5px] text-neutral-500 mt-0.5">
-                                    {item.brand}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-3 px-2 text-right font-mono text-[12.5px] text-[#111111] tabular-nums align-top whitespace-nowrap">
-                                {item.quantity}
-                                {item.unit && (
-                                  <span className="text-[11px] font-sans text-neutral-500 ml-1">
-                                    {item.unit}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-3 px-2 text-right font-mono text-[12.5px] text-neutral-700 tabular-nums align-top whitespace-nowrap">
-                                {formatFCFA(item.unitPrice)}
-                              </td>
-                              {hasItemDiscount && (
-                                <td className="py-3 px-2 text-right font-mono text-[12.5px] text-neutral-600 tabular-nums align-top whitespace-nowrap">
-                                  {item.discountAmount > 0
-                                    ? `-${formatFCFA(item.discountAmount)}`
-                                    : '—'}
-                                </td>
-                              )}
-                              <td className="py-3 pl-3 text-right font-mono text-[13px] font-semibold text-[#111111] tabular-nums align-top whitespace-nowrap">
-                                {formatFCFA(item.totalLine)}
+                          {effective.activeItems.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={hasItemDiscount ? 6 : 5}
+                                className="py-5 text-center text-[12.5px] italic text-neutral-500"
+                              >
+                                Toutes les pièces de cette facture ont fait l&apos;objet d&apos;un retour.
                               </td>
                             </tr>
-                          ))}
+                          ) : (
+                            effective.activeItems.map((item, idx) => (
+                              <tr key={`${item.articleId}-${item.originalIndex}-${idx}`}>
+                                <td className="py-3 pr-3 font-mono text-[12.5px] font-semibold text-[#111111] align-top tabular-nums">
+                                  {item.mainReference}
+                                </td>
+                                <td className="py-3 px-2 align-top">
+                                  <div className="font-medium text-[#111111] leading-snug">
+                                    {item.designation}
+                                  </div>
+                                  {item.brand && (
+                                    <div className="text-[11.5px] text-neutral-500 mt-0.5">
+                                      {item.brand}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3 px-2 text-right font-mono text-[12.5px] text-[#111111] tabular-nums align-top whitespace-nowrap">
+                                  {item.quantity}
+                                  {item.unit && (
+                                    <span className="text-[11px] font-sans text-neutral-500 ml-1">
+                                      {item.unit}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-2 text-right font-mono text-[12.5px] text-neutral-700 tabular-nums align-top whitespace-nowrap">
+                                  {formatFCFA(item.unitPrice)}
+                                </td>
+                                {hasItemDiscount && (
+                                  <td className="py-3 px-2 text-right font-mono text-[12.5px] text-neutral-600 tabular-nums align-top whitespace-nowrap">
+                                    {item.discountAmount > 0
+                                      ? `-${formatFCFA(item.discountAmount)}`
+                                      : '—'}
+                                  </td>
+                                )}
+                                <td className="py-3 pl-3 text-right font-mono text-[13px] font-semibold text-[#111111] tabular-nums align-top whitespace-nowrap">
+                                  {formatFCFA(item.totalLine)}
+                                </td>
+                              </tr>
+                            ))
+                          )}
                         </tbody>
                       </table>
+
+                      {/* Mention discrète des pièces retournées (déduites) */}
+                      {effective.returnedItemsSummary.length > 0 && (
+                        <div className="mt-4 p-3 bg-neutral-50 border border-neutral-200 text-[11.5px] text-neutral-600 space-y-1">
+                          <div className="font-semibold uppercase tracking-[0.04em] text-[10.5px] text-neutral-700">
+                            Pièces retournées (déduites de la facture)
+                          </div>
+                          {effective.returnedItemsSummary.map((retItem, rIdx) => (
+                            <div
+                              key={`${retItem.articleId}-${rIdx}`}
+                              className="flex justify-between gap-3"
+                            >
+                              <span className="truncate">
+                                <strong className="font-mono text-[#111111]">
+                                  {retItem.quantity}x {retItem.mainReference}
+                                </strong>{' '}
+                                — {retItem.designation}
+                                {retItem.returnNumbers.length > 0
+                                  ? ` (${retItem.returnNumbers.join(', ')})`
+                                  : ''}
+                              </span>
+                              <span className="font-mono text-rose-700 shrink-0 tabular-nums">
+                                -{formatFCFA(retItem.totalRefund)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* 4. Récapitulatif financier & Observations */}
@@ -417,6 +465,28 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                             <p className="text-neutral-700 leading-relaxed">{sale.notes}</p>
                           </div>
                         )}
+                        {hasReturns && (
+                          <div className="text-[11.5px] text-neutral-500 space-y-0.5 pt-1">
+                            <div>
+                              Facture initiale : <span className="font-mono tabular-nums">{formatFCFA(sale.totalAmount)}</span>
+                            </div>
+                            {rb.reimbursedAmount > 0 && (
+                              <div className="text-rose-700">
+                                Retour remboursé : <span className="font-mono tabular-nums">-{formatFCFA(rb.reimbursedAmount)}</span>
+                              </div>
+                            )}
+                            {rb.avoirAmount > 0 && (
+                              <div>
+                                Retour en avoir : <span className="font-mono tabular-nums">-{formatFCFA(rb.avoirAmount)}</span>
+                              </div>
+                            )}
+                            {rb.debtDeductedAmount > 0 && (
+                              <div className="text-amber-800">
+                                Retour déduit créance : <span className="font-mono tabular-nums">-{formatFCFA(rb.debtDeductedAmount)}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Totaux alignés à droite */}
@@ -425,43 +495,16 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                           <div className="flex justify-between text-neutral-600">
                             <span>Sous-total</span>
                             <span className="font-mono tabular-nums text-[#111111]">
-                              {formatFCFA(sale.subtotal)}
+                              {formatFCFA(effective.activeSubtotal)}
                             </span>
                           </div>
                         )}
 
-                        {sale.totalDiscount > 0 && (
+                        {activeDiscount > 0 && (
                           <div className="flex justify-between text-neutral-600">
                             <span>Remise</span>
                             <span className="font-mono tabular-nums text-[#111111]">
-                              -{formatFCFA(sale.totalDiscount)}
-                            </span>
-                          </div>
-                        )}
-
-                        {rb.reimbursedAmount > 0 && (
-                          <div className="flex justify-between text-rose-700">
-                            <span>Retour remboursé</span>
-                            <span className="font-mono tabular-nums">
-                              -{formatFCFA(rb.reimbursedAmount)}
-                            </span>
-                          </div>
-                        )}
-
-                        {rb.avoirAmount > 0 && (
-                          <div className="flex justify-between text-neutral-700">
-                            <span>Retour (Avoir)</span>
-                            <span className="font-mono tabular-nums">
-                              -{formatFCFA(rb.avoirAmount)}
-                            </span>
-                          </div>
-                        )}
-
-                        {rb.debtDeductedAmount > 0 && (
-                          <div className="flex justify-between text-amber-800">
-                            <span>Retour déduit créance</span>
-                            <span className="font-mono tabular-nums">
-                              -{formatFCFA(rb.debtDeductedAmount)}
+                              -{formatFCFA(activeDiscount)}
                             </span>
                           </div>
                         )}
@@ -615,57 +658,82 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   <span>Total</span>
                 </div>
                 <div className="space-y-2.5">
-                  {sale.items.map((it, idx) => {
-                    const art = articles.find((a) => a.id === it.articleId);
-                    const locText =
-                      art?.defaultLocation ||
-                      (art?.rack ? `${art.rack} ${art.shelf ? `· ${art.shelf}` : ''} ${art.bin ? `· ${art.bin}` : ''}` : null);
-                    return (
-                      <div key={idx} className="text-[13px] pb-1.5 border-b border-dotted border-black last:border-b-0 last:pb-0">
-                        <div className="flex justify-between items-start gap-2">
-                          <div className="flex-1 min-w-0">
-                            <span className="font-black text-black font-mono block text-[13px]">
-                              {it.mainReference}
-                            </span>
-                            <span className="text-black font-bold text-xs block leading-snug">{it.designation}</span>
+                  {effective.activeItems.length === 0 ? (
+                    <div className="text-xs italic text-center py-2 text-black">
+                      Toutes les pièces de cette vente ont été retournées.
+                    </div>
+                  ) : (
+                    effective.activeItems.map((it, idx) => {
+                      const art = articles.find((a) => a.id === it.articleId);
+                      const locText =
+                        art?.defaultLocation ||
+                        (art?.rack ? `${art.rack} ${art.shelf ? `· ${art.shelf}` : ''} ${art.bin ? `· ${art.bin}` : ''}` : null);
+                      return (
+                        <div key={`${it.articleId}-${it.originalIndex}-${idx}`} className="text-[13px] pb-1.5 border-b border-dotted border-black last:border-b-0 last:pb-0">
+                          <div className="flex justify-between items-start gap-2">
+                            <div className="flex-1 min-w-0">
+                              <span className="font-black text-black font-mono block text-[13px]">
+                                {it.mainReference}
+                              </span>
+                              <span className="text-black font-bold text-xs block leading-snug">{it.designation}</span>
 
-                            {/* Shelf location for BL picker */}
-                            {format === 'BL' && (
-                              <div className="inline-flex items-center gap-1 my-0.5 px-1.5 py-0.5 rounded border border-black text-black font-mono text-[11px] font-extrabold">
-                                <MapPin className="w-3 h-3 text-black stroke-[2.4]" />
-                                <span>{locText || 'Emplacement standard'}</span>
-                              </div>
-                            )}
-
-                            <span className="text-black font-bold text-xs block mt-0.5">
-                              {it.quantity} {it.unit} × {formatFCFA(it.unitPrice)}
-                              {it.discountAmount > 0 && (
-                                <span className="font-extrabold ml-1">
-                                  (Rem: -{formatFCFA(it.discountAmount)})
-                                </span>
+                              {/* Shelf location for BL picker */}
+                              {format === 'BL' && (
+                                <div className="inline-flex items-center gap-1 my-0.5 px-1.5 py-0.5 rounded border border-black text-black font-mono text-[11px] font-extrabold">
+                                  <MapPin className="w-3 h-3 text-black stroke-[2.4]" />
+                                  <span>{locText || 'Emplacement standard'}</span>
+                                </div>
                               )}
+
+                              <span className="text-black font-bold text-xs block mt-0.5">
+                                {it.quantity} {it.unit} × {formatFCFA(it.unitPrice)}
+                                {it.discountAmount > 0 && (
+                                  <span className="font-extrabold ml-1">
+                                    (Rem: -{formatFCFA(it.discountAmount)})
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                            <span className="font-black font-mono text-black whitespace-nowrap text-[13px]">
+                              {formatFCFA(it.totalLine)}
                             </span>
                           </div>
-                          <span className="font-black font-mono text-black whitespace-nowrap text-[13px]">
-                            {formatFCFA(it.totalLine)}
-                          </span>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })
+                  )}
                 </div>
+
+                {effective.returnedItemsSummary.length > 0 && (
+                  <div className="mt-2.5 pt-2 border-t border-dotted border-black text-[11px] text-black space-y-0.5">
+                    <div className="font-black uppercase">Retours déduits :</div>
+                    {effective.returnedItemsSummary.map((ri, rIdx) => (
+                      <div key={rIdx} className="flex justify-between gap-2">
+                        <span className="truncate">
+                          {ri.quantity}x {ri.mainReference}
+                        </span>
+                        <span className="font-mono font-extrabold shrink-0">
+                          -{formatFCFA(ri.totalRefund)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Totals & Payments */}
+              {(() => {
+                const activeDiscount = Math.max(0, effective.activeSubtotal - creditInfo.netSaleAmount);
+                return (
               <div className="py-3 border-b-2 border-dashed border-black space-y-1.5 text-xs">
                 <div className="flex justify-between font-bold text-black">
                   <span>Sous-total articles :</span>
-                  <span className="font-mono font-extrabold">{formatFCFA(sale.subtotal)}</span>
+                  <span className="font-mono font-extrabold">{formatFCFA(effective.activeSubtotal)}</span>
                 </div>
-                {sale.totalDiscount > 0 && (
+                {activeDiscount > 0 && (
                   <div className="flex justify-between text-black font-extrabold">
                     <span>Total remises accordées :</span>
-                    <span className="font-mono font-black">-{formatFCFA(sale.totalDiscount)}</span>
+                    <span className="font-mono font-black">-{formatFCFA(activeDiscount)}</span>
                   </div>
                 )}
                 <div className="flex justify-between text-base font-black text-black pt-1.5 border-t-2 border-black">
@@ -705,6 +773,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   )}
                 </div>
               </div>
+                );
+              })()}
 
               {/* Notes if any */}
               {sale.notes && (

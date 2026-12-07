@@ -479,6 +479,8 @@ export interface ProcessSaleReturnParams {
   saleId: string;
   items: {
     articleId: string;
+    brand?: string;
+    saleItemIndex?: number;
     quantity: number;
     reason: 'DEFECTIVE' | 'WRONG_ITEM' | 'CUSTOMER_RETRACTION' | 'OTHER';
     reasonDetail?: string;
@@ -499,6 +501,8 @@ export interface UpdateSaleParams {
   totalPaid?: number;
   paymentMethod?: PaymentMethod;
   extraDiscount?: number;
+  /** When true, updatedItems represent only the active (non-returned) quantities after deducting sale.returns */
+  itemsAreNetAfterReturns?: boolean;
   updatedItems?: {
     articleId: string;
     mainReference?: string;
@@ -519,7 +523,7 @@ export interface UpdateSaleParams {
   }[];
 }
 
-export type CashSessionStatus = 'OPEN' | 'CLOSED';
+export type CashSessionStatus = 'OPEN' | 'FROZEN' | 'CLOSED';
 
 export interface CashSession {
   id: string; // Ex: CS-2026-0001
@@ -538,6 +542,14 @@ export interface CashSession {
   cashVariance: number; // countedCash - theoreticalCash
   varianceJustification?: string;
   notes?: string;
+  /** Si status === 'FROZEN', identifiant de la caisse réouverte qui suspend temporairement celle-ci */
+  frozenByReopenedSessionId?: string;
+  frozenAt?: string;
+  /** Indique si cette session a été réouverte pour correction administrative */
+  isReopenedForCorrection?: boolean;
+  reopenedFromClosedAt?: string;
+  /** Identifiant de la caisse en cours qui a été gelée à l'ouverture de cette correction */
+  suspendedSessionId?: string;
 }
 
 export type CashMovementType =

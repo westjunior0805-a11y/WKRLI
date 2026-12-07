@@ -26,6 +26,7 @@ import {
   RotateCcw,
   Trash2,
   Pencil,
+  Snowflake,
 } from 'lucide-react';
 import { NumericInput } from '../common/NumericInput';
 import { TablePagination, SortableTh, usePagination } from '../common/TablePagination';
@@ -125,6 +126,11 @@ export const CashRegisterView: React.FC = () => {
   // Active open session globally (independent of warehouses)
   const currentOpenSession = useMemo(() => {
     return cashSessions.find((s) => s.status === 'OPEN');
+  }, [cashSessions]);
+
+  // Temporarily frozen session suspended while a closed session is reopened for correction
+  const frozenSession = useMemo(() => {
+    return cashSessions.find((s) => s.status === 'FROZEN');
   }, [cashSessions]);
 
   const selectedSessionForDetail = useMemo(() => {
@@ -235,7 +241,10 @@ export const CashRegisterView: React.FC = () => {
       if ((m.type === 'VENTE_ESPECES' || m.type === 'VENTE_DIGITAL') && m.direction === 'IN') {
         if (m.saleId) cashInBySaleKey.set(m.saleId, (cashInBySaleKey.get(m.saleId) || 0) + (Number(m.amount) || 0));
         if (m.documentRef) cashInBySaleKey.set(m.documentRef, (cashInBySaleKey.get(m.documentRef) || 0) + (Number(m.amount) || 0));
-      } else if (m.type === 'REMBOURSEMENT' && m.direction === 'OUT') {
+      } else if (
+        (m.type === 'REMBOURSEMENT' || (m.type === 'DEPENSE' && m.id.startsWith('CSM-RET'))) &&
+        m.direction === 'OUT'
+      ) {
         if (m.saleId) cashOutBySaleKey.set(m.saleId, (cashOutBySaleKey.get(m.saleId) || 0) + (Number(m.amount) || 0));
         if (m.documentRef) cashOutBySaleKey.set(m.documentRef, (cashOutBySaleKey.get(m.documentRef) || 0) + (Number(m.amount) || 0));
       }
@@ -248,7 +257,7 @@ export const CashRegisterView: React.FC = () => {
         .filter((s) => {
           const openMs = new Date(s.openedAt).getTime();
           if (Number.isNaN(openMs) || ms < openMs) return false;
-          if (s.status === 'OPEN') return true;
+          if (s.status === 'OPEN' || s.status === 'FROZEN') return true;
           if (s.closedAt) {
             const closeMs = new Date(s.closedAt).getTime();
             return !Number.isNaN(closeMs) && ms <= closeMs;
@@ -469,7 +478,20 @@ export const CashRegisterView: React.FC = () => {
   // Handle Close Session
   const handlePrepareClose = () => {
     if (!currentOpenSession) return;
-    setCountedCashInput(sessionStats.theoreticalCash);
+    // Always switch view back to the active open session so close modal displays its exact figures
+    setSelectedSessionIdForDetail(null);
+    const openMvts = cashMovements.filter((m) => m.cashSessionId === currentOpenSession.id);
+    let cIn = 0;
+    let cOut = 0;
+    for (const m of openMvts) {
+      if (!m.isCashInDrawer) continue;
+      const isInitMvt =
+        m.id.startsWith('CSM-INIT') || m.reason === 'Fond de caisse initial à l’ouverture';
+      if (m.direction === 'IN' && !isInitMvt) cIn += m.amount;
+      else if (m.direction === 'OUT') cOut += m.amount;
+    }
+    const exactOpenTheoretical = Math.max(0, currentOpenSession.initialCashFloat + cIn - cOut);
+    setCountedCashInput(exactOpenTheoretical);
     setVarianceReason('');
     setCloseSessionNotes('');
     setCloseError('');
@@ -492,6 +514,15 @@ export const CashRegisterView: React.FC = () => {
       setCloseError(result.error || 'Erreur lors de la clôture.');
     } else {
       setIsCloseModalActive(false);
+      setSelectedSessionIdForDetail(null);
+      if (result.resumedSessionId) {
+        setAdminBanner({
+          type: 'success',
+          message:
+            result.message ||
+            `Session clôturée. La caisse en cours (${result.resumedSessionId}) a été dégelée et réactivée automatiquement.`,
+        });
+      }
     }
   };
 
@@ -616,10 +647,20 @@ export const CashRegisterView: React.FC = () => {
         >
           <div
             className={`p-2.5 rounded text-white ${
-              currentOpenSession ? 'bg-emerald-600' : 'bg-[#1B1B1B]'
+              currentOpenSession?.isReopenedForCorrection
+                ? 'bg-amber-600'
+                : currentOpenSession
+                ? 'bg-emerald-600'
+                : 'bg-[#1B1B1B]'
             }`}
           >
-            {currentOpenSession ? <Unlock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+            {currentOpenSession?.isReopenedForCorrection ? (
+              <RotateCcw className="w-5 h-5" />
+            ) : currentOpenSession ? (
+              <Unlock className="w-5 h-5" />
+            ) : (
+              <Lock className="w-5 h-5" />
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="font-display text-base font-bold text-[#1B1B1B]">
@@ -627,15 +668,25 @@ export const CashRegisterView: React.FC = () => {
             </h2>
             <span
               className={`text-[11px] font-mono font-semibold px-2 py-0.5 rounded ${
-                currentOpenSession
+                currentOpenSession?.isReopenedForCorrection
+                  ? 'bg-amber-50 text-amber-800 border border-amber-300'
+                  : currentOpenSession
                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                   : 'bg-[#F9FAFB] text-[#1B1B1B]/60 border border-[#E5E5E5]'
               }`}
             >
-              {currentOpenSession
+              {currentOpenSession?.isReopenedForCorrection
+                ? `Correction en cours (${currentOpenSession.id})`
+                : currentOpenSession
                 ? `Ouverte (${currentOpenSession.id})`
                 : 'Fermée'}
             </span>
+            {frozenSession && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
+                <Snowflake className="w-3 h-3 text-sky-600" />
+                <span>Gelée : {frozenSession.id}</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -728,6 +779,37 @@ export const CashRegisterView: React.FC = () => {
         </div>
       )}
 
+      {/* Frozen Live Session Banner (Shown while a past session is reopened for correction) */}
+      {frozenSession && (
+        <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-300 flex flex-wrap items-center justify-between gap-3 text-xs text-sky-950">
+          <div className="flex items-start gap-2.5">
+            <Snowflake className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                Caisse en cours ({frozenSession.id}) temporairement gelée
+              </div>
+              <p className="text-[11px] text-sky-800 mt-0.5 leading-relaxed">
+                Vos modifications s&apos;appliquent actuellement à la session réouverte{' '}
+                <strong className="font-mono">{currentOpenSession?.id}</strong>. Dès que vous
+                clôturerez <strong className="font-mono">{currentOpenSession?.id}</strong>, la
+                caisse <strong className="font-mono">{frozenSession.id}</strong> sera
+                automatiquement dégelée et reprendra exactement là où elle s&apos;était arrêtée.
+              </p>
+            </div>
+          </div>
+          {currentOpenSession && (
+            <button
+              type="button"
+              onClick={handlePrepareClose}
+              className="px-3 py-1.5 rounded-lg bg-[#111111] hover:bg-[#FFCD11] hover:text-[#111111] text-white font-bold text-[11px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Clôturer {currentOpenSession.id} &amp; reprendre {frozenSession.id}</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Historical Inspection Banner (When viewing a closed or past session) */}
       {selectedSessionForDetail && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
@@ -736,7 +818,12 @@ export const CashRegisterView: React.FC = () => {
             <div>
               <span className="font-bold">
                 Consultation de la session {selectedSessionForDetail.id} (
-                {selectedSessionForDetail.status === 'OPEN' ? 'Ouverte' : 'Clôturée'})
+                {selectedSessionForDetail.status === 'OPEN'
+                  ? 'Ouverte'
+                  : selectedSessionForDetail.status === 'FROZEN'
+                  ? 'Gelée en attente'
+                  : 'Clôturée'}
+                )
               </span>
               <span className="text-amber-800 ml-2">
                 · Ouverte le {formatDateTime(selectedSessionForDetail.openedAt)} par{' '}
@@ -1380,13 +1467,24 @@ export const CashRegisterView: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono font-bold text-slate-900">{session.id}</span>
                   <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                    className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded ${
                       session.status === 'OPEN'
-                        ? 'bg-emerald-100 text-emerald-800'
+                        ? session.isReopenedForCorrection
+                          ? 'bg-amber-100 text-amber-900'
+                          : 'bg-emerald-100 text-emerald-800'
+                        : session.status === 'FROZEN'
+                        ? 'bg-sky-100 text-sky-800'
                         : 'bg-slate-100 text-slate-600'
                     }`}
                   >
-                    {session.status === 'OPEN' ? 'En cours' : 'Clôturée'}
+                    {session.status === 'FROZEN' && <Snowflake className="w-2.5 h-2.5" />}
+                    {session.status === 'OPEN'
+                      ? session.isReopenedForCorrection
+                        ? 'Réouverte (Correction)'
+                        : 'En cours'
+                      : session.status === 'FROZEN'
+                      ? 'Gelée (en attente)'
+                      : 'Clôturée'}
                   </span>
                   <span className="text-slate-500">· Caisse Principale (Guichet)</span>
                 </div>
@@ -1551,6 +1649,20 @@ export const CashRegisterView: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Auto-resume frozen session notice */}
+            {frozenSession &&
+              (frozenSession.id === currentOpenSession.suspendedSessionId ||
+                frozenSession.frozenByReopenedSessionId === currentOpenSession.id) && (
+                <div className="p-3 bg-sky-50 border border-sky-200 rounded-lg text-xs text-sky-900 flex items-start gap-2">
+                  <Snowflake className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                  <p className="text-[11px] leading-relaxed">
+                    Dès la validation de cette clôture, la caisse en cours gelée (
+                    <strong className="font-mono">{frozenSession.id}</strong>) sera automatiquement
+                    dégelée et redeviendra active.
+                  </p>
+                </div>
+              )}
 
             {/* Theoretical Balance Reminder */}
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-1">
@@ -2066,11 +2178,19 @@ export const CashRegisterView: React.FC = () => {
               </button>
             </div>
 
-            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1">
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1.5">
               <div className="font-bold">Que permet la réouverture ?</div>
               <p className="text-[11px] leading-relaxed">
                 En rouvrant cette session, elle redevient active : vous pourrez corriger son fond de caisse initial, supprimer une écriture erronée, ajouter une dépense ou un transfert oublié, puis la clôturer à nouveau.
               </p>
+              {currentOpenSession && !currentOpenSession.isReopenedForCorrection && (
+                <div className="pt-1.5 mt-1 border-t border-amber-200 flex items-start gap-1.5 text-[11px] text-sky-900 font-medium">
+                  <Snowflake className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
+                  <span>
+                    La caisse en cours (<strong className="font-mono">{currentOpenSession.id}</strong>) sera <strong>automatiquement gelée</strong> le temps de vos modifications, puis réactivée dès que vous clôturerez <strong className="font-mono">{sessionToReopen.id}</strong>.
+                  </span>
+                </div>
+              )}
             </div>
 
             {reopenError && (

@@ -50,6 +50,10 @@ import {
   getCustomerCreditSummary,
   getNetSaleAmount,
   getSaleItemReturnRefund,
+  getEffectiveSaleItems,
+  getSaleReturnBreakdown,
+  computeEffectiveSaleCreditMap,
+  getEffectiveSaleCreditInfo,
 } from '../utils/customerAccount';
 import {
   INITIAL_ARTICLES,
@@ -116,6 +120,7 @@ import {
   saveInventoryToFirebase,
   deleteInventoryFromFirebase,
   saveReturnToFirebase,
+  deleteReturnFromFirebase,
   saveCompanyInfoToFirebase,
   saveReplenishmentQueueItemToFirebase,
   saveMultipleReplenishmentQueueItemsToFirebase,
@@ -353,11 +358,11 @@ interface StockContextType {
     countedCash: number;
     varianceJustification?: string;
     notes?: string;
-  }) => { success: boolean; error?: string };
+  }) => { success: boolean; error?: string; message?: string; resumedSessionId?: string };
   reopenCashSession: (
     sessionId: string,
     reason?: string
-  ) => { success: boolean; error?: string; message?: string; session?: CashSession };
+  ) => { success: boolean; error?: string; message?: string; session?: CashSession; frozenSessionId?: string };
   updateCashSessionInitialFloat: (
     sessionId: string,
     newInitialFloat: number,
@@ -3943,12 +3948,21 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     initialCashFloat: number;
     notes?: string;
   }) => {
-    // Prevent multiple active sessions globally
+    // Prevent multiple active or suspended sessions globally
     const alreadyOpen = cashSessions.find((s) => s.status === 'OPEN');
     if (alreadyOpen) {
       return {
         success: false,
-        error: `Une session de caisse (${alreadyOpen.id}) est déjà ouverte. Veuillez la clôturer d’abord.`,
+        error: alreadyOpen.isReopenedForCorrection
+          ? `Une session réouverte pour correction (${alreadyOpen.id}) est actuellement active. Veuillez d'abord la clôturer.`
+          : `Une session de caisse (${alreadyOpen.id}) est déjà ouverte. Veuillez la clôturer d’abord.`,
+      };
+    }
+    const alreadyFrozen = cashSessions.find((s) => s.status === 'FROZEN');
+    if (alreadyFrozen) {
+      return {
+        success: false,
+        error: `La session de caisse ${alreadyFrozen.id} est actuellement gelée en attente de reprise. Veuillez clôturer la session réouverte pour la réactiver.`,
       };
     }
 
@@ -4011,31 +4025,41 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     countedCash: number;
     varianceJustification?: string;
     notes?: string;
-  }) => {
+  }): { success: boolean; error?: string; message?: string; resumedSessionId?: string } => {
     const session = cashSessions.find((s) => s.id === params.sessionId);
     if (!session) return { success: false, error: 'Session de caisse introuvable.' };
     if (session.status === 'CLOSED') {
       return { success: false, error: 'Cette session de caisse est déjà clôturée.' };
+    }
+    if (session.status === 'FROZEN') {
+      return {
+        success: false,
+        error: `Cette session est temporairement gelée le temps de la correction de ${session.frozenByReopenedSessionId || 'la caisse réouverte'}. Clôturez d'abord la caisse réouverte.`,
+      };
     }
 
     if (params.countedCash < 0 || !Number.isFinite(params.countedCash)) {
       return { success: false, error: 'Le montant physique compté doit être supérieur ou égal à zéro.' };
     }
 
-    // Recalculate exact theoretical cash from session movements before closing
-    const sessionMvts = cashMovements.filter((m) => m.cashSessionId === session.id);
-    let cashIn = 0;
-    let cashOut = 0;
-    for (const m of sessionMvts) {
-      if (!m.isCashInDrawer) continue;
-      if (m.direction === 'IN' && m.type !== 'APPORT_ESPECES') cashIn += m.amount;
-      else if (m.direction === 'IN' && m.type === 'APPORT_ESPECES' && !m.id.startsWith('CSM-INIT')) {
-        cashIn += m.amount;
-      } else if (m.direction === 'OUT') {
-        cashOut += m.amount;
+    const calcTheoreticalForSession = (target: CashSession): number => {
+      const sessionMvts = cashMovements.filter((m) => m.cashSessionId === target.id);
+      let cashIn = 0;
+      let cashOut = 0;
+      for (const m of sessionMvts) {
+        if (!m.isCashInDrawer) continue;
+        if (m.direction === 'IN' && m.type !== 'APPORT_ESPECES') cashIn += m.amount;
+        else if (m.direction === 'IN' && m.type === 'APPORT_ESPECES' && !m.id.startsWith('CSM-INIT')) {
+          cashIn += m.amount;
+        } else if (m.direction === 'OUT') {
+          cashOut += m.amount;
+        }
       }
-    }
-    const theoretical = Math.max(0, session.initialCashFloat + cashIn - cashOut);
+      return Math.max(0, target.initialCashFloat + cashIn - cashOut);
+    };
+
+    // Recalculate exact theoretical cash from session movements before closing
+    const theoretical = calcTheoreticalForSession(session);
     const variance = params.countedCash - theoretical;
 
     if (variance !== 0 && !params.varianceJustification?.trim()) {
@@ -4057,21 +4081,64 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       cashVariance: variance,
       varianceJustification: params.varianceJustification?.trim(),
       notes: params.notes?.trim() || session.notes,
+      isReopenedForCorrection: false,
+      suspendedSessionId: undefined,
+      reopenedFromClosedAt: undefined,
     };
 
-    const nextSessions = cashSessions.map((s) => (s.id === params.sessionId ? updatedSession : s));
+    // Si une caisse en cours avait été gelée pendant cette correction, la dégeler automatiquement
+    const frozenToResume = cashSessions.find(
+      (s) =>
+        s.id !== session.id &&
+        s.status === 'FROZEN' &&
+        (s.id === session.suspendedSessionId || s.frozenByReopenedSessionId === session.id)
+    );
+
+    let resumedSession: CashSession | undefined;
+    if (frozenToResume) {
+      const resumedTheoretical = calcTheoreticalForSession(frozenToResume);
+      resumedSession = {
+        ...frozenToResume,
+        status: 'OPEN',
+        theoreticalCash: resumedTheoretical,
+        frozenByReopenedSessionId: undefined,
+        frozenAt: undefined,
+      };
+    }
+
+    const nextSessions = cashSessions.map((s) => {
+      if (s.id === params.sessionId) return updatedSession;
+      if (resumedSession && s.id === resumedSession.id) return resumedSession;
+      return s;
+    });
     setCashSessions(nextSessions);
     safeSetLocalStorage('cash_sessions', nextSessions);
     saveCashSessionToFirebase(updatedSession).catch(console.warn);
+    if (resumedSession) {
+      saveCashSessionToFirebase(resumedSession).catch(console.warn);
+    }
 
-    return { success: true };
+    return {
+      success: true,
+      resumedSessionId: resumedSession?.id,
+      message: resumedSession
+        ? `Session ${session.id} clôturée. La caisse en cours (${resumedSession.id}) a été dégelée et réactivée automatiquement.`
+        : `Session ${session.id} clôturée avec succès.`,
+    };
   };
 
   // Réouverture d'une session de caisse clôturée (Réservé à l'Administrateur pour corrections)
+  // Si une caisse est en cours, elle est automatiquement gelée jusqu'à la clôture de la caisse réouverte.
   const reopenCashSession = (
     sessionId: string,
     reason?: string
-  ): { success: boolean; error?: string; message?: string; session?: CashSession } => {
+  ): {
+    success: boolean;
+    error?: string;
+    message?: string;
+    session?: CashSession;
+    frozenSessionId?: string;
+  } => {
     if (currentUser.role !== 'ADMIN') {
       return {
         success: false,
@@ -4086,12 +4153,21 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (session.status === 'OPEN') {
       return { success: false, error: 'Cette session de caisse est déjà ouverte.' };
     }
-
-    const alreadyOpen = cashSessions.find((s) => s.status === 'OPEN' && s.id !== sessionId);
-    if (alreadyOpen) {
+    if (session.status === 'FROZEN') {
       return {
         success: false,
-        error: `Une autre session (${alreadyOpen.id}) est actuellement ouverte. Veuillez d'abord clôturer la session ${alreadyOpen.id} avant de rouvrir ${sessionId} pour correction.`,
+        error: `La session ${sessionId} est actuellement gelée en attente de reprise. Clôturez d'abord la caisse réouverte (${session.frozenByReopenedSessionId || ''}) pour la réactiver automatiquement.`,
+      };
+    }
+
+    const alreadyOpen = cashSessions.find((s) => s.status === 'OPEN' && s.id !== sessionId);
+    const existingFrozen = cashSessions.find((s) => s.status === 'FROZEN' && s.id !== sessionId);
+
+    // Empêcher d'empiler une deuxième correction par-dessus une caisse déjà réouverte
+    if (alreadyOpen && (alreadyOpen.isReopenedForCorrection || existingFrozen)) {
+      return {
+        success: false,
+        error: `La session ${alreadyOpen.id} est déjà réouverte pour correction. Veuillez d'abord la clôturer avant d'en rouvrir une autre.`,
       };
     }
 
@@ -4109,14 +4185,31 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
     const recalculatedTheoretical = Math.max(0, session.initialCashFloat + cashIn - cashOut);
+    const nowIso = new Date().toISOString();
     const nowFormatted = new Date().toLocaleString('fr-FR');
     const auditNote = `[Réouverte par ${currentUser.name} le ${nowFormatted}${
       reason?.trim() ? ` : ${reason.trim()}` : ' pour correction'
     }]`;
 
+    // Si une caisse normale est ouverte, la geler automatiquement jusqu'à la clôture de la caisse réouverte
+    let frozenSession: CashSession | undefined;
+    if (alreadyOpen) {
+      frozenSession = {
+        ...alreadyOpen,
+        status: 'FROZEN',
+        frozenByReopenedSessionId: sessionId,
+        frozenAt: nowIso,
+      };
+    }
+
+    const linkedSuspendedId = frozenSession?.id || existingFrozen?.id;
+
     const reopenedSession: CashSession = {
       ...session,
       status: 'OPEN',
+      isReopenedForCorrection: true,
+      reopenedFromClosedAt: session.closedAt,
+      suspendedSessionId: linkedSuspendedId,
       closedAt: undefined,
       closedByUserId: undefined,
       closedByUserName: undefined,
@@ -4126,15 +4219,25 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       notes: session.notes ? `${session.notes} | ${auditNote}` : auditNote,
     };
 
-    const nextSessions = cashSessions.map((s) => (s.id === sessionId ? reopenedSession : s));
+    const nextSessions = cashSessions.map((s) => {
+      if (s.id === sessionId) return reopenedSession;
+      if (frozenSession && s.id === frozenSession.id) return frozenSession;
+      return s;
+    });
     setCashSessions(nextSessions);
     safeSetLocalStorage('cash_sessions', nextSessions);
     saveCashSessionToFirebase(reopenedSession).catch(console.warn);
+    if (frozenSession) {
+      saveCashSessionToFirebase(frozenSession).catch(console.warn);
+    }
 
     return {
       success: true,
       session: reopenedSession,
-      message: `La session ${sessionId} a été réouverte avec succès. Vous pouvez effectuer vos corrections puis la clôturer à nouveau.`,
+      frozenSessionId: frozenSession?.id,
+      message: frozenSession
+        ? `Session ${sessionId} réouverte pour correction. La caisse en cours (${frozenSession.id}) a été gelée automatiquement et reprendra dès la clôture de ${sessionId}.`
+        : `La session ${sessionId} a été réouverte avec succès. Vous pouvez effectuer vos corrections puis la clôturer à nouveau.`,
     };
   };
 
@@ -4892,6 +4995,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const nowIso = new Date().toISOString();
+    const saleEffective = getEffectiveSaleItems(sale);
+    const saleReturnNumbers = new Set(
+      (sale.returns || []).map((r) => r.returnNumber).filter(Boolean)
+    );
 
     // 1. Return unreturned stock back to warehouse (only if the sale was not stock-frozen)
     if (!sale.isHistoricalFrozen) {
@@ -4899,12 +5006,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const touchedStockPairs = new Set<string>();
       const returnMovements: StockMovement[] = [];
 
-      sale.items.forEach((item) => {
-        const alreadyReturned = (sale.returns || []).reduce((sum, ret) => {
-          const match = ret.items.find((ri) => ri.articleId === item.articleId);
-          return sum + (match ? match.quantity : 0);
-        }, 0);
-        const unreturnedQty = Math.max(0, item.quantity - alreadyReturned);
+      saleEffective.activeItems.forEach((item) => {
+        const unreturnedQty = Math.max(0, item.quantity);
         if (unreturnedQty <= 0) return;
 
         const targetWhId = item.sourceWarehouseId || sale.warehouseId;
@@ -4963,39 +5066,33 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // 2. Remove associated payments & sale cash movements so cancelled sales never pollute reports
+    // 2. Remove associated payments & sale/return cash movements so cancelled sales never pollute reports or cash sessions
     const paymentsToDelete = payments.filter((p) => p.saleId === sale.id).map((p) => p.id);
     const nextPayments =
       paymentsToDelete.length > 0 ? payments.filter((p) => p.saleId !== sale.id) : payments;
     if (paymentsToDelete.length > 0) {
+      markIdsDeleted('payments', paymentsToDelete);
       setPayments(nextPayments);
       safeSetLocalStorage('payments', nextPayments);
       deletePaymentsFromFirebase(paymentsToDelete).catch(console.warn);
     }
 
-    const cashMvtsToDelete = cashMovements
-      .filter((cm) => cm.saleId === sale.id || cm.documentRef === sale.receiptNumber)
-      .map((cm) => cm.id);
-    if (cashMvtsToDelete.length > 0) {
-      setCashMovements((prev) => {
-        const next = prev.filter((cm) => cm.saleId !== sale.id && cm.documentRef !== sale.receiptNumber);
-        safeSetLocalStorage('cash_movements', next);
-        return next;
-      });
-      deleteCashMovementsFromFirebase(cashMvtsToDelete).catch(console.warn);
-    }
+    const isLinkedCashMvt = (cm: CashMovement) =>
+      cm.saleId === sale.id ||
+      cm.documentRef === sale.receiptNumber ||
+      cm.documentRef === `REFUND-${sale.receiptNumber}` ||
+      (cm.documentRef ? saleReturnNumbers.has(cm.documentRef) : false);
 
-    // Adjust active cash session if cash was paid
-    const activeSession = getActiveCashSession(sale.warehouseId);
-    if (params.refundCash && sale.totalPaid > 0 && activeSession) {
-      const updatedSession = {
-        ...activeSession,
-        theoreticalCash: Math.max(0, activeSession.theoreticalCash - sale.totalPaid),
-      };
-      setCashSessions((prev) =>
-        prev.map((s) => (s.id === activeSession.id ? updatedSession : s))
-      );
-      saveCashSessionToFirebase(updatedSession).catch(console.warn);
+    const affectedCashMvts = cashMovements.filter(isLinkedCashMvt);
+    const cashMvtsToDelete = affectedCashMvts.map((cm) => cm.id);
+    if (cashMvtsToDelete.length > 0) {
+      const affectedSessionIds = new Set(affectedCashMvts.map((cm) => cm.cashSessionId));
+      const nextCashMovements = cashMovements.filter((cm) => !isLinkedCashMvt(cm));
+      markIdsDeleted('cashMovements', cashMvtsToDelete);
+      setCashMovements(nextCashMovements);
+      safeSetLocalStorage('cash_movements', nextCashMovements);
+      deleteCashMovementsFromFirebase(cashMvtsToDelete).catch(console.warn);
+      syncCashSessionsTheoreticalBalance(affectedSessionIds, nextCashMovements);
     }
 
     // 3. Update sale record
@@ -5044,124 +5141,137 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!sale) return { success: false, error: 'Vente introuvable.' };
 
     const nowIso = new Date().toISOString();
+    const saleEffective = getEffectiveSaleItems(sale);
+    const linkedReturns = returns.filter((r) => r.saleId === saleId);
+    const returnIdsToDelete = Array.from(
+      new Set([
+        ...(sale.returns || []).map((r) => r.id),
+        ...linkedReturns.map((r) => r.id),
+      ].filter(Boolean))
+    );
+    const returnNumbersToDelete = new Set([
+      ...(sale.returns || []).map((r) => r.returnNumber),
+      ...linkedReturns.map((r) => r.returnNumber),
+    ].filter(Boolean));
 
-    // If the sale was not already cancelled or fully refunded, restore unreturned stock and adjust customer debt
+    // If the sale was not already cancelled or fully refunded, restore unreturned stock
     if (sale.status !== 'CANCELLED' && sale.status !== 'REFUNDED') {
       if (!sale.isHistoricalFrozen) {
         let nextStocks = deduplicateStocksList(stocks);
         const touchedStockPairs = new Set<string>();
-        sale.items.forEach((item) => {
-          const alreadyReturned = (sale.returns || []).reduce((sum, ret) => {
-            const match = ret.items.find((ri) => ri.articleId === item.articleId);
-            return sum + (match ? match.quantity : 0);
-          }, 0);
-          const unreturnedQty = Math.max(0, item.quantity - alreadyReturned);
+        saleEffective.activeItems.forEach((item) => {
+          const unreturnedQty = Math.max(0, item.quantity);
           if (unreturnedQty > 0) {
             const targetWhId = item.sourceWarehouseId || sale.warehouseId;
             nextStocks = applyStockDelta(nextStocks, item.articleId, targetWhId, unreturnedQty, item.brand);
             touchedStockPairs.add(`${item.articleId}__${targetWhId}`);
           }
         });
-        setStocks(nextStocks);
-        safeSetLocalStorage('stocks', nextStocks);
-        const modifiedStocks = nextStocks.filter((s) =>
-          touchedStockPairs.has(`${s.articleId}__${s.warehouseId}`)
-        );
-        if (modifiedStocks.length > 0) {
-          saveMultipleStocksToFirebase(modifiedStocks).catch(console.warn);
-        }
-
-        // Remove orphaned SORTIE stock movements tied to the deleted sale so movement ledger stays consistent
-        const saleStockMvtIds = movements
-          .filter((m) => m.documentRef === saleId && m.type === 'SORTIE')
-          .map((m) => m.id);
-        if (saleStockMvtIds.length > 0) {
-          markIdsDeleted('movements', saleStockMvtIds);
-          setMovements((prev) => {
-            const nextMvts = prev.filter((m) => !(m.documentRef === saleId && m.type === 'SORTIE'));
-            safeSetLocalStorage('movements', nextMvts);
-            return nextMvts;
-          });
-          deleteMovementsFromFirebase(saleStockMvtIds).catch(console.warn);
+        if (touchedStockPairs.size > 0) {
+          setStocks(nextStocks);
+          safeSetLocalStorage('stocks', nextStocks);
+          const modifiedStocks = nextStocks.filter((s) =>
+            touchedStockPairs.has(`${s.articleId}__${s.warehouseId}`)
+          );
+          if (modifiedStocks.length > 0) {
+            saveMultipleStocksToFirebase(modifiedStocks).catch(console.warn);
+          }
         }
       }
+    }
 
-      if (sale.customerId) {
-        const nextSalesAfterDelete = sales.filter((s) => s.id !== saleId);
-        const nextPaymentsAfterDelete = payments.filter((p) => p.saleId !== saleId);
-        setCustomers((prev) => {
-          const nextCusts = prev.map((c) => {
-            if (c.id === sale.customerId) {
-              const summary = getCustomerCreditSummary(
-                c,
-                nextSalesAfterDelete,
-                nextPaymentsAfterDelete
-              );
-              const updated: Customer = {
-                ...c,
-                outstandingBalance: summary.creance,
-                depositBalance: summary.avanceDisponible,
-                updatedAt: nowIso,
-              };
-              saveCustomerToFirebase(updated).catch(console.warn);
-              return updated;
-            }
-            return c;
-          });
-          safeSetLocalStorage('customers', nextCusts);
-          return nextCusts;
+    // Remove orphaned stock movements tied to the deleted sale or its returns
+    if (!sale.isHistoricalFrozen) {
+      const isLinkedStockMvt = (m: StockMovement) =>
+        (m.documentRef === saleId && m.type === 'SORTIE') ||
+        m.documentRef === `ANNUL-${saleId}` ||
+        (m.documentRef ? returnNumbersToDelete.has(m.documentRef) : false);
+      const saleStockMvtIds = movements.filter(isLinkedStockMvt).map((m) => m.id);
+      if (saleStockMvtIds.length > 0) {
+        markIdsDeleted('movements', saleStockMvtIds);
+        setMovements((prev) => {
+          const nextMvts = prev.filter((m) => !isLinkedStockMvt(m));
+          safeSetLocalStorage('movements', nextMvts);
+          return nextMvts;
         });
+        deleteMovementsFromFirebase(saleStockMvtIds).catch(console.warn);
       }
+    }
 
-      const activeSession = getActiveCashSession(sale.warehouseId);
-      const netPaidCash = Math.max(0, sale.totalPaid - (sale.refundedAmount || 0));
-      if (activeSession && netPaidCash > 0) {
-        const updatedSession = {
-          ...activeSession,
-          theoreticalCash: Math.max(0, activeSession.theoreticalCash - netPaidCash),
-        };
-        setCashSessions((prev) =>
-          prev.map((s) => (s.id === activeSession.id ? updatedSession : s))
-        );
-        saveCashSessionToFirebase(updatedSession).catch(console.warn);
-      }
+    // Delete associated returns so no orphan return records remain
+    if (returnIdsToDelete.length > 0) {
+      const retIdSet = new Set(returnIdsToDelete);
+      markIdsDeleted('returns', returnIdsToDelete);
+      setReturns((prev) => {
+        const nextRets = prev.filter((r) => !retIdSet.has(r.id) && r.saleId !== saleId);
+        safeSetLocalStorage('returns', nextRets);
+        return nextRets;
+      });
+      returnIdsToDelete.forEach((rid) => deleteReturnFromFirebase(rid).catch(console.warn));
     }
 
     // Delete associated payments
     const paymentsToDelete = payments.filter((p) => p.saleId === saleId).map((p) => p.id);
+    const nextPaymentsAfterDelete =
+      paymentsToDelete.length > 0 ? payments.filter((p) => p.saleId !== saleId) : payments;
     if (paymentsToDelete.length > 0) {
-      setPayments((prev) => {
-        const next = prev.filter((p) => p.saleId !== saleId);
-        safeSetLocalStorage('payments', next);
-        return next;
-      });
+      markIdsDeleted('payments', paymentsToDelete);
+      setPayments(nextPaymentsAfterDelete);
+      safeSetLocalStorage('payments', nextPaymentsAfterDelete);
       deletePaymentsFromFirebase(paymentsToDelete).catch(console.warn);
     }
 
-    // Delete associated cash movements
-    const cashMvtsToDelete = cashMovements
-      .filter((cm) => cm.saleId === saleId || cm.documentRef === sale.receiptNumber || cm.documentRef === `REFUND-${sale.receiptNumber}`)
-      .map((cm) => cm.id);
+    // Delete associated cash movements (sale + return refunds) and recompute affected cash sessions strictly
+    const isLinkedCashMvt = (cm: CashMovement) =>
+      cm.saleId === saleId ||
+      cm.documentRef === sale.receiptNumber ||
+      cm.documentRef === `REFUND-${sale.receiptNumber}` ||
+      (cm.documentRef ? returnNumbersToDelete.has(cm.documentRef) : false);
+
+    const affectedCashMvts = cashMovements.filter(isLinkedCashMvt);
+    const cashMvtsToDelete = affectedCashMvts.map((cm) => cm.id);
     if (cashMvtsToDelete.length > 0) {
+      const affectedSessionIds = new Set(affectedCashMvts.map((cm) => cm.cashSessionId));
+      const nextCashMovements = cashMovements.filter((cm) => !isLinkedCashMvt(cm));
       markIdsDeleted('cashMovements', cashMvtsToDelete);
-      setCashMovements((prev) => {
-        const next = prev.filter(
-          (cm) => cm.saleId !== saleId && cm.documentRef !== sale.receiptNumber && cm.documentRef !== `REFUND-${sale.receiptNumber}`
-        );
-        safeSetLocalStorage('cash_movements', next);
-        return next;
-      });
+      setCashMovements(nextCashMovements);
+      safeSetLocalStorage('cash_movements', nextCashMovements);
       deleteCashMovementsFromFirebase(cashMvtsToDelete).catch(console.warn);
+      syncCashSessionsTheoreticalBalance(affectedSessionIds, nextCashMovements);
     }
 
     // Delete sale from state, localStorage, IndexedDB, and Firestore
+    const nextSalesAfterDelete = sales.filter((s) => s.id !== saleId);
     markIdsDeleted('sales', [saleId]);
-    setSales((prev) => {
-      const next = prev.filter((s) => s.id !== saleId);
-      safeSetLocalStorage('sales', next);
-      return next;
-    });
+    setSales(nextSalesAfterDelete);
+    safeSetLocalStorage('sales', nextSalesAfterDelete);
     deleteSaleFromFirebase(saleId).catch(console.warn);
+
+    // Always recompute affected customer balance (including for REFUNDED sales that generated an AVOIR_CLIENT)
+    if (sale.customerId) {
+      setCustomers((prev) => {
+        const nextCusts = prev.map((c) => {
+          if (c.id === sale.customerId) {
+            const summary = getCustomerCreditSummary(
+              c,
+              nextSalesAfterDelete,
+              nextPaymentsAfterDelete
+            );
+            const updated: Customer = {
+              ...c,
+              outstandingBalance: summary.creance,
+              depositBalance: summary.avanceDisponible,
+              updatedAt: nowIso,
+            };
+            saveCustomerToFirebase(updated).catch(console.warn);
+            return updated;
+          }
+          return c;
+        });
+        safeSetLocalStorage('customers', nextCusts);
+        return nextCusts;
+      });
+    }
 
     return {
       success: true,
@@ -5192,7 +5302,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         .filter((s) => {
           const openMs = new Date(s.openedAt).getTime();
           if (Number.isNaN(openMs) || targetMs < openMs) return false;
-          if (s.status === 'OPEN') return true;
+          if (s.status === 'OPEN' || s.status === 'FROZEN') return true;
           if (s.closedAt) {
             const closeMs = new Date(s.closedAt).getTime();
             return !Number.isNaN(closeMs) && targetMs <= closeMs;
@@ -5249,7 +5359,16 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const newNotes = params.notes !== undefined ? params.notes.trim() : existingSale.notes;
 
     // 0. Recalcul complet des lignes de vente (articles, prix, quantités, remises, marques, dépôts)
+    // En respectant intégralement les pièces déjà retournées (`existingSale.returns`) sans double restitution de stock ni double déduction financière.
+    const existingEffective = getEffectiveSaleItems(existingSale);
+    const existingReturnBreakdown = getSaleReturnBreakdown(existingSale);
+    const existingReturnedTotal = existingReturnBreakdown.totalReturned;
+    const hasExistingReturns =
+      existingEffective.returnedItemsSummary.length > 0 && existingReturnedTotal > 0;
+    const isEditingNetActiveItems = Boolean(params.itemsAreNetAfterReturns && hasExistingReturns);
+
     let finalItems: SaleItem[] = existingSale.items;
+    let activeFinalItemsForStock: SaleItem[] = existingEffective.activeItems;
     let newSubtotal = existingSale.subtotal;
     let newTotalDiscount = existingSale.totalDiscount;
     let newTotalAmount = existingSale.totalAmount;
@@ -5260,7 +5379,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return { success: false, error: 'Une vente doit comporter au moins une pièce.' };
       }
 
-      finalItems = params.updatedItems.map((it) => {
+      const mappedItems: SaleItem[] = params.updatedItems.map((it) => {
         const art = articleByIdMap.get(it.articleId);
         const prevMatch =
           existingSale.items.find(
@@ -5333,12 +5452,78 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
       });
 
-      const itemsDiscountSum = finalItems.reduce((sum, i) => sum + i.discountAmount, 0);
+      const itemsDiscountSum = mappedItems.reduce((sum, i) => sum + i.discountAmount, 0);
       const extraDiscount = Math.max(0, Math.round(Number(params.extraDiscount) || 0));
-      newSubtotal = finalItems.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0);
-      newTotalDiscount = Math.min(newSubtotal, itemsDiscountSum + extraDiscount);
-      newTotalAmount = Math.max(0, Math.round(newSubtotal - newTotalDiscount));
-      newTotalCost = finalItems.reduce((sum, i) => sum + i.quantity * i.unitCost, 0);
+      const activeSub = mappedItems.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0);
+      const activeDisc = Math.min(activeSub, itemsDiscountSum + extraDiscount);
+      const activeNetTotal = Math.max(0, Math.round(activeSub - activeDisc));
+      const activeCost = mappedItems.reduce((sum, i) => sum + i.quantity * i.unitCost, 0);
+
+      if (isEditingNetActiveItems) {
+        // Préserver l'historique exact des lignes déjà retournées pour que :
+        // - getNetSaleAmount(updatedSale) === activeNetTotal (au franc près)
+        // - getEffectiveSaleItems(updatedSale).activeItems === mappedItems
+        // - le delta de stock ne compare QUE les quantités actives (non retournées)
+        const returnedHistoricalItems: SaleItem[] = existingEffective.returnedItemsSummary.map(
+          (retLine) => {
+            const art = articleByIdMap.get(retLine.articleId);
+            const origMatch =
+              existingSale.items.find(
+                (old) =>
+                  old.articleId === retLine.articleId &&
+                  cleanBrandName(old.brand).toLowerCase() ===
+                    cleanBrandName(retLine.brand).toLowerCase()
+              ) || existingSale.items.find((old) => old.articleId === retLine.articleId);
+            const retQty = Math.max(1, retLine.quantity);
+            const retUnitPrice = Math.max(0, Math.round(retLine.unitPrice));
+            const retUnitCost = origMatch?.unitCost ?? art?.purchasePrice ?? 0;
+            const retWhId = origMatch?.sourceWarehouseId || existingSale.warehouseId;
+            return {
+              articleId: retLine.articleId,
+              mainReference: retLine.mainReference || origMatch?.mainReference || art?.mainReference || '',
+              designation: retLine.designation || origMatch?.designation || art?.designation || 'Pièce',
+              brand: cleanBrandName(retLine.brand || origMatch?.brand || art?.brand || ''),
+              unit: origMatch?.unit || art?.unit || 'Unité',
+              quantity: retQty,
+              unitCost: retUnitCost,
+              catalogUnitPrice: origMatch?.catalogUnitPrice ?? retUnitPrice,
+              unitPrice: retUnitPrice,
+              discountPercent: 0,
+              discountAmount: 0,
+              totalLine: Math.max(0, Math.round(retLine.totalRefund)),
+              sourceWarehouseId: retWhId,
+              sourceWarehouseName:
+                warehouses.find((w) => w.id === retWhId)?.name ||
+                origMatch?.sourceWarehouseName ||
+                existingSale.warehouseName,
+              sourceLocation: origMatch?.sourceLocation,
+            };
+          }
+        );
+
+        const returnedCostSum = returnedHistoricalItems.reduce(
+          (sum, i) => sum + i.quantity * i.unitCost,
+          0
+        );
+        const returnedSubSum = returnedHistoricalItems.reduce(
+          (sum, i) => sum + i.quantity * i.unitPrice,
+          0
+        );
+
+        finalItems = [...mappedItems, ...returnedHistoricalItems];
+        activeFinalItemsForStock = mappedItems;
+        newTotalAmount = activeNetTotal + existingReturnedTotal;
+        newSubtotal = Math.max(newTotalAmount, activeSub + returnedSubSum);
+        newTotalDiscount = Math.max(0, newSubtotal - newTotalAmount);
+        newTotalCost = activeCost + returnedCostSum;
+      } else {
+        finalItems = mappedItems;
+        activeFinalItemsForStock = mappedItems;
+        newSubtotal = activeSub;
+        newTotalDiscount = activeDisc;
+        newTotalAmount = activeNetTotal;
+        newTotalCost = activeCost;
+      }
     } else if (params.extraDiscount !== undefined) {
       const itemsDiscountSum = finalItems.reduce((sum, i) => sum + (i.discountAmount || 0), 0);
       const extraDiscount = Math.max(0, Math.round(Number(params.extraDiscount) || 0));
@@ -5346,16 +5531,34 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       newTotalAmount = Math.max(0, Math.round(newSubtotal - newTotalDiscount));
     }
 
-    const netSaleAmount = Math.max(0, newTotalAmount - (existingSale.refundedAmount || 0));
+    const netSaleAmount = Math.max(0, newTotalAmount - existingReturnedTotal);
     const requestedPaid =
       params.totalPaid !== undefined ? Number(params.totalPaid) || 0 : existingSale.totalPaid;
-    const newTotalPaid = Math.max(0, Math.min(newTotalAmount, Math.round(requestedPaid)));
+    const newTotalPaid = Math.max(0, Math.min(netSaleAmount, Math.round(requestedPaid)));
     const newRemainingDue = Math.max(0, netSaleAmount - newTotalPaid);
     const newPaymentStatus: Sale['paymentStatus'] =
       newRemainingDue <= 0 ? 'PAID' : newTotalPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID';
 
+    // Synchroniser les métadonnées (client / magasin) sur les bons de retour rattachés à cette facture
+    const syncedSaleReturns =
+      existingSale.returns && existingSale.returns.length > 0
+        ? existingSale.returns.map((r) => ({
+            ...r,
+            customerId: newCustomerId,
+            customerName: newCustomerName || 'Client Comptoir',
+            warehouseId: newWarehouseId,
+            warehouseName: newWarehouseName,
+          }))
+        : existingSale.returns;
+
+    const nextSaleStatus: Sale['status'] =
+      existingSale.status === 'REFUNDED' && isEditingNetActiveItems && activeFinalItemsForStock.length > 0
+        ? 'VALIDATED'
+        : existingSale.status;
+
     const updatedSale: Sale = {
       ...existingSale,
+      status: nextSaleStatus,
       date: newDate,
       warehouseId: newWarehouseId,
       warehouseName: newWarehouseName,
@@ -5371,6 +5574,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       totalPaid: newTotalPaid,
       remainingDue: newRemainingDue,
       paymentStatus: newPaymentStatus,
+      returns: syncedSaleReturns,
     };
 
     const nextSales = sales.map((s) => (s.id === params.saleId ? updatedSale : s));
@@ -5378,8 +5582,32 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     safeSetLocalStorage('sales', nextSales);
     saveSaleToFirebase(updatedSale).catch(console.warn);
 
+    // Synchroniser aussi la collection globale `returns` si client ou magasin modifié
+    if (
+      syncedSaleReturns &&
+      syncedSaleReturns.length > 0 &&
+      (newCustomerId !== existingSale.customerId ||
+        newCustomerName !== existingSale.customerName ||
+        newWarehouseId !== existingSale.warehouseId)
+    ) {
+      const updatedRetMap = new Map(syncedSaleReturns.map((r) => [r.id, r]));
+      setReturns((prev) => {
+        const nextRets = prev.map((r) => {
+          const synced = updatedRetMap.get(r.id);
+          if (synced) {
+            saveReturnToFirebase(synced).catch(console.warn);
+            return synced;
+          }
+          return r;
+        });
+        safeSetLocalStorage('returns', nextRets);
+        return nextRets;
+      });
+    }
+
     // -----------------------------------------------------------------------
     // 0b. Réconciliation automatique des stocks & mouvements si lignes ou dépôt modifiés
+    // Compare STRICTEMENT les anciennes quantités actives (non retournées) aux nouvelles quantités actives.
     // -----------------------------------------------------------------------
     const itemsOrWarehouseChanged =
       params.updatedItems !== undefined || newWarehouseId !== existingSale.warehouseId;
@@ -5389,7 +5617,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       itemsOrWarehouseChanged &&
       !existingSale.isHistoricalFrozen &&
       existingSale.status !== 'CANCELLED' &&
-      existingSale.status !== 'REFUNDED'
+      (existingSale.status !== 'REFUNDED' || nextSaleStatus === 'VALIDATED')
     ) {
       const deltaMap = new Map<
         string,
@@ -5419,8 +5647,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       };
 
-      // Restituer les anciennes quantités vendues
-      for (const oldItem of existingSale.items) {
+      // Restituer uniquement les anciennes quantités ACTIVES (non retournées)
+      const oldItemsForStock =
+        isEditingNetActiveItems || hasExistingReturns
+          ? existingEffective.activeItems
+          : existingSale.items;
+      for (const oldItem of oldItemsForStock) {
         addDelta(
           oldItem.articleId,
           oldItem.sourceWarehouseId || existingSale.warehouseId,
@@ -5429,8 +5661,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           oldItem.unitCost
         );
       }
-      // Déduire les nouvelles quantités vendues
-      for (const newItem of finalItems) {
+      // Déduire les nouvelles quantités ACTIVES vendues
+      for (const newItem of activeFinalItemsForStock) {
         addDelta(
           newItem.articleId,
           newItem.sourceWarehouseId || newWarehouseId,
@@ -5514,6 +5746,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (m.type === 'VENTE_ESPECES' || m.type === 'VENTE_DIGITAL') &&
       m.direction === 'IN';
 
+    const existingSaleReturnNumbers = new Set(
+      (existingSale.returns || []).map((r) => r.returnNumber).filter(Boolean)
+    );
     const existingSaleCashInMvts = cashMovements.filter(isSaleCashInMvt);
     const existingSaleCashInTotal = existingSaleCashInMvts.reduce(
       (sum, m) => sum + (Number(m.amount) || 0),
@@ -5522,9 +5757,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const existingSaleCashOutRefundTotal = cashMovements
       .filter(
         (m) =>
-          (m.saleId === existingSale.id || m.documentRef === existingSale.receiptNumber) &&
-          m.type === 'REMBOURSEMENT' &&
-          m.direction === 'OUT'
+          m.direction === 'OUT' &&
+          (m.type === 'REMBOURSEMENT' ||
+            (m.type === 'DEPENSE' &&
+              (m.id.startsWith('CSM-RET') ||
+                (m.documentRef ? existingSaleReturnNumbers.has(m.documentRef) : false)))) &&
+          (m.saleId === existingSale.id ||
+            m.documentRef === existingSale.receiptNumber ||
+            (m.documentRef ? existingSaleReturnNumbers.has(m.documentRef) : false))
       )
       .reduce((sum, m) => sum + (Number(m.amount) || 0), 0);
 
@@ -5547,7 +5787,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       newCustomerName !== existingSale.customerName;
 
     let nextPayments = payments;
-    if (needsPaymentSync && existingSale.status !== 'CANCELLED' && existingSale.status !== 'REFUNDED') {
+    if (needsPaymentSync && existingSale.status !== 'CANCELLED' && nextSaleStatus !== 'REFUNDED') {
       const paymentsToSave: PaymentRecord[] = [];
       const paymentIdsToDelete: string[] = [];
 
@@ -5679,7 +5919,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       newWarehouseId !== existingSale.warehouseId ||
       newCustomerId !== existingSale.customerId;
 
-    if (needsCashSync && existingSale.status !== 'CANCELLED' && existingSale.status !== 'REFUNDED') {
+    if (needsCashSync && existingSale.status !== 'CANCELLED' && nextSaleStatus !== 'REFUNDED') {
       const cashMvtsToSave: CashMovement[] = [];
       const cashMvtIdsToDelete: string[] = [];
       const affectedSessionIds = new Set<string>();
@@ -6022,8 +6262,19 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       : 'Bon de retour stock';
 
     const returnId = generateSaleId().replace('VTE-', 'RET-');
-    const returnNumber = `${docPrefix}-${new Date().getFullYear()}-${String(returns.length + 1).padStart(4, '0')}`;
+    const yearNow = new Date().getFullYear();
+    const maxRetSeq = returns.reduce((max, r) => {
+      const m = (r.returnNumber || '').match(/-(\d+)$/);
+      return m ? Math.max(max, parseInt(m[1], 10) || 0) : max;
+    }, returns.length);
+    const returnNumber = `${docPrefix}-${yearNow}-${String(maxRetSeq + 1).padStart(4, '0')}`;
     const nowIso = new Date().toISOString();
+
+    // Calcul canonique des quantités restantes par ligne d'origine (gère plusieurs marques d'une même référence)
+    const effectiveBeforeReturn = getEffectiveSaleItems(sale);
+    const remainingQtyByIndex = sale.items.map((si, idx) =>
+      Math.max(0, (Number(si.quantity) || 0) - (effectiveBeforeReturn.returnedQtyByItemIndex[idx] || 0))
+    );
 
     let totalRefund = 0;
     const returnItems: SaleReturnItem[] = [];
@@ -6032,15 +6283,37 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const newMovements: StockMovement[] = [];
 
     for (const it of params.items) {
-      const saleItem = sale.items.find((si) => si.articleId === it.articleId);
-      if (!saleItem) continue;
-      const alreadyReturnedQty = (sale.returns || []).reduce((sum, ret) => {
-        const match = ret.items.find((ri) => ri.articleId === it.articleId);
-        return sum + (match ? match.quantity : 0);
-      }, 0);
-      const maxReturnableQty = Math.max(0, saleItem.quantity - alreadyReturnedQty);
-      const returnQty = Math.min(it.quantity, maxReturnableQty);
+      let targetIdx = -1;
+      if (
+        it.saleItemIndex !== undefined &&
+        it.saleItemIndex >= 0 &&
+        it.saleItemIndex < sale.items.length &&
+        sale.items[it.saleItemIndex].articleId === it.articleId &&
+        remainingQtyByIndex[it.saleItemIndex] > 0
+      ) {
+        targetIdx = it.saleItemIndex;
+      } else if (it.brand) {
+        const cleanReqBrand = cleanBrandName(it.brand).toLowerCase();
+        targetIdx = sale.items.findIndex(
+          (si, idx) =>
+            si.articleId === it.articleId &&
+            cleanBrandName(si.brand).toLowerCase() === cleanReqBrand &&
+            remainingQtyByIndex[idx] > 0
+        );
+      }
+      if (targetIdx === -1) {
+        targetIdx = sale.items.findIndex(
+          (si, idx) => si.articleId === it.articleId && remainingQtyByIndex[idx] > 0
+        );
+      }
+      if (targetIdx === -1) continue;
+
+      const saleItem = sale.items[targetIdx];
+      const maxReturnableQty = Math.max(0, remainingQtyByIndex[targetIdx]);
+      const returnQty = Math.min(Math.max(0, Math.floor(Number(it.quantity) || 0)), maxReturnableQty);
       if (returnQty <= 0) continue;
+
+      remainingQtyByIndex[targetIdx] -= returnQty;
 
       const { lineRefund, netUnitPrice } = getSaleItemReturnRefund(sale, saleItem, returnQty);
       totalRefund += lineRefund;
@@ -6101,10 +6374,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     // Cap cumulative return refunds at the net sale totalAmount (after all discounts)
-    const previousReturnedTotal = (sale.returns || []).reduce(
-      (sum, r) => sum + (Number(r.totalRefundAmount) || 0),
-      0
-    );
+    const previousReturnedTotal = getSaleReturnBreakdown(sale).totalReturned;
     const maxRemainingRefundable = Math.max(
       0,
       (Number(sale.totalAmount) || 0) - previousReturnedTotal
@@ -6113,11 +6383,21 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       totalRefund = maxRemainingRefundable;
     }
 
-    // Calculate debt deduction vs surplus refund
-    const currentRemainingDue = Math.max(0, sale.remainingDue || 0);
+    // Calculate debt deduction vs surplus refund using TRUE effective remaining due (accounting for FIFO customer settlements)
+    const saleCreditMapBefore = computeEffectiveSaleCreditMap(customers, sales, payments);
+    const creditInfoBefore = getEffectiveSaleCreditInfo(sale, saleCreditMapBefore);
+    const currentRemainingDue = Math.max(0, creditInfoBefore.effectiveRemainingDue);
     const effectiveDebtReduction = Math.min(currentRemainingDue, totalRefund);
     const surplusRefund = Math.max(0, totalRefund - effectiveDebtReduction);
-    const newSaleRemainingDue = Math.max(0, currentRemainingDue - effectiveDebtReduction);
+    const newSaleRemainingDue = Math.max(
+      0,
+      Math.max(0, (sale.remainingDue || 0) - effectiveDebtReduction)
+    );
+
+    const activeSessionForReturn =
+      isRefundMethod && surplusRefund > 0
+        ? getActiveCashSession(sale.warehouseId) || cashSessions.find((s) => s.status === 'OPEN')
+        : undefined;
 
     const returnRecord: SaleReturn = {
       id: returnId,
@@ -6134,6 +6414,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       items: returnItems,
       totalRefundAmount: totalRefund,
       refundMethod: params.refundMethod,
+      cashSessionId: activeSessionForReturn?.id,
       debtDeducted: effectiveDebtReduction,
       cashRefunded: surplusRefund,
       notes: params.notes,
@@ -6157,50 +6438,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       saveMultipleMovementsToFirebase(newMovements).catch(console.warn);
     }
 
-    // 2. Customer Debt & Account update
-    // IMPORTANT: Only AVOIR_CLIENT adds surplus to customer deposit/avoir!
-    // Reimbursements (ESPECES, WAVE, ORANGE_MONEY) are paid out to the customer and NEVER added to avoir.
-    if (sale.customerId) {
-      setCustomers((prev) =>
-        prev.map((c) => {
-          if (c.id !== sale.customerId) return c;
-          let newDebt = Math.max(0, c.outstandingBalance || 0);
-          let newDeposit = Math.max(0, c.depositBalance || 0);
-
-          // Priority 1: Deduct the debt portion of this credit sale from customer's outstanding balance
-          if (effectiveDebtReduction > 0) {
-            newDebt = Math.max(0, newDebt - effectiveDebtReduction);
-          }
-
-          // Priority 2: ONLY if AVOIR_CLIENT and surplus exists, offset any other general debt or add to deposit
-          if (isAvoirMethod && surplusRefund > 0) {
-            if (newDebt > 0) {
-              const extraDeduct = Math.min(newDebt, surplusRefund);
-              newDebt -= extraDeduct;
-              const surplusForDeposit = surplusRefund - extraDeduct;
-              newDeposit += surplusForDeposit;
-            } else {
-              newDeposit += surplusRefund;
-            }
-          }
-
-          const updated: Customer = {
-            ...c,
-            outstandingBalance: newDebt,
-            depositBalance: newDeposit,
-            updatedAt: nowIso,
-          };
-          saveCustomerToFirebase(updated).catch(console.warn);
-          return updated;
-        })
-      );
-    }
-
-    // 3. Cash / Digital Register handling & PaymentRecord adjustment when refunded (ESPECES, WAVE, ORANGE_MONEY)
+    // 2. Cash / Digital Register handling & PaymentRecord adjustment when refunded (ESPECES, WAVE, ORANGE_MONEY)
+    let nextPayments = payments;
     if (isRefundMethod && surplusRefund > 0) {
-      const activeSession =
-        getActiveCashSession(sale.warehouseId) || cashSessions.find((s) => s.status === 'OPEN');
-      if (activeSession) {
+      if (activeSessionForReturn) {
         const csmId = generateCashMovementId('CSM-RET');
         const reasonDesc =
           effectiveDebtReduction > 0
@@ -6209,67 +6450,60 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         const cashMvt: CashMovement = {
           id: csmId,
-          cashSessionId: activeSession.id,
+          cashSessionId: activeSessionForReturn.id,
           warehouseId: sale.warehouseId,
           date: nowIso,
-          type: 'DEPENSE',
+          type: 'REMBOURSEMENT',
           method: params.refundMethod as PaymentMethod,
           amount: surplusRefund,
           isCashInDrawer: params.refundMethod === 'ESPECES',
           direction: 'OUT',
           reason: reasonDesc,
+          saleId: sale.id,
+          customerId: sale.customerId,
           documentRef: returnNumber,
           userId: currentUser.id,
           userName: currentUser.name,
           notes: `Remboursement ${params.refundMethod} client ${sale.customerName}`,
         };
-        setCashMovements((prev) => [cashMvt, ...prev]);
+        const nextCashMovements = [cashMvt, ...cashMovements];
+        setCashMovements(nextCashMovements);
+        safeSetLocalStorage('cash_movements', nextCashMovements);
         saveCashMovementToFirebase(cashMvt).catch(console.warn);
-
-        if (params.refundMethod === 'ESPECES') {
-          const updatedSession = {
-            ...activeSession,
-            theoreticalCash: Math.max(0, activeSession.theoreticalCash - surplusRefund),
-          };
-          setCashSessions((prev) =>
-            prev.map((s) => (s.id === activeSession.id ? updatedSession : s))
-          );
-          saveCashSessionToFirebase(updatedSession).catch(console.warn);
-        }
+        syncCashSessionsTheoreticalBalance(new Set([activeSessionForReturn.id]), nextCashMovements);
       }
 
       // Reduce the PaymentRecord(s) linked to this sale by the refunded amount so it is not counted as encaissé or acompte/avoir
       let remainingToDeductFromPay = surplusRefund;
       const updatedPaymentRecords: PaymentRecord[] = [];
       const removedPaymentIds: string[] = [];
+      const computedNextPayments: PaymentRecord[] = [];
 
-      setPayments((prev) => {
-        const next: PaymentRecord[] = [];
-        for (const p of prev) {
-          if (p.saleId === sale.id && remainingToDeductFromPay > 0) {
-            const pAmt = Number(p.amount) || 0;
-            const deduct = Math.min(pAmt, remainingToDeductFromPay);
-            remainingToDeductFromPay -= deduct;
-            const newAmt = pAmt - deduct;
-            if (newAmt > 0) {
-              const updatedP: PaymentRecord = {
-                ...p,
-                amount: newAmt,
-                notes: `${p.notes || ''} (Net après remboursement ${returnNumber} de ${deduct.toLocaleString('fr-FR')} F)`.trim(),
-              };
-              next.push(updatedP);
-              updatedPaymentRecords.push(updatedP);
-            } else {
-              removedPaymentIds.push(p.id);
-            }
+      for (const p of payments) {
+        if (p.saleId === sale.id && remainingToDeductFromPay > 0) {
+          const pAmt = Number(p.amount) || 0;
+          const deduct = Math.min(pAmt, remainingToDeductFromPay);
+          remainingToDeductFromPay -= deduct;
+          const newAmt = pAmt - deduct;
+          if (newAmt > 0) {
+            const updatedP: PaymentRecord = {
+              ...p,
+              amount: newAmt,
+              notes: `${p.notes || ''} (Net après remboursement ${returnNumber} de ${deduct.toLocaleString('fr-FR')} F)`.trim(),
+            };
+            computedNextPayments.push(updatedP);
+            updatedPaymentRecords.push(updatedP);
           } else {
-            next.push(p);
+            removedPaymentIds.push(p.id);
           }
+        } else {
+          computedNextPayments.push(p);
         }
-        safeSetLocalStorage('payments', next);
-        return next;
-      });
+      }
 
+      nextPayments = computedNextPayments;
+      setPayments(nextPayments);
+      safeSetLocalStorage('payments', nextPayments);
       updatedPaymentRecords.forEach((up) => savePaymentToFirebase(up).catch(console.warn));
       if (removedPaymentIds.length > 0) {
         markIdsDeleted('payments', removedPaymentIds);
@@ -6277,22 +6511,27 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // 4. Update Sale record with adjusted totalPaid (if reimbursed), remainingDue, paymentStatus, and REFUNDED status if 100% returned
+    // 3. Update Sale record with adjusted totalPaid (if reimbursed), remainingDue, paymentStatus, and REFUNDED status if 100% returned
     const allReturns = [...(sale.returns || []), returnRecord];
-    const isFullyReturned = sale.items.every((si) => {
-      const returnedQty = allReturns.reduce((sum, r) => {
-        const match = r.items.find((ri) => ri.articleId === si.articleId);
-        return sum + (match ? match.quantity : 0);
-      }, 0);
-      return returnedQty >= si.quantity;
-    });
+    const candidateSaleForQtyCheck: Sale = {
+      ...sale,
+      returns: allReturns,
+    };
+    const isFullyReturned = getEffectiveSaleItems(candidateSaleForQtyCheck).totalActiveQty === 0;
 
     const newSaleTotalPaid = isRefundMethod
       ? Math.max(0, (sale.totalPaid || 0) - surplusRefund)
       : sale.totalPaid;
+    const netSaleAfterReturn = Math.max(
+      0,
+      (Number(sale.totalAmount) || 0) - (previousReturnedTotal + totalRefund)
+    );
+    const recomputedRemainingDue = isFullyReturned
+      ? 0
+      : Math.min(newSaleRemainingDue, Math.max(0, netSaleAfterReturn - newSaleTotalPaid));
 
     let newPaymentStatus = sale.paymentStatus;
-    if (newSaleRemainingDue === 0) {
+    if (recomputedRemainingDue <= 0) {
       newPaymentStatus = 'PAID';
     } else {
       newPaymentStatus = newSaleTotalPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID';
@@ -6302,17 +6541,15 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ...sale,
       status: isFullyReturned ? 'REFUNDED' : sale.status,
       totalPaid: newSaleTotalPaid,
-      remainingDue: newSaleRemainingDue,
+      remainingDue: recomputedRemainingDue,
       paymentStatus: newPaymentStatus,
-      refundedAmount: (sale.refundedAmount || 0) + totalRefund,
+      refundedAmount: previousReturnedTotal + totalRefund,
       returns: allReturns,
     };
 
-    setSales((prev) => {
-      const next = prev.map((s) => (s.id === sale.id ? updatedSale : s));
-      safeSetLocalStorage('sales', next);
-      return next;
-    });
+    const nextSales = sales.map((s) => (s.id === sale.id ? updatedSale : s));
+    setSales(nextSales);
+    safeSetLocalStorage('sales', nextSales);
     setReturns((prev) => {
       const next = [returnRecord, ...prev];
       safeSetLocalStorage('returns', next);
@@ -6320,6 +6557,26 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
     saveSaleToFirebase(updatedSale).catch(console.warn);
     saveReturnToFirebase(returnRecord).catch(console.warn);
+
+    // 4. Recompute exact Customer Debt & Avoir balance strictly from nextSales & nextPayments (single source of truth)
+    if (sale.customerId) {
+      setCustomers((prev) => {
+        const nextCusts = prev.map((c) => {
+          if (c.id !== sale.customerId) return c;
+          const summary = getCustomerCreditSummary(c, nextSales, nextPayments);
+          const updated: Customer = {
+            ...c,
+            outstandingBalance: summary.creance,
+            depositBalance: summary.avanceDisponible,
+            updatedAt: nowIso,
+          };
+          saveCustomerToFirebase(updated).catch(console.warn);
+          return updated;
+        });
+        safeSetLocalStorage('customers', nextCusts);
+        return nextCusts;
+      });
+    }
 
     return { success: true, returnRecord };
   };
@@ -7294,12 +7551,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     >();
     for (const sale of sales) {
       if (!sale || sale.status === 'CANCELLED' || sale.isHistoricalFrozen) continue;
-      for (const item of sale.items || []) {
-        const returnedQty = (sale.returns || []).reduce((sum, ret) => {
-          const match = (ret.items || []).find((ri) => ri.articleId === item.articleId);
-          return sum + (match ? Math.max(0, Number(match.quantity) || 0) : 0);
-        }, 0);
-        const netSoldQty = Math.max(0, (Number(item.quantity) || 0) - returnedQty);
+      for (const item of getEffectiveSaleItems(sale).activeItems) {
+        const netSoldQty = Math.max(0, Number(item.quantity) || 0);
         if (netSoldQty <= 0) continue;
         const entry = {
           saleId: sale.id,

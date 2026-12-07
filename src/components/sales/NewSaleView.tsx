@@ -402,6 +402,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
 
   const activeCashSession =
     getActiveCashSession(warehouseId) || cashSessions.find((s) => s.status === 'OPEN');
+  const frozenCashSession = cashSessions.find((s) => s.status === 'FROZEN');
 
   const stocksByArticleId = useMemo(() => {
     const map = new Map<string, (typeof stocks)[number][]>();
@@ -1727,6 +1728,17 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Alerte Caisse en cours gelée pendant une réouverture pour correction */}
+      {frozenCashSession && activeCashSession?.isReopenedForCorrection && (
+        <div className="max-w-4xl mx-auto p-3 bg-sky-50 border border-sky-300 rounded-xl text-sky-950 text-xs flex items-center gap-2 shadow-2xs">
+          <Snowflake className="w-4 h-4 text-sky-600 shrink-0" />
+          <span className="leading-snug">
+            <strong>Caisse en cours gelée ({frozenCashSession.id}) :</strong> la session réouverte{' '}
+            <strong className="font-mono">{activeCashSession.id}</strong> est actuellement active pour correction. Clôturez-la dans l&apos;onglet Caisse pour réactiver la caisse du jour.
+          </span>
+        </div>
+      )}
+
       {/* Notifications / Alertes globales */}
       {successBanner && (
         <div className="max-w-4xl mx-auto p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-center justify-between gap-2 shadow-2xs">

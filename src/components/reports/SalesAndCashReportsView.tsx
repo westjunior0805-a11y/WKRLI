@@ -7,6 +7,8 @@ import {
   computeEffectiveSaleCreditMap,
   getEffectiveSaleCreditInfo,
   getNetSaleAmount,
+  getEffectiveSaleItems,
+  getNetSaleCost,
 } from '../../utils/customerAccount';
 import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter';
 import { ReceiptModal } from '../sales/ReceiptModal';
@@ -346,12 +348,19 @@ export const SalesAndCashReportsView: React.FC = () => {
         m.id.startsWith('CSM-INIT') ||
         m.reason === 'Fond de caisse initial à l’ouverture';
 
-      if (m.type === 'DEPENSE' && m.direction === 'OUT') {
+      const isReturnRefundMvt =
+        m.direction === 'OUT' &&
+        (m.type === 'REMBOURSEMENT' ||
+          (m.type === 'DEPENSE' && m.id.startsWith('CSM-RET')));
+
+      if (isReturnRefundMvt) {
+        if (m.isCashInDrawer !== false) {
+          refunds.push(m);
+        }
+      } else if (m.type === 'DEPENSE' && m.direction === 'OUT') {
         expenses.push(m);
       } else if (m.type === 'RETRAIT_BANQUE' && m.direction === 'OUT' && m.isCashInDrawer !== false) {
         withdrawals.push(m);
-      } else if (m.type === 'REMBOURSEMENT' && m.direction === 'OUT' && m.isCashInDrawer !== false) {
-        refunds.push(m);
       } else if (
         m.type === 'APPORT_ESPECES' &&
         m.direction === 'IN' &&
@@ -456,14 +465,14 @@ export const SalesAndCashReportsView: React.FC = () => {
   }, [sortedSales, saleCreditMap]);
 
   const totalCostOfGoods = useMemo(() => {
-    return sortedSales.reduce((sum, s) => sum + s.totalCost, 0);
+    return sortedSales.reduce((sum, s) => sum + getNetSaleCost(s), 0);
   }, [sortedSales]);
 
   const grossMargin = totalRevenue - totalCostOfGoods;
   const marginPercent = totalRevenue > 0 ? ((grossMargin / totalRevenue) * 100).toFixed(1) : '0';
 
   const totalItemsSold = useMemo(() => {
-    return sortedSales.reduce((sum, s) => sum + s.items.reduce((iSum, i) => iSum + i.quantity, 0), 0);
+    return sortedSales.reduce((sum, s) => sum + getEffectiveSaleItems(s).totalActiveQty, 0);
   }, [sortedSales]);
 
   const totalExpenses = useMemo(() => {
@@ -714,7 +723,7 @@ export const SalesAndCashReportsView: React.FC = () => {
         const creditInfo = getEffectiveSaleCreditInfo(s, saleCreditMap);
         const saleMethods = payments.filter((p) => p.saleId === s.id).map((p) => p.method);
         const methodsStr = saleMethods.length > 0 ? Array.from(new Set(saleMethods)).join(', ') : 'ESPECES';
-        s.items.forEach((item) => {
+        getEffectiveSaleItems(s).activeItems.forEach((item) => {
           lines.push([
             `"${formatDate(s.date)}"`,
             `"${new Date(s.date).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}"`,
@@ -793,7 +802,7 @@ export const SalesAndCashReportsView: React.FC = () => {
   const topSellingArticles = useMemo(() => {
     const map = new Map<string, { ref: string; desig: string; brand: string; qty: number; totalRev: number }>();
     filteredSales.forEach((s) => {
-      s.items.forEach((it) => {
+      getEffectiveSaleItems(s).activeItems.forEach((it) => {
         const prev = map.get(it.articleId) || {
           ref: it.mainReference,
           desig: it.designation,
@@ -828,8 +837,8 @@ export const SalesAndCashReportsView: React.FC = () => {
           break;
         case 'items':
           cmp =
-            a.items.reduce((s, i) => s + i.quantity, 0) -
-            b.items.reduce((s, i) => s + i.quantity, 0);
+            getEffectiveSaleItems(a).totalActiveQty -
+            getEffectiveSaleItems(b).totalActiveQty;
           break;
         case 'totalAmount':
           cmp =
@@ -1737,12 +1746,18 @@ export const SalesAndCashReportsView: React.FC = () => {
                           </div>
 
                           <div className="pt-2 border-t border-[#E0E0E0] text-xs text-[#595959] leading-relaxed">
-                            {s.items.map((i, idx) => (
-                              <span key={idx} className="mr-2 inline-block">
-                                <strong className="font-mono text-[#111111]">{i.quantity}x</strong>{' '}
-                                <span className="font-mono font-semibold text-[#7A5C00]">{i.mainReference}</span>
-                              </span>
-                            ))}
+                            {(() => {
+                              const eff = getEffectiveSaleItems(s);
+                              if (eff.activeItems.length === 0) {
+                                return <span className="italic text-rose-600">Toutes pièces retournées</span>;
+                              }
+                              return eff.activeItems.map((i, idx) => (
+                                <span key={idx} className="mr-2 inline-block">
+                                  <strong className="font-mono text-[#111111]">{i.quantity}x</strong>{' '}
+                                  <span className="font-mono font-semibold text-[#7A5C00]">{i.mainReference}</span>
+                                </span>
+                              ));
+                            })()}
                           </div>
                         </div>
                       );
@@ -1813,16 +1828,22 @@ export const SalesAndCashReportsView: React.FC = () => {
                             {/* Items */}
                             <td className="hidden lg:table-cell py-2.5 px-2.5">
                               <div className="line-clamp-2 text-slate-700 text-[11px]">
-                                {s.items.map((i, idx) => (
-                                  <span key={idx} className="mr-1.5 inline-block">
-                                    <strong className="font-mono text-slate-950 font-bold">
-                                      {i.quantity}x
-                                    </strong>{' '}
-                                    <span className="font-mono text-amber-800 font-semibold">
-                                      {i.mainReference}
+                                {(() => {
+                                  const eff = getEffectiveSaleItems(s);
+                                  if (eff.activeItems.length === 0) {
+                                    return <span className="italic text-rose-600">Toutes pièces retournées</span>;
+                                  }
+                                  return eff.activeItems.map((i, idx) => (
+                                    <span key={idx} className="mr-1.5 inline-block">
+                                      <strong className="font-mono text-slate-950 font-bold">
+                                        {i.quantity}x
+                                      </strong>{' '}
+                                      <span className="font-mono text-amber-800 font-semibold">
+                                        {i.mainReference}
+                                      </span>
                                     </span>
-                                  </span>
-                                ))}
+                                  ));
+                                })()}
                               </div>
                             </td>
 
@@ -2547,13 +2568,13 @@ const SmartphoneReportModal: React.FC<SmartphoneReportModalProps> = ({
 
             {(() => {
               const soldLines = sortedSales.flatMap((s) =>
-                s.items.map((it, itemIdx) => {
+                getEffectiveSaleItems(s).activeItems.map((it, itemIdx) => {
                   const effectiveUnitPrice =
                     it.discountAmount > 0 && it.quantity > 0
                       ? Math.round(it.totalLine / it.quantity)
                       : it.unitPrice;
                   return {
-                    key: `${s.id}-${itemIdx}`,
+                    key: `${s.id}-${it.originalIndex}-${itemIdx}`,
                     ref: it.mainReference || '—',
                     name: it.designation || '—',
                     qty: it.quantity,

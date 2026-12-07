@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useStock, getNextCustomerCode } from '../../context/StockContext';
 import { Customer, CustomerMachine, LoyaltyTierId, PaymentMethod, PaymentRecord, Sale } from '../../types';
 import { formatFCFA, formatDate, exportToCSV } from '../../utils/formatters';
-import { getCustomerCreditSummary, getNetSaleAmount } from '../../utils/customerAccount';
+import { getCustomerCreditSummary, getNetSaleAmount, getEffectiveSaleItems } from '../../utils/customerAccount';
 import {
   computeAllCustomersLoyalty,
   getTierVisualMeta,
@@ -1883,7 +1883,12 @@ export const CustomerListView: React.FC = () => {
                             <span>Magasin : {s.warehouseName}</span>
                           </div>
                           <div className="text-[11px] text-[#1B1B1B]/80 truncate">
-                            {s.items.map((i) => `${i.quantity}x ${i.mainReference}`).join(', ')}
+                            {(() => {
+                              const eff = getEffectiveSaleItems(s);
+                              return eff.activeItems.length > 0
+                                ? eff.activeItems.map((i) => `${i.quantity}x ${i.mainReference}`).join(', ')
+                                : 'Pièces retournées';
+                            })()}
                           </div>
                           {s.totalPaid > 0 && (
                             <div className="pt-1 flex justify-between text-[11px] border-t border-[#E5E5E5]">

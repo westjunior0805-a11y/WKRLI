@@ -2,6 +2,7 @@ import React from 'react';
 import { Sale } from '../../types';
 import { useStock } from '../../context/StockContext';
 import { formatFCFA, formatDate } from '../../utils/formatters';
+import { getEffectiveSaleItems } from '../../utils/customerAccount';
 import { printElementById, downloadElementAsPdf } from '../../utils/pdfExporter';
 import { Printer, X, FileCheck, Building2, User, MapPin, Download, CheckCircle2 } from 'lucide-react';
 
@@ -19,6 +20,8 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
   const [showStamp, setShowStamp] = React.useState(true);
 
   if (!sale) return null;
+
+  const effective = getEffectiveSaleItems(sale);
 
   const handlePrint = () => {
     printElementById('printable-delivery-note', 'A4');
@@ -186,44 +189,52 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-200">
-                {sale.items.map((item, idx) => {
-                  const articleObj = articles.find((a) => a.id === item.articleId);
-                  const location =
-                    articleObj?.defaultLocation ||
-                    (articleObj?.rack || articleObj?.shelf || articleObj?.bin
-                      ? [
-                          articleObj.rack ? `Rayon ${articleObj.rack}` : '',
-                          articleObj.shelf ? `Étagère ${articleObj.shelf}` : '',
-                          articleObj.bin ? `Case ${articleObj.bin}` : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' / ')
-                      : 'Non renseigné');
+                {effective.activeItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-5 text-center text-[12.5px] italic text-neutral-500">
+                      Toutes les pièces de cette vente ont été retournées.
+                    </td>
+                  </tr>
+                ) : (
+                  effective.activeItems.map((item, idx) => {
+                    const articleObj = articles.find((a) => a.id === item.articleId);
+                    const location =
+                      articleObj?.defaultLocation ||
+                      (articleObj?.rack || articleObj?.shelf || articleObj?.bin
+                        ? [
+                            articleObj.rack ? `Rayon ${articleObj.rack}` : '',
+                            articleObj.shelf ? `Étagère ${articleObj.shelf}` : '',
+                            articleObj.bin ? `Case ${articleObj.bin}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' / ')
+                        : 'Non renseigné');
 
-                  return (
-                    <tr key={idx}>
-                      <td className="py-3 px-2 text-center text-neutral-500 font-mono text-[12px] tabular-nums">{idx + 1}</td>
-                      <td className="py-3 px-2 font-mono text-[12.5px] font-semibold text-[#111111] tabular-nums">{item.mainReference}</td>
-                      <td className="py-3 px-2">
-                        <div className="font-medium text-[#111111] leading-snug">{item.designation}</div>
-                        {item.brand && <div className="text-[11.5px] text-neutral-500 mt-0.5">{item.brand}</div>}
-                      </td>
-                      <td className="py-3 px-2">
-                        <span className="inline-flex items-center gap-1 font-mono text-[12px] font-medium text-neutral-700">
-                          <MapPin className="w-3 h-3 text-amber-600 shrink-0" />
-                          {location}
-                        </span>
-                      </td>
-                      <td className="py-3 px-2 text-right font-mono font-semibold text-[13px] text-[#111111] tabular-nums whitespace-nowrap">
-                        {item.quantity}{' '}
-                        <span className="font-sans text-[11px] font-normal text-neutral-500">{item.unit}</span>
-                      </td>
-                      <td className="py-3 px-2 text-center">
-                        <div className="w-4 h-4 border border-neutral-400 mx-auto" />
-                      </td>
-                    </tr>
-                  );
-                })}
+                    return (
+                      <tr key={`${item.articleId}-${item.originalIndex}-${idx}`}>
+                        <td className="py-3 px-2 text-center text-neutral-500 font-mono text-[12px] tabular-nums">{idx + 1}</td>
+                        <td className="py-3 px-2 font-mono text-[12.5px] font-semibold text-[#111111] tabular-nums">{item.mainReference}</td>
+                        <td className="py-3 px-2">
+                          <div className="font-medium text-[#111111] leading-snug">{item.designation}</div>
+                          {item.brand && <div className="text-[11.5px] text-neutral-500 mt-0.5">{item.brand}</div>}
+                        </td>
+                        <td className="py-3 px-2">
+                          <span className="inline-flex items-center gap-1 font-mono text-[12px] font-medium text-neutral-700">
+                            <MapPin className="w-3 h-3 text-amber-600 shrink-0" />
+                            {location}
+                          </span>
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono font-semibold text-[13px] text-[#111111] tabular-nums whitespace-nowrap">
+                          {item.quantity}{' '}
+                          <span className="font-sans text-[11px] font-normal text-neutral-500">{item.unit}</span>
+                        </td>
+                        <td className="py-3 px-2 text-center">
+                          <div className="w-4 h-4 border border-neutral-400 mx-auto" />
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -233,8 +244,13 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
             <span className="text-neutral-600">
               Total pièces à charger :{' '}
               <strong className="font-mono text-[#111111] tabular-nums">
-                {sale.items.reduce((s, it) => s + it.quantity, 0)} unité(s)
+                {effective.totalActiveQty} unité(s)
               </strong>
+              {effective.totalReturnedQty > 0 && (
+                <span className="text-[11.5px] text-neutral-500 ml-1.5">
+                  (hors {effective.totalReturnedQty} pièce(s) retournée(s))
+                </span>
+              )}
             </span>
             <span className="font-medium text-neutral-700">
               Contrôle qualité emballage : Conforme &amp; Scellé
