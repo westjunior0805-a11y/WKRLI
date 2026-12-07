@@ -289,10 +289,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
                     />
                     <span className="leading-tight">
                       <span className="block text-xs font-semibold text-[#1B1B1B]">
-                        Rester connecté sur cet appareil (30 jours)
+                        Rester connecté sur cet appareil
                       </span>
                       <span className="block text-[11px] text-[#1B1B1B]/55 mt-0.5">
-                        Laissez décoché sur un ordinateur partagé en boutique.
+                        Actif jusqu’à votre déconnexion. Laissez décoché sur un ordinateur partagé.
                       </span>
                     </span>
                   </label>
@@ -380,10 +380,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
                 />
                 <span className="leading-tight">
                   <span className="block text-xs font-semibold text-[#1B1B1B]">
-                    Rester connecté sur cet appareil (30 jours)
+                    Rester connecté sur cet appareil
                   </span>
                   <span className="block text-[11px] text-[#1B1B1B]/55 mt-0.5">
-                    Laissez décoché sur un ordinateur partagé en boutique.
+                    Actif jusqu’à votre déconnexion. Laissez décoché sur un ordinateur partagé.
                   </span>
                 </span>
               </label>
