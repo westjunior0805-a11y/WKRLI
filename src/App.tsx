@@ -68,6 +68,7 @@ function AppContent() {
   const {
     clearAllData,
     isAuthenticated,
+    isCheckingSession,
     articles,
     customers,
     sales,
@@ -338,6 +339,15 @@ function AppContent() {
     count += getStaleQuotesToFollowUp(quotes, loyaltyPolicy).length;
     return count;
   }, [isAuthenticated, showAuthGate, customers, sales, payments, quotes, loyaltyPolicy]);
+
+  // Attendre la vérification rapide de la session mémorisée (IndexedDB) avant d'afficher la page de connexion
+  if (isCheckingSession && !isAuthenticated) {
+    return (
+      <div className="min-h-screen bg-[#F8F7F4] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-full border-2 border-[#E5E5E5] border-t-[#111111] animate-spin" />
+      </div>
+    );
+  }
 
   // Enforce authentication: require valid PIN-verified Operator session or local Email login
   if (!isAuthenticated || showAuthGate) {

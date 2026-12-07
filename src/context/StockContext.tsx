@@ -186,6 +186,7 @@ interface StockContextType {
   users: UserProfile[];
   firebaseUser: FirebaseUser | null;
   isAuthenticated: boolean;
+  isCheckingSession: boolean;
   authenticateOperator: (userId: string, pinCode: string, rememberDevice?: boolean) => { success: boolean; error?: string };
   lockSession: () => void;
   addUser: (userData: Omit<UserProfile, 'id' | 'createdAt'>) => Promise<{ success: boolean; user?: UserProfile; error?: string }>;
@@ -1614,13 +1615,23 @@ const writeRememberedToLocalStorage = (record: RememberedSessionRecord): boolean
     localStorage.setItem(REMEMBERED_SESSION_KEY, serialized);
     return true;
   } catch {
-    // Libérer de la place si localStorage atteint son quota de 5 Mo (les mouvements restent sauvegardés dans IndexedDB / Firestore)
+    const compact = JSON.stringify({
+      active: true,
+      userId: record.userId,
+      createdAt: record.createdAt,
+    });
     try {
-      localStorage.removeItem(STORAGE_KEY_PREFIX + 'movements');
-      localStorage.setItem(REMEMBERED_SESSION_KEY, serialized);
+      localStorage.setItem(REMEMBERED_SESSION_KEY, compact);
       return true;
     } catch {
-      return false;
+      // Libérer de la place si localStorage atteint son quota de 5 Mo (les mouvements restent sauvegardés dans IndexedDB / Firestore)
+      try {
+        localStorage.removeItem(STORAGE_KEY_PREFIX + 'movements');
+        localStorage.setItem(REMEMBERED_SESSION_KEY, compact);
+        return true;
+      } catch {
+        return false;
+      }
     }
   }
 };
@@ -1715,6 +1726,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch {}
     return true;
   });
+
+  // Empêche l'affichage furtif de l'écran de connexion le temps de vérifier IndexedDB au démarrage
+  const [isCheckingSession, setIsCheckingSession] = useState<boolean>(() => !isAuthenticated);
 
   // Company Information state (persisted in localStorage, IndexedDB, and Firestore)
   const [companyInfo, setCompanyInfo] = useState<CompanyInfo>(() => {
@@ -2057,7 +2071,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Hydratation de secours de la session mémorisée depuis IndexedDB (si localStorage était plein ou purgé par le navigateur)
   useEffect(() => {
-    if (isAuthenticated) return;
+    if (isAuthenticated) {
+      setIsCheckingSession(false);
+      return;
+    }
     let cancelled = false;
     idbGetItem<RememberedSessionRecord>(REMEMBERED_SESSION_IDB_KEY)
       .then((entry) => {
@@ -2080,7 +2097,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         writeRememberedToLocalStorage(record);
         setIsAuthenticated(true);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setIsCheckingSession(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -13099,6 +13121,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         users,
         firebaseUser,
         isAuthenticated,
+        isCheckingSession,
         authenticateOperator,
         lockSession,
         addUser,
