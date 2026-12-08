@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Article, Warehouse } from '../../types';
 import { formatAED, formatFCFA, formatDate } from '../../utils/formatters';
 import {
+  cleanBrandName,
   getEffectiveArticleBrandOffers,
   formatSalePriceRange,
   formatPurchasePriceRange,
@@ -30,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useStock } from '../../context/StockContext';
 import { MachineWhereUsedModal } from './MachineWhereUsedModal';
+import { ConfirmModal } from '../common/ConfirmModal';
 
 interface ArticleDetailModalProps {
   article: Article | null;
@@ -63,6 +65,8 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
     stocks,
     showProductImages,
     toggleProductImages,
+    removeZeroStockBrand,
+    currentPermissions,
   } = useStock();
 
   const article = propArticle
@@ -70,8 +74,16 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
     : null;
 
   const [isWhereUsedOpen, setIsWhereUsedOpen] = useState(false);
+  const [brandToDelete, setBrandToDelete] = useState<string | null>(null);
+  const [brandFeedback, setBrandFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   if (!article) return null;
+
+  const canDeleteZeroStockBrand =
+    currentPermissions.canManageCatalog || currentPermissions.canManageStockMovements;
 
   const activeWhIds = new Set(warehouses.map((w) => w.id));
   const articleStocks = stocks.filter(
@@ -290,23 +302,43 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
               </span>
             </h3>
 
+            {brandFeedback && (
+              <div
+                className={`mb-2 px-3 py-2 rounded-lg text-xs font-medium border flex items-center justify-between gap-2 ${
+                  brandFeedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                <span>{brandFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setBrandFeedback(null)}
+                  className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
               <table className="w-full table-fixed text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold text-[10px]">
                   <tr>
                     <th className="py-2.5 px-2.5 w-[20%]">Marque</th>
-                    <th className="py-2.5 px-2.5 text-right w-[14%]">Qté dispo</th>
+                    <th className="py-2.5 px-2.5 text-right w-[13%]">Qté dispo</th>
                     <th className="py-2.5 px-2.5 w-[16%]">Emplacement</th>
-                    <th className="py-2.5 px-2.5 w-[15%]">N° Facture</th>
+                    <th className="py-2.5 px-2.5 w-[14%]">N° Facture</th>
                     <th className="py-2.5 px-2.5 text-right w-[13%]">P. Achat (AED)</th>
                     <th className="py-2.5 px-2.5 text-right w-[13%]">P. Vente (FCFA)</th>
-                    {(onQuickEditStock || onOpenPurchaseOrder) && (
-                      <th className="py-2.5 px-2.5 text-right w-[9%]">Action</th>
+                    {(onQuickEditStock || onOpenPurchaseOrder || canDeleteZeroStockBrand) && (
+                      <th className="py-2.5 px-2.5 text-right w-[11%]">Action</th>
                     )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {brandOffers.map((bo, idx) => {
+                    const cleanBrand = cleanBrandName(bo.brand);
                     const brandQty = getBrandStockAcrossWarehouses(articleStocks, article, bo.brand);
                     const brandLoc = getBrandLocation(articleStocks, article, bo.brand, null, warehouses);
                     const brandInv = getBrandInvoiceNumber(articleStocks, article, bo.brand);
@@ -315,12 +347,16 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
                         it.articleId === article.id &&
                         (!it.brand || it.brand.trim().toLowerCase() === bo.brand.trim().toLowerCase())
                     );
+                    const canDeleteThisBrand =
+                      canDeleteZeroStockBrand && brandQty === 0 && cleanBrand !== '';
 
                     return (
                       <tr key={bo.id || idx} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-3">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-bold text-slate-900">{bo.brand}</span>
+                            <span className="font-bold text-slate-900">
+                              {cleanBrand || 'Sans marque'}
+                            </span>
                             {isBrandOrdered && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
                                 <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
@@ -347,7 +383,7 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
                         <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">
                           {formatFCFA(bo.salePrice)}
                         </td>
-                        {(onQuickEditStock || onOpenPurchaseOrder) && (
+                        {(onQuickEditStock || onOpenPurchaseOrder || canDeleteZeroStockBrand) && (
                           <td className="py-2.5 px-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center justify-end gap-1">
                               {onOpenPurchaseOrder && (
@@ -358,7 +394,7 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
                                     onOpenPurchaseOrder(article.id, bo.brand);
                                   }}
                                   className="p-1.5 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded-md transition-colors cursor-pointer"
-                                  title={`Commander ${article.mainReference} (${bo.brand})`}
+                                  title={`Commander ${article.mainReference}${cleanBrand ? ` (${cleanBrand})` : ''}`}
                                 >
                                   <ShoppingBag className="w-3.5 h-3.5" />
                                 </button>
@@ -368,9 +404,19 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
                                   type="button"
                                   onClick={() => onQuickEditStock(article, bo.brand)}
                                   className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
-                                  title={`Modifier l'emplacement, la quantité et le prix pour ${bo.brand}`}
+                                  title={`Modifier l'emplacement, la quantité et le prix${cleanBrand ? ` pour ${cleanBrand}` : ''}`}
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {canDeleteThisBrand && (
+                                <button
+                                  type="button"
+                                  onClick={() => setBrandToDelete(cleanBrand)}
+                                  className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                                  title={`Supprimer la marque « ${cleanBrand} » (stock 0 dans tous les dépôts)`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               )}
                             </div>
@@ -618,6 +664,31 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
       article={article}
       isOpen={isWhereUsedOpen}
       onClose={() => setIsWhereUsedOpen(false)}
+    />
+
+    <ConfirmModal
+      isOpen={!!brandToDelete}
+      title="Supprimer cette marque sans stock ?"
+      message={
+        brandToDelete
+          ? `Voulez-vous supprimer la marque « ${brandToDelete} » de la référence ${article.mainReference} ? Son stock est à 0 dans tous les magasins. La fiche produit sera conservée.`
+          : ''
+      }
+      confirmLabel="Supprimer la marque"
+      variant="danger"
+      onCancel={() => setBrandToDelete(null)}
+      onConfirm={() => {
+        if (!brandToDelete) return;
+        const res = removeZeroStockBrand(article.id, brandToDelete);
+        setBrandFeedback({
+          type: res.success ? 'success' : 'error',
+          text:
+            res.error ||
+            res.message ||
+            `La marque « ${brandToDelete} » a été supprimée.`,
+        });
+        setBrandToDelete(null);
+      }}
     />
   </>
   );

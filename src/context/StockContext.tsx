@@ -76,6 +76,7 @@ import {
   prefixLocationWithWarehouse,
   stripWarehousePrefix,
   getArticleBrandOffers,
+  getEffectiveArticleBrandOffers,
   getBrandStockAcrossWarehouses,
   getBrandLocation,
   cleanBrandName,
@@ -561,7 +562,19 @@ interface StockContextType {
       newLocation: string;
       invoiceNumber?: string;
     }>;
+    removedBrandKeys?: string[];
   }) => { success: boolean; error?: string; message?: string };
+  removeZeroStockBrand: (
+    articleId: string,
+    brandName: string
+  ) => { success: boolean; error?: string; message?: string };
+  purgeAllZeroStockBrands: () => {
+    success: boolean;
+    error?: string;
+    removedCount: number;
+    articlesAffected: number;
+    message: string;
+  };
   deleteArticle: (articleId: string) => {
     success: boolean;
     error?: string;
@@ -8768,6 +8781,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       newLocation: string;
       invoiceNumber?: string;
     }>;
+    removedBrandKeys?: string[];
   }): { success: boolean; error?: string; message?: string } => {
     const existing = articles.find((a) => a.id === params.articleId);
     if (!existing) {
@@ -8787,6 +8801,34 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    // Build set of explicitly removed brand keys (only allowed when total stock across active warehouses is 0)
+    const activeTargetNorms = new Set(
+      params.brandUpdates.map((b) => cleanBrandName(b.brandName).toLowerCase())
+    );
+    const removedNormSet = new Set<string>();
+    for (const rawKey of params.removedBrandKeys || []) {
+      if (!rawKey || rawKey.startsWith('__NEW__')) continue;
+      const normKey = cleanBrandName(rawKey).toLowerCase();
+      if (!activeTargetNorms.has(normKey)) {
+        removedNormSet.add(normKey);
+      }
+    }
+
+    if (removedNormSet.size > 0) {
+      const existingArtStocks = nextStocks.filter(
+        (s) => s.articleId === existing.id && (activeWhIds.size === 0 || activeWhIds.has(s.warehouseId))
+      );
+      for (const remNorm of removedNormSet) {
+        const remStock = getBrandStockAcrossWarehouses(existingArtStocks, existing, remNorm, null);
+        if (remStock > 0) {
+          return {
+            success: false,
+            error: `Impossible de supprimer la marque « ${remNorm || 'Sans marque'} » : un stock de ${remStock} ${existing.unit} existe encore.`,
+          };
+        }
+      }
+    }
+
     // Build rename map (normOld -> cleanNew) for existing brands that were renamed
     const renameMap = new Map<string, string>();
     for (const bu of params.brandUpdates) {
@@ -8798,18 +8840,22 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // 1. Apply any brand renames across ALL existing warehouses of this article
+    // 1. Apply any brand renames or removals across ALL existing warehouses of this article
     const touchedWhIds = new Set<string>();
-    if (renameMap.size > 0) {
+    if (renameMap.size > 0 || removedNormSet.size > 0) {
       for (let i = 0; i < nextStocks.length; i++) {
         const st = nextStocks[i];
         if (st.articleId !== existing.id) continue;
         const bd: Record<string, number> = {};
-        let renamedHere = false;
+        let changedHere = false;
         for (const [k, v] of Object.entries(st.brandBreakdown || {})) {
           const ck = cleanBrandName(k);
+          if (removedNormSet.has(ck.toLowerCase())) {
+            changedHere = true;
+            continue;
+          }
           const mapped = renameMap.has(ck.toLowerCase()) ? renameMap.get(ck.toLowerCase())! : ck;
-          if (mapped !== ck) renamedHere = true;
+          if (mapped !== ck) changedHere = true;
           const existingKey = Object.keys(bd).find(
             (ek) => cleanBrandName(ek).toLowerCase() === mapped.toLowerCase()
           );
@@ -8823,8 +8869,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const bl: Record<string, string> = {};
         for (const [k, v] of Object.entries(st.brandLocations || {})) {
           const ck = cleanBrandName(k);
+          if (removedNormSet.has(ck.toLowerCase())) {
+            changedHere = true;
+            continue;
+          }
           const mapped = renameMap.has(ck.toLowerCase()) ? renameMap.get(ck.toLowerCase())! : ck;
-          if (mapped !== ck) renamedHere = true;
+          if (mapped !== ck) changedHere = true;
           if (!bl[mapped] || (v && v !== 'Non renseigné')) {
             bl[mapped] = v;
           }
@@ -8832,19 +8882,28 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const bi: Record<string, string> = {};
         for (const [k, v] of Object.entries(st.brandInvoices || {})) {
           const ck = cleanBrandName(k);
+          if (removedNormSet.has(ck.toLowerCase())) {
+            changedHere = true;
+            continue;
+          }
           const mapped = renameMap.has(ck.toLowerCase()) ? renameMap.get(ck.toLowerCase())! : ck;
-          if (mapped !== ck) renamedHere = true;
+          if (mapped !== ck) changedHere = true;
           if (!bi[mapped] || v) {
             bi[mapped] = v;
           }
         }
-        if (renamedHere) {
+        if (changedHere) {
           touchedWhIds.add(st.warehouseId);
+          const remainingLocVals = Object.values(bl).filter((l) => l && l !== 'Non renseigné');
           nextStocks[i] = reconcileWarehouseStock({
             ...st,
             brandBreakdown: bd,
             brandLocations: bl,
             brandInvoices: bi,
+            shelfLocation:
+              remainingLocVals.length > 0
+                ? Array.from(new Set(remainingLocVals)).join(' • ')
+                : st.shelfLocation,
             quantity: Object.values(bd).reduce((s, q) => s + Math.max(0, Number(q) || 0), 0),
             lastInventoryDate: nowIso,
             updatedAt: nowIso,
@@ -8997,11 +9056,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // 3. Rebuild synchronized brandOffers on the Article
-    const currentOffers: ArticleBrandOffer[] = baseOffers.map((o) => ({
-      ...o,
-      brand: cleanBrandName(o.brand),
-    }));
+    // 3. Rebuild synchronized brandOffers on the Article (excluding explicitly removed zero-stock brands)
+    const currentOffers: ArticleBrandOffer[] = baseOffers
+      .map((o) => ({
+        ...o,
+        brand: cleanBrandName(o.brand),
+      }))
+      .filter((o) => !removedNormSet.has(o.brand.toLowerCase()));
 
     for (const bu of params.brandUpdates) {
       const targetBrand = cleanBrandName(bu.brandName);
@@ -9161,7 +9222,11 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const updatedArticle: Article = {
       ...existing,
-      brand: primaryOffer ? cleanBrandName(primaryOffer.brand) : cleanBrandName(existing.brand),
+      brand: primaryOffer
+        ? cleanBrandName(primaryOffer.brand)
+        : removedNormSet.has(cleanBrandName(existing.brand).toLowerCase())
+        ? ''
+        : cleanBrandName(existing.brand),
       purchasePrice: primaryOffer ? primaryOffer.purchasePrice : existing.purchasePrice,
       salePrice: primaryOffer ? primaryOffer.salePrice : existing.salePrice,
       defaultLocation:
@@ -9227,6 +9292,337 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return {
       success: true,
       message: `Modifications enregistrées pour ${existing.mainReference} — Stock total synchronisé : ${totalPieceQty} ${existing.unit}.`,
+    };
+  };
+
+  // Delete a single brand from an article ONLY if its stock is 0 across all active warehouses
+  const removeZeroStockBrand = (
+    articleId: string,
+    brandName: string
+  ): { success: boolean; error?: string; message?: string } => {
+    const existing = articles.find((a) => a.id === articleId);
+    if (!existing) {
+      return { success: false, error: 'Article introuvable dans le catalogue.' };
+    }
+
+    const targetBrand = cleanBrandName(brandName);
+    const normTarget = targetBrand.toLowerCase();
+    const effectiveWarehouses =
+      warehouses.length > 0 ? warehouses : CLEAN_DEFAULT_WAREHOUSES;
+    const activeWhIds = new Set(effectiveWarehouses.map((w) => w.id));
+    const nowIso = new Date().toISOString();
+
+    const nextStocks = deduplicateStocksList(stocks);
+    const activeArtStocks = nextStocks.filter(
+      (s) => s.articleId === existing.id && (activeWhIds.size === 0 || activeWhIds.has(s.warehouseId))
+    );
+
+    const totalBrandQty = getBrandStockAcrossWarehouses(
+      activeArtStocks,
+      existing,
+      targetBrand,
+      null
+    );
+    if (totalBrandQty > 0) {
+      return {
+        success: false,
+        error: `Impossible de supprimer la marque « ${targetBrand || 'Sans marque'} » sur ${existing.mainReference} : il reste ${totalBrandQty} ${existing.unit} en stock.`,
+      };
+    }
+
+    // Remove brand keys from all stock records of this article
+    const modifiedStocks: WarehouseStock[] = [];
+    for (let i = 0; i < nextStocks.length; i++) {
+      const st = nextStocks[i];
+      if (st.articleId !== existing.id) continue;
+
+      let changed = false;
+      const bd: Record<string, number> = {};
+      for (const [k, v] of Object.entries(st.brandBreakdown || {})) {
+        if (cleanBrandName(k).toLowerCase() === normTarget) {
+          changed = true;
+          continue;
+        }
+        bd[k] = v;
+      }
+
+      const bl: Record<string, string> = {};
+      for (const [k, v] of Object.entries(st.brandLocations || {})) {
+        if (cleanBrandName(k).toLowerCase() === normTarget) {
+          changed = true;
+          continue;
+        }
+        bl[k] = v;
+      }
+
+      const bi: Record<string, string> = {};
+      for (const [k, v] of Object.entries(st.brandInvoices || {})) {
+        if (cleanBrandName(k).toLowerCase() === normTarget) {
+          changed = true;
+          continue;
+        }
+        bi[k] = v;
+      }
+
+      if (changed) {
+        const remainingLocs = Object.values(bl).filter((l) => l && l !== 'Non renseigné');
+        const updatedRec = reconcileWarehouseStock({
+          ...st,
+          brandBreakdown: bd,
+          brandLocations: bl,
+          brandInvoices: bi,
+          shelfLocation:
+            remainingLocs.length > 0
+              ? Array.from(new Set(remainingLocs)).join(' • ')
+              : st.shelfLocation,
+          quantity: Object.values(bd).reduce((sum, q) => sum + Math.max(0, Number(q) || 0), 0),
+          updatedAt: nowIso,
+        });
+        nextStocks[i] = updatedRec;
+        modifiedStocks.push(updatedRec);
+      }
+    }
+
+    const baseOffers = getArticleBrandOffers(existing);
+    const removedOffer = baseOffers.find(
+      (o) => cleanBrandName(o.brand).toLowerCase() === normTarget
+    );
+    const remainingOffers = baseOffers
+      .filter((o) => cleanBrandName(o.brand).toLowerCase() !== normTarget)
+      .map((o) => ({ ...o, brand: cleanBrandName(o.brand) }));
+
+    if (remainingOffers.length > 0 && !remainingOffers.some((o) => o.isDefault)) {
+      remainingOffers[0] = { ...remainingOffers[0], isDefault: true };
+    }
+
+    const primaryOffer = remainingOffers.find((o) => o.isDefault) || remainingOffers[0];
+    const nextBrand = primaryOffer
+      ? cleanBrandName(primaryOffer.brand)
+      : cleanBrandName(existing.brand).toLowerCase() === normTarget
+      ? ''
+      : cleanBrandName(existing.brand);
+
+    const allOfferLocs = Array.from(
+      new Set(
+        remainingOffers
+          .map((o) => o.location?.trim())
+          .filter((l): l is string => Boolean(l && l !== 'Non renseigné'))
+      )
+    );
+
+    const updatedArticle: Article = {
+      ...existing,
+      brand: nextBrand,
+      purchasePrice: primaryOffer
+        ? primaryOffer.purchasePrice
+        : existing.purchasePrice || removedOffer?.purchasePrice || 0,
+      salePrice: primaryOffer
+        ? primaryOffer.salePrice
+        : existing.salePrice || removedOffer?.salePrice || 0,
+      defaultLocation:
+        allOfferLocs.length > 0 ? allOfferLocs.join(' • ') : existing.defaultLocation,
+      brandOffers: remainingOffers,
+      updatedAt: nowIso,
+    };
+
+    if (modifiedStocks.length > 0) {
+      setStocks(nextStocks);
+      safeSetLocalStorage('stocks', nextStocks);
+      saveMultipleStocksToFirebase(modifiedStocks).catch(console.warn);
+    }
+
+    const nextArticles = articles.map((a) => (a.id === existing.id ? updatedArticle : a));
+    setArticles(nextArticles);
+    safeSetLocalStorage('articles', nextArticles);
+    saveArticleToFirebase(updatedArticle).catch(console.warn);
+
+    return {
+      success: true,
+      message: `Marque « ${targetBrand || 'Sans marque'} » supprimée sur ${existing.mainReference}.`,
+    };
+  };
+
+  // Bulk-remove all named brands that have 0 stock across all active warehouses
+  const purgeAllZeroStockBrands = (): {
+    success: boolean;
+    error?: string;
+    removedCount: number;
+    articlesAffected: number;
+    message: string;
+  } => {
+    const effectiveWarehouses =
+      warehouses.length > 0 ? warehouses : CLEAN_DEFAULT_WAREHOUSES;
+    const activeWhIds = new Set(effectiveWarehouses.map((w) => w.id));
+    const nowIso = new Date().toISOString();
+
+    const nextStocks = deduplicateStocksList(stocks);
+    const changedStocksMap = new Map<string, WarehouseStock>();
+    const changedArticles: Article[] = [];
+    let removedCount = 0;
+    let articlesAffected = 0;
+
+    const nextArticles = articles.map((art) => {
+      if (art.status === 'archived') return art;
+
+      const artStocks = nextStocks.filter(
+        (s) => s.articleId === art.id && (activeWhIds.size === 0 || activeWhIds.has(s.warehouseId))
+      );
+
+      // Collect all named brands attached to this article (offers, primary brand, or stock keys)
+      const namedBrands = new Map<string, string>();
+      const registerNamed = (raw?: string) => {
+        const clean = cleanBrandName(raw);
+        if (clean && !namedBrands.has(clean.toLowerCase())) {
+          namedBrands.set(clean.toLowerCase(), clean);
+        }
+      };
+
+      registerNamed(art.brand);
+      getEffectiveArticleBrandOffers(art, artStocks).forEach((o) => registerNamed(o.brand));
+      artStocks.forEach((st) => {
+        Object.keys(st.brandBreakdown || {}).forEach(registerNamed);
+        Object.keys(st.brandLocations || {}).forEach(registerNamed);
+        Object.keys(st.brandInvoices || {}).forEach(registerNamed);
+      });
+
+      if (namedBrands.size === 0) return art;
+
+      // Identify named brands with 0 total stock across ALL active warehouses
+      const zeroStockNorms = new Set<string>();
+      for (const [normB, displayB] of namedBrands.entries()) {
+        const qty = getBrandStockAcrossWarehouses(artStocks, art, displayB, null);
+        if (qty <= 0) {
+          zeroStockNorms.add(normB);
+        }
+      }
+
+      if (zeroStockNorms.size === 0) return art;
+
+      removedCount += zeroStockNorms.size;
+      articlesAffected += 1;
+
+      // Clean warehouse stock records for this article
+      for (let i = 0; i < nextStocks.length; i++) {
+        const st = nextStocks[i];
+        if (st.articleId !== art.id) continue;
+
+        let stockChanged = false;
+        const bd: Record<string, number> = {};
+        for (const [k, v] of Object.entries(st.brandBreakdown || {})) {
+          const normK = cleanBrandName(k).toLowerCase();
+          if (normK && zeroStockNorms.has(normK)) {
+            stockChanged = true;
+            continue;
+          }
+          bd[k] = v;
+        }
+
+        const bl: Record<string, string> = {};
+        for (const [k, v] of Object.entries(st.brandLocations || {})) {
+          const normK = cleanBrandName(k).toLowerCase();
+          if (normK && zeroStockNorms.has(normK)) {
+            stockChanged = true;
+            continue;
+          }
+          bl[k] = v;
+        }
+
+        const bi: Record<string, string> = {};
+        for (const [k, v] of Object.entries(st.brandInvoices || {})) {
+          const normK = cleanBrandName(k).toLowerCase();
+          if (normK && zeroStockNorms.has(normK)) {
+            stockChanged = true;
+            continue;
+          }
+          bi[k] = v;
+        }
+
+        if (stockChanged) {
+          const remainingLocs = Object.values(bl).filter((l) => l && l !== 'Non renseigné');
+          const updatedRec = reconcileWarehouseStock({
+            ...st,
+            brandBreakdown: bd,
+            brandLocations: bl,
+            brandInvoices: bi,
+            shelfLocation:
+              remainingLocs.length > 0
+                ? Array.from(new Set(remainingLocs)).join(' • ')
+                : st.shelfLocation,
+            quantity: Object.values(bd).reduce((sum, q) => sum + Math.max(0, Number(q) || 0), 0),
+            updatedAt: nowIso,
+          });
+          nextStocks[i] = updatedRec;
+          changedStocksMap.set(`${updatedRec.articleId}__${updatedRec.warehouseId}`, updatedRec);
+        }
+      }
+
+      const baseOffers = getArticleBrandOffers(art);
+      const remainingOffers = baseOffers
+        .filter((o) => {
+          const normB = cleanBrandName(o.brand).toLowerCase();
+          return !normB || !zeroStockNorms.has(normB);
+        })
+        .map((o) => ({ ...o, brand: cleanBrandName(o.brand) }));
+
+      if (remainingOffers.length > 0 && !remainingOffers.some((o) => o.isDefault)) {
+        remainingOffers[0] = { ...remainingOffers[0], isDefault: true };
+      }
+
+      const primaryOffer = remainingOffers.find((o) => o.isDefault) || remainingOffers[0];
+      const existingBrandNorm = cleanBrandName(art.brand).toLowerCase();
+      const nextBrand = primaryOffer
+        ? cleanBrandName(primaryOffer.brand)
+        : zeroStockNorms.has(existingBrandNorm)
+        ? ''
+        : cleanBrandName(art.brand);
+
+      const allOfferLocs = Array.from(
+        new Set(
+          remainingOffers
+            .map((o) => o.location?.trim())
+            .filter((l): l is string => Boolean(l && l !== 'Non renseigné'))
+        )
+      );
+
+      const updatedArticle: Article = {
+        ...art,
+        brand: nextBrand,
+        purchasePrice: primaryOffer ? primaryOffer.purchasePrice : art.purchasePrice,
+        salePrice: primaryOffer ? primaryOffer.salePrice : art.salePrice,
+        defaultLocation:
+          allOfferLocs.length > 0 ? allOfferLocs.join(' • ') : art.defaultLocation,
+        brandOffers: remainingOffers,
+        updatedAt: nowIso,
+      };
+      changedArticles.push(updatedArticle);
+      return updatedArticle;
+    });
+
+    if (removedCount === 0) {
+      return {
+        success: true,
+        removedCount: 0,
+        articlesAffected: 0,
+        message: 'Aucune marque sans stock à supprimer.',
+      };
+    }
+
+    const changedStocks = Array.from(changedStocksMap.values());
+    if (changedStocks.length > 0) {
+      setStocks(nextStocks);
+      safeSetLocalStorage('stocks', nextStocks);
+      saveMultipleStocksToFirebase(changedStocks).catch(console.warn);
+    }
+
+    setArticles(nextArticles);
+    safeSetLocalStorage('articles', nextArticles);
+    saveMultipleArticlesToFirebase(changedArticles).catch(console.warn);
+
+    return {
+      success: true,
+      removedCount,
+      articlesAffected,
+      message: `${removedCount} marque(s) sans stock supprimée(s) sur ${articlesAffected} pièce(s).`,
     };
   };
 
@@ -13467,6 +13863,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         importMachineApplications,
         quickUpdateStockItem,
         quickUpdateArticleStocks,
+        removeZeroStockBrand,
+        purgeAllZeroStockBrands,
         deleteArticle,
         deleteMultipleArticles,
         executeImport,

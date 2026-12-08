@@ -46,6 +46,7 @@ import { ImportCatalogModal } from '../catalog/ImportCatalogModal';
 import { RowActionsMenu } from '../common/RowActionsMenu';
 import { OrderStatusBadge } from '../common/OrderStatusBadge';
 import { SearchField } from '../common/SearchField';
+import { ConfirmModal } from '../common/ConfirmModal';
 import { scoreArticleByScope } from '../../utils/fuzzySearch';
 import {
   cleanBrandName,
@@ -90,7 +91,10 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     deleteWarehouse,
     updateArticle,
     deleteArticle,
+    removeZeroStockBrand,
+    purgeAllZeroStockBrands,
     currentUser,
+    currentPermissions,
     getStockForArticleAndWarehouse,
     getTotalStockForArticle,
     getActiveOrderForArticle,
@@ -130,10 +134,21 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
 
   const [warehouseToDelete, setWarehouseToDelete] = useState<Warehouse | null>(null);
   const [articleToDelete, setArticleToDelete] = useState<Article | null>(null);
+  const [brandToDelete, setBrandToDelete] = useState<{ article: Article; brand: string } | null>(
+    null
+  );
+  const [isPurgeBrandsConfirmOpen, setIsPurgeBrandsConfirmOpen] = useState(false);
   const [deleteFeedback, setDeleteFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  const canDeleteZeroStockBrand =
+    currentPermissions.canManageCatalog || currentPermissions.canManageStockMovements;
+  const canPurgeZeroStockBrands =
+    currentPermissions.canManageCatalog ||
+    currentUser.role === 'ADMIN' ||
+    currentUser.role === 'RESPONSABLE';
 
   // Layout Mode (Ligne vs Grille) & Pagination / Continuous List state for Stock Table
   const [layoutMode, setLayoutMode] = useState<'LINE' | 'GRID'>(() => {
@@ -213,6 +228,36 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     });
     return Array.from(set).sort();
   }, [articles]);
+
+  // Count all named brands across active articles whose global stock across all active warehouses is 0
+  const zeroStockBrandsSummary = useMemo(() => {
+    let brandCount = 0;
+    let articlesCount = 0;
+    for (let i = 0; i < articles.length; i++) {
+      const art = articles[i];
+      if (art.status === 'archived') continue;
+      const artStocks = stocksByArticleId.get(art.id) || [];
+      const offers = getEffectiveArticleBrandOffers(art, artStocks);
+      const seen = new Set<string>();
+      let artZeroCount = 0;
+      for (const offer of offers) {
+        const cb = cleanBrandName(offer.brand);
+        if (!cb) continue;
+        const norm = cb.toLowerCase();
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+        const globalQty = getBrandStockAcrossWarehouses(artStocks, art, cb, null);
+        if (globalQty <= 0) {
+          artZeroCount++;
+        }
+      }
+      if (artZeroCount > 0) {
+        brandCount += artZeroCount;
+        articlesCount++;
+      }
+    }
+    return { brandCount, articlesCount };
+  }, [articles, stocksByArticleId]);
 
   // Precomputed warehouse card statistics
   const warehouseStatsMap = useMemo(() => {
@@ -789,6 +834,18 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                   </button>
                 );
               })()}
+
+              {zeroStockBrandsSummary.brandCount > 0 && canPurgeZeroStockBrands && (
+                <button
+                  type="button"
+                  onClick={() => setIsPurgeBrandsConfirmOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg font-bold text-xs transition-colors cursor-pointer"
+                  title={`Supprimer ${zeroStockBrandsSummary.brandCount} marque(s) avec un stock à 0 dans tous les dépôts`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Purger marques à 0 ({zeroStockBrandsSummary.brandCount})</span>
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -997,17 +1054,47 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                               whFilter
                             );
 
+                            const cleanOfferBrand = cleanBrandName(offer.brand);
+                            const globalBrandQty = getBrandStockAcrossWarehouses(
+                              articleStocks,
+                              art,
+                              offer.brand,
+                              null
+                            );
+                            const canDeleteOfferBrand =
+                              canDeleteZeroStockBrand &&
+                              globalBrandQty === 0 &&
+                              cleanOfferBrand !== '';
+
                             return (
                               <div
                                 key={`${art.id}-grid-offer-${idx}`}
                                 className="p-2 rounded-lg bg-slate-50 border border-slate-200/80 text-xs space-y-1"
                               >
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="font-bold text-slate-900 truncate">
-                                    {offer.brand}
-                                  </span>
+                                  <div className="flex items-center gap-1 min-w-0">
+                                    <span className="font-bold text-slate-900 truncate">
+                                      {cleanOfferBrand || 'Sans marque'}
+                                    </span>
+                                    {canDeleteOfferBrand && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setBrandToDelete({
+                                            article: art,
+                                            brand: cleanOfferBrand,
+                                          });
+                                        }}
+                                        className="p-0.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors cursor-pointer shrink-0"
+                                        title={`Supprimer la marque « ${cleanOfferBrand} » (stock 0 dans tous les dépôts)`}
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
                                   <span
-                                    className={`font-mono font-bold tabular-nums ${
+                                    className={`font-mono font-bold tabular-nums shrink-0 ${
                                       bQty === 0
                                         ? 'text-rose-600'
                                         : bQty <= art.minStockThreshold
@@ -1290,36 +1377,67 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="space-y-1">
-                          {offersToRender.map((offer, idx) => (
-                            <div
-                              key={`${art.id}-brand-${idx}`}
-                              className="h-6 flex items-center gap-1"
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setQuickEditTarget({
-                                    article: art,
-                                    brand: offer.brand,
-                                  })
-                                }
-                                title="Modifier le stock, la marque, l'emplacement ou les prix de cette ligne"
-                                className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 hover:bg-amber-100 text-slate-800 hover:text-slate-950 rounded font-semibold text-[11px] truncate max-w-[140px] transition-colors cursor-pointer"
+                          {offersToRender.map((offer, idx) => {
+                            const cleanOfferBrand = cleanBrandName(offer.brand);
+                            const globalBrandQty = getBrandStockAcrossWarehouses(
+                              articleStocks,
+                              art,
+                              offer.brand,
+                              null
+                            );
+                            const canDeleteOfferBrand =
+                              canDeleteZeroStockBrand &&
+                              globalBrandQty === 0 &&
+                              cleanOfferBrand !== '';
+
+                            return (
+                              <div
+                                key={`${art.id}-brand-${idx}`}
+                                className="h-6 flex items-center gap-1"
                               >
-                                <span className="truncate">{offer.brand || '—'}</span>
-                              </button>
-                              {offersToRender.length > 1 && onOpenPurchaseOrder && (
                                 <button
                                   type="button"
-                                  onClick={() => onOpenPurchaseOrder(art.id, offer.brand)}
-                                  className="p-0.5 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded transition-colors cursor-pointer"
-                                  title={`Commander la marque ${offer.brand || 'principale'}`}
+                                  onClick={() =>
+                                    setQuickEditTarget({
+                                      article: art,
+                                      brand: offer.brand,
+                                    })
+                                  }
+                                  title="Modifier le stock, la marque, l'emplacement ou les prix de cette ligne"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 hover:bg-amber-100 text-slate-800 hover:text-slate-950 rounded font-semibold text-[11px] truncate max-w-[140px] transition-colors cursor-pointer"
                                 >
-                                  <ShoppingBag className="w-3 h-3" />
+                                  <span className="truncate">
+                                    {cleanOfferBrand || 'Sans marque'}
+                                  </span>
                                 </button>
-                              )}
-                            </div>
-                          ))}
+                                {offersToRender.length > 1 && onOpenPurchaseOrder && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenPurchaseOrder(art.id, offer.brand)}
+                                    className="p-0.5 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded transition-colors cursor-pointer"
+                                    title={`Commander la marque ${cleanOfferBrand || 'principale'}`}
+                                  >
+                                    <ShoppingBag className="w-3 h-3" />
+                                  </button>
+                                )}
+                                {canDeleteOfferBrand && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setBrandToDelete({
+                                        article: art,
+                                        brand: cleanOfferBrand,
+                                      })
+                                    }
+                                    className="p-0.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                                    title={`Supprimer la marque « ${cleanOfferBrand} » (stock 0 dans tous les dépôts)`}
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       </td>
 
@@ -1860,6 +1978,51 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
         onClose={() => setIsQuickPricingOpen(false)}
         warehouseId={inspectedWarehouseId === 'ALL' ? undefined : inspectedWarehouseId}
         onSuccess={(message) => setDeleteFeedback({ type: 'success', message })}
+      />
+
+      <ConfirmModal
+        isOpen={!!brandToDelete}
+        title="Supprimer cette marque sans stock ?"
+        message={
+          brandToDelete
+            ? `Voulez-vous supprimer la marque « ${brandToDelete.brand} » de la référence ${brandToDelete.article.mainReference} ? Son stock est à 0 dans tous les dépôts. La pièce elle-même sera conservée.`
+            : ''
+        }
+        confirmLabel="Supprimer la marque"
+        variant="danger"
+        onCancel={() => setBrandToDelete(null)}
+        onConfirm={() => {
+          if (!brandToDelete) return;
+          const res = removeZeroStockBrand(brandToDelete.article.id, brandToDelete.brand);
+          setDeleteFeedback({
+            type: res.success ? 'success' : 'error',
+            message:
+              res.error ||
+              res.message ||
+              `Marque « ${brandToDelete.brand} » supprimée de ${brandToDelete.article.mainReference}.`,
+          });
+          setBrandToDelete(null);
+        }}
+      />
+
+      <ConfirmModal
+        isOpen={isPurgeBrandsConfirmOpen}
+        title="Purger toutes les marques sans stock ?"
+        message={`Cette action va supprimer ${zeroStockBrandsSummary.brandCount} marque(s) dont le stock est à 0 dans tous les magasins, réparties sur ${zeroStockBrandsSummary.articlesCount} référence(s). Les marques ayant du stock positif et toutes les fiches pièces seront intactes.`}
+        confirmLabel={`Purger (${zeroStockBrandsSummary.brandCount})`}
+        variant="danger"
+        onCancel={() => setIsPurgeBrandsConfirmOpen(false)}
+        onConfirm={() => {
+          const res = purgeAllZeroStockBrands();
+          setDeleteFeedback({
+            type: res.success ? 'success' : 'error',
+            message: res.error || res.message,
+          });
+          if (res.success && selectedBrand !== 'ALL') {
+            setSelectedBrand('ALL');
+          }
+          setIsPurgeBrandsConfirmOpen(false);
+        }}
       />
     </div>
   );

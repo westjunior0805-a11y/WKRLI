@@ -72,6 +72,7 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
   const [activeSlotId, setActiveSlotId] = useState<string>('');
   const [brandSlots, setBrandSlots] = useState<BrandSlotDraft[]>([]);
   const [cellDrafts, setCellDrafts] = useState<Record<string, CellDraft>>({});
+  const [removedBrandKeys, setRemovedBrandKeys] = useState<string[]>([]);
   const [newBrandCounter, setNewBrandCounter] = useState<number>(1);
   const [error, setError] = useState<string>('');
 
@@ -180,6 +181,7 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
 
     setBrandSlots(initialSlots);
     setCellDrafts(initialCells);
+    setRemovedBrandKeys([]);
     setNewBrandCounter(1);
     setError('');
 
@@ -290,18 +292,79 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
     setError('');
   };
 
-  const handleRemoveNewBrandSlot = (slotId: string) => {
-    setBrandSlots((prev) => {
-      const remaining = prev.filter((s) => s.slotId !== slotId);
-      if (activeSlotId === slotId && remaining.length > 0) {
-        setActiveSlotId(remaining[0].slotId);
+  const getSlotTotalQty = (slotId: string): { originalTotal: number; draftTotal: number } => {
+    let originalTotal = 0;
+    let draftTotal = 0;
+    for (const wh of warehouses) {
+      const c = cellDrafts[makeCellKey(wh.id, slotId)];
+      if (c) {
+        originalTotal += Math.max(0, Number(c.originalQty) || 0);
+        draftTotal += Math.max(0, Number(c.quantity) || 0);
       }
-      return remaining;
-    });
+    }
+    return { originalTotal, draftTotal };
+  };
+
+  const handleRemoveBrandSlot = (slot: BrandSlotDraft) => {
+    setError('');
+    if (!slot.isNew) {
+      const { originalTotal, draftTotal } = getSlotTotalQty(slot.slotId);
+      if (originalTotal > 0 || draftTotal > 0) {
+        setError(
+          `Impossible de supprimer la marque « ${slot.brandName.trim() || 'Sans marque'} » : son stock total doit être à 0 dans tous les magasins.`
+        );
+        return;
+      }
+      const origKey = cleanBrandName(slot.originalBrandKey);
+      setRemovedBrandKeys((prev) => {
+        const lower = origKey.toLowerCase();
+        if (prev.some((k) => cleanBrandName(k).toLowerCase() === lower)) return prev;
+        return [...prev, origKey];
+      });
+    }
+
+    const remaining = brandSlots.filter((s) => s.slotId !== slot.slotId);
+    if (remaining.length === 0) {
+      const fallbackId = `__UNBRANDED_FALLBACK__${newBrandCounter}`;
+      setNewBrandCounter((c) => c + 1);
+      const fallbackSlot: BrandSlotDraft = {
+        slotId: fallbackId,
+        originalBrandKey: `__NEW__${fallbackId}`,
+        brandName: '',
+        originalPurchasePrice: slot.purchasePrice,
+        purchasePrice: slot.purchasePrice,
+        originalSalePrice: slot.salePrice,
+        salePrice: slot.salePrice,
+        isNew: false,
+      };
+      setBrandSlots([fallbackSlot]);
+      setCellDrafts((prev) => {
+        const next = { ...prev };
+        for (const wh of warehouses) {
+          delete next[makeCellKey(wh.id, slot.slotId)];
+          next[makeCellKey(wh.id, fallbackId)] = {
+            quantity: 0,
+            originalQty: 0,
+            location: '',
+            originalLocation: '',
+            invoiceNumber: '',
+            originalInvoice: '',
+          };
+        }
+        return next;
+      });
+      setActiveSlotId(fallbackId);
+      return;
+    }
+
+    setBrandSlots(remaining);
+    if (activeSlotId === slot.slotId) {
+      setActiveSlotId(remaining[0].slotId);
+    }
     setCellDrafts((prev) => {
       const next = { ...prev };
       for (const wh of warehouses) {
-        delete next[makeCellKey(wh.id, slotId)];
+        delete next[makeCellKey(wh.id, slot.slotId)];
       }
       return next;
     });
@@ -340,7 +403,7 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
   // Compute live global totals across ALL warehouses & ALL brand slots
   let liveGlobalTotal = 0;
   let originalGlobalTotal = 0;
-  let pendingChangesCount = 0;
+  let pendingChangesCount = removedBrandKeys.length;
 
   for (const slot of brandSlots) {
     if (
@@ -451,6 +514,7 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
       articleId: article.id,
       brandUpdates,
       cellUpdates,
+      removedBrandKeys,
     });
 
     if (!res.success) {
@@ -621,6 +685,13 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
                     : undefined;
                   const bQtyInWh = cell ? cell.quantity : 0;
                   const slotModified = isBrandModified(slot);
+                  const { originalTotal, draftTotal } = getSlotTotalQty(slot.slotId);
+                  const canDeleteSlot =
+                    (slot.isNew && brandSlots.length > 1) ||
+                    (!slot.isNew &&
+                      originalTotal === 0 &&
+                      draftTotal === 0 &&
+                      (Boolean(cleanBrandName(slot.brandName)) || brandSlots.length > 1));
 
                   return (
                     <div key={slot.slotId} className="inline-flex items-center">
@@ -652,12 +723,16 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
                           Qté: {bQtyInWh}
                         </span>
                       </button>
-                      {slot.isNew && brandSlots.length > 1 && (
+                      {canDeleteSlot && (
                         <button
                           type="button"
-                          onClick={() => handleRemoveNewBrandSlot(slot.slotId)}
+                          onClick={() => handleRemoveBrandSlot(slot)}
                           className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                          title="Annuler cette nouvelle marque"
+                          title={
+                            slot.isNew
+                              ? 'Annuler cette nouvelle marque'
+                              : 'Supprimer cette marque sans stock (0 dans tous les dépôts)'
+                          }
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -665,6 +740,13 @@ export const QuickStockEditModal: React.FC<QuickStockEditModalProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            )}
+            {removedBrandKeys.length > 0 && (
+              <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1 flex items-center justify-between gap-2">
+                <span>
+                  {removedBrandKeys.length} marque(s) sans stock sera/seront supprimée(s) à l'enregistrement.
+                </span>
               </div>
             )}
 
