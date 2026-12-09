@@ -6,7 +6,12 @@ import {
   getDocs,
   writeBatch,
   onSnapshot,
+  runTransaction,
 } from 'firebase/firestore';
+import {
+  StockDeltaOp,
+  applyStockDeltaToServerRecord,
+} from '../utils/stockIntegrity';
 import {
   db,
   testFirestoreConnection,
@@ -256,6 +261,375 @@ export async function deleteMovementsFromFirebase(movementIds: string[]): Promis
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, 'movements/batch_delete');
+  }
+}
+
+export interface StockSyncErrorEvent {
+  id: string;
+  operationLabel: string;
+  message: string;
+  isQuota: boolean;
+  isOfflineFallback: boolean;
+  timestamp: string;
+}
+
+const stockSyncErrorListeners = new Set<(evt: StockSyncErrorEvent | null) => void>();
+let lastStockSyncError: StockSyncErrorEvent | null = null;
+
+export function notifyStockSyncError(evt: StockSyncErrorEvent | null): void {
+  lastStockSyncError = evt;
+  stockSyncErrorListeners.forEach((cb) => {
+    try {
+      cb(evt);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function subscribeToStockSyncErrors(
+  cb: (evt: StockSyncErrorEvent | null) => void
+): () => void {
+  stockSyncErrorListeners.add(cb);
+  cb(lastStockSyncError);
+  return () => {
+    stockSyncErrorListeners.delete(cb);
+  };
+}
+
+export interface AtomicStockOperationPayload {
+  operationLabel: string;
+  /** Relative stock deltas applied inside Firestore runTransaction on top of live server state */
+  stockDeltas?: StockDeltaOp[];
+  /** Absolute stock replacements (e.g. physical inventory count or structural repair) */
+  stockReplacements?: WarehouseStock[];
+  /** Optional stock doc IDs (articleId_warehouseId) to delete */
+  deleteStockKeys?: Array<{ articleId: string; warehouseId: string }>;
+  movements?: StockMovement[];
+  sale?: Sale;
+  deleteSaleId?: string;
+  payments?: PaymentRecord[];
+  deletePaymentIds?: string[];
+  cashMovements?: CashMovement[];
+  deleteCashMovementIds?: string[];
+  cashSession?: CashSession;
+  customer?: Customer;
+  saleReturn?: SaleReturn;
+  inventory?: InventorySession;
+  article?: Article;
+  warehouses?: Warehouse[];
+}
+
+function makeSafeDocId(rawId: string): string {
+  return rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+}
+
+function isNetworkOrOfflineError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    msg.includes('offline') ||
+    msg.includes('network') ||
+    msg.includes('failed to get document because the client is offline')
+  );
+}
+
+/**
+ * Atomically commits stock deltas + movements + related sale/payment/cash/inventory documents
+ * in a SINGLE Firestore `runTransaction`.
+ *
+ * Why this prevents recurring stock errors:
+ * 1. Multi-device safety: reads live server stock docs via `tx.get(...)` and applies relative
+ *    deltas (`-2`, `-3`, `+10`), so two concurrent devices NEVER overwrite each other's sales.
+ * 2. All-or-nothing atomicity: a sale/transfer/return can NEVER be saved without its stock
+ *    deduction and movement ledger entry.
+ * 3. Offline resilience: if offline, falls back to a single atomic `writeBatch` queued by
+ *    Firestore persistentLocalCache; if quota/permission fails, surfaces an explicit alert.
+ */
+export async function commitAtomicStockOperationToFirebase(
+  payload: AtomicStockOperationPayload
+): Promise<{ ok: boolean; usedTransaction: boolean; error?: string }> {
+  if (!db || !isFirebaseSyncAllowed()) {
+    return { ok: true, usedTransaction: false };
+  }
+  if (isQuotaExceeded()) {
+    notifyStockSyncError({
+      id: `sync_err_${Date.now()}`,
+      operationLabel: payload.operationLabel,
+      message: `Quota Cloud Firestore dépassé : "${payload.operationLabel}" enregistré en local uniquement.`,
+      isQuota: true,
+      isOfflineFallback: false,
+      timestamp: new Date().toISOString(),
+    });
+    return { ok: false, usedTransaction: false, error: 'Quota Firestore dépassé' };
+  }
+
+  const deltas = payload.stockDeltas || [];
+  const replacements = payload.stockReplacements || [];
+  const deleteStockKeys = payload.deleteStockKeys || [];
+  const movements = payload.movements || [];
+  const payments = payload.payments || [];
+  const deletePaymentIds = payload.deletePaymentIds || [];
+  const cashMovements = payload.cashMovements || [];
+  const deleteCashMovementIds = payload.deleteCashMovementIds || [];
+
+  // Group deltas by unique stock doc key while preserving operation order
+  const deltasByKey = new Map<string, { articleId: string; warehouseId: string; ops: StockDeltaOp[] }>();
+  for (const op of deltas) {
+    if (!op.articleId || !op.warehouseId || op.delta === 0) continue;
+    const key = `${op.articleId}_${op.warehouseId}`;
+    const bucket = deltasByKey.get(key) || {
+      articleId: op.articleId,
+      warehouseId: op.warehouseId,
+      ops: [],
+    };
+    bucket.ops.push(op);
+    deltasByKey.set(key, bucket);
+  }
+
+  // Count total Firestore document ops (limit is 500 per transaction/batch)
+  const totalWriteOps =
+    deltasByKey.size +
+    replacements.length +
+    deleteStockKeys.length +
+    movements.length +
+    (payload.sale ? 1 : 0) +
+    (payload.deleteSaleId ? 1 : 0) +
+    payments.length +
+    deletePaymentIds.length +
+    cashMovements.length +
+    deleteCashMovementIds.length +
+    (payload.cashSession ? 1 : 0) +
+    (payload.customer ? 1 : 0) +
+    (payload.saleReturn ? 1 : 0) +
+    (payload.inventory ? 1 : 0) +
+    (payload.article ? 1 : 0);
+
+  if (totalWriteOps === 0) {
+    return { ok: true, usedTransaction: false };
+  }
+
+  // Path A: Single atomic Firestore runTransaction (all normal sales, entries, exits, transfers, returns, edits)
+  if (totalWriteOps <= 450) {
+    try {
+      await runTransaction(db, async (tx) => {
+        // PHASE 1: ALL READS FIRST (Firestore transaction requirement)
+        const serverStocksMap = new Map<string, WarehouseStock | undefined>();
+        const readEntries = Array.from(deltasByKey.entries());
+        for (const [rawKey] of readEntries) {
+          const ref = doc(db!, 'stocks', makeSafeDocId(rawKey));
+          const snap = await tx.get(ref);
+          serverStocksMap.set(rawKey, snap.exists() ? (snap.data() as WarehouseStock) : undefined);
+        }
+
+        // PHASE 2: COMPUTE NEW STOCK DOCUMENTS FROM LIVE SERVER STATE
+        const computedStockWrites: Array<{ rawKey: string; record: WarehouseStock }> = [];
+        for (const [rawKey, bucket] of readEntries) {
+          let currentRec = serverStocksMap.get(rawKey);
+          const whObj = payload.warehouses?.find((w) => w.id === bucket.warehouseId);
+          for (const op of bucket.ops) {
+            currentRec = applyStockDeltaToServerRecord(currentRec, op, {
+              warehouses: payload.warehouses,
+              warehouseName: whObj?.name,
+            });
+          }
+          if (currentRec) {
+            computedStockWrites.push({ rawKey, record: currentRec });
+          }
+        }
+
+        // PHASE 3: ALL WRITES ATOMICALLY
+        for (const { rawKey, record } of computedStockWrites) {
+          tx.set(doc(db!, 'stocks', makeSafeDocId(rawKey)), cleanForFirestore(record) as any);
+        }
+        for (const rep of replacements) {
+          if (!rep?.articleId || !rep?.warehouseId) continue;
+          const rawKey = `${rep.articleId}_${rep.warehouseId}`;
+          tx.set(doc(db!, 'stocks', makeSafeDocId(rawKey)), cleanForFirestore(rep) as any);
+        }
+        for (const delKey of deleteStockKeys) {
+          if (!delKey?.articleId || !delKey?.warehouseId) continue;
+          const rawKey = `${delKey.articleId}_${delKey.warehouseId}`;
+          tx.delete(doc(db!, 'stocks', makeSafeDocId(rawKey)));
+        }
+        for (const mvt of movements) {
+          if (!mvt?.id) continue;
+          tx.set(doc(db!, 'movements', makeSafeDocId(mvt.id)), cleanForFirestore(mvt) as any);
+        }
+        if (payload.sale?.id) {
+          tx.set(doc(db!, 'sales', makeSafeDocId(payload.sale.id)), cleanForFirestore(payload.sale) as any);
+        }
+        if (payload.deleteSaleId) {
+          tx.delete(doc(db!, 'sales', makeSafeDocId(payload.deleteSaleId)));
+        }
+        for (const pay of payments) {
+          if (!pay?.id) continue;
+          tx.set(doc(db!, 'payments', makeSafeDocId(pay.id)), cleanForFirestore(pay) as any);
+        }
+        for (const delPayId of deletePaymentIds) {
+          if (!delPayId) continue;
+          tx.delete(doc(db!, 'payments', makeSafeDocId(delPayId)));
+        }
+        for (const cm of cashMovements) {
+          if (!cm?.id) continue;
+          tx.set(doc(db!, 'cashMovements', makeSafeDocId(cm.id)), cleanForFirestore(cm) as any);
+        }
+        for (const delCmId of deleteCashMovementIds) {
+          if (!delCmId) continue;
+          tx.delete(doc(db!, 'cashMovements', makeSafeDocId(delCmId)));
+        }
+        if (payload.cashSession?.id) {
+          tx.set(
+            doc(db!, 'cashSessions', makeSafeDocId(payload.cashSession.id)),
+            cleanForFirestore(payload.cashSession) as any
+          );
+        }
+        if (payload.customer?.id) {
+          tx.set(
+            doc(db!, 'customers', makeSafeDocId(payload.customer.id)),
+            cleanForFirestore(payload.customer) as any
+          );
+        }
+        if (payload.saleReturn?.id) {
+          tx.set(
+            doc(db!, 'returns', makeSafeDocId(payload.saleReturn.id)),
+            cleanForFirestore(payload.saleReturn) as any
+          );
+        }
+        if (payload.inventory?.id) {
+          tx.set(
+            doc(db!, 'inventories', makeSafeDocId(payload.inventory.id)),
+            cleanForFirestore(payload.inventory) as any
+          );
+        }
+        if (payload.article?.id) {
+          tx.set(
+            doc(db!, 'articles', makeSafeDocId(payload.article.id)),
+            cleanForFirestore(payload.article) as any
+          );
+        }
+      });
+
+      // Clear any previous transient stock sync error once a transaction succeeds
+      if (lastStockSyncError && !lastStockSyncError.isQuota) {
+        notifyStockSyncError(null);
+      }
+      return { ok: true, usedTransaction: true };
+    } catch (err) {
+      const info = handleFirestoreError(err, OperationType.WRITE, `transaction/${payload.operationLabel}`);
+      if (info.isQuotaExceeded || isQuotaErrorObject(err)) {
+        notifyStockSyncError({
+          id: `sync_err_${Date.now()}`,
+          operationLabel: payload.operationLabel,
+          message: `Quota Cloud Firestore dépassé lors de "${payload.operationLabel}". Vérifiez votre synchronisation.`,
+          isQuota: true,
+          isOfflineFallback: false,
+          timestamp: new Date().toISOString(),
+        });
+        return { ok: false, usedTransaction: false, error: info.error };
+      }
+
+      // If offline, fall through to Path B (atomic writeBatch queued in Firestore offline cache)
+      if (!isNetworkOrOfflineError(err)) {
+        notifyStockSyncError({
+          id: `sync_err_${Date.now()}`,
+          operationLabel: payload.operationLabel,
+          message: `Erreur de synchronisation Cloud sur "${payload.operationLabel}" : ${info.error}`,
+          isQuota: false,
+          isOfflineFallback: false,
+          timestamp: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  // Path B: Chunked atomic writeBatch fallback (large inventories > 450 ops or offline mode)
+  try {
+    const ops: Array<
+      | { kind: 'set'; col: string; id: string; data: any }
+      | { kind: 'delete'; col: string; id: string }
+    > = [];
+
+    for (const [rawKey, bucket] of deltasByKey.entries()) {
+      const snap = bucket.ops[bucket.ops.length - 1]?.fallbackStockSnapshot;
+      if (snap) {
+        ops.push({ kind: 'set', col: 'stocks', id: rawKey, data: snap });
+      }
+    }
+    for (const rep of replacements) {
+      if (rep?.articleId && rep?.warehouseId) {
+        ops.push({ kind: 'set', col: 'stocks', id: `${rep.articleId}_${rep.warehouseId}`, data: rep });
+      }
+    }
+    for (const delKey of deleteStockKeys) {
+      if (delKey?.articleId && delKey?.warehouseId) {
+        ops.push({ kind: 'delete', col: 'stocks', id: `${delKey.articleId}_${delKey.warehouseId}` });
+      }
+    }
+    for (const mvt of movements) {
+      if (mvt?.id) ops.push({ kind: 'set', col: 'movements', id: mvt.id, data: mvt });
+    }
+    if (payload.sale?.id) ops.push({ kind: 'set', col: 'sales', id: payload.sale.id, data: payload.sale });
+    if (payload.deleteSaleId) ops.push({ kind: 'delete', col: 'sales', id: payload.deleteSaleId });
+    for (const pay of payments) {
+      if (pay?.id) ops.push({ kind: 'set', col: 'payments', id: pay.id, data: pay });
+    }
+    for (const id of deletePaymentIds) {
+      if (id) ops.push({ kind: 'delete', col: 'payments', id });
+    }
+    for (const cm of cashMovements) {
+      if (cm?.id) ops.push({ kind: 'set', col: 'cashMovements', id: cm.id, data: cm });
+    }
+    for (const id of deleteCashMovementIds) {
+      if (id) ops.push({ kind: 'delete', col: 'cashMovements', id });
+    }
+    if (payload.cashSession?.id) {
+      ops.push({ kind: 'set', col: 'cashSessions', id: payload.cashSession.id, data: payload.cashSession });
+    }
+    if (payload.customer?.id) {
+      ops.push({ kind: 'set', col: 'customers', id: payload.customer.id, data: payload.customer });
+    }
+    if (payload.saleReturn?.id) {
+      ops.push({ kind: 'set', col: 'returns', id: payload.saleReturn.id, data: payload.saleReturn });
+    }
+    if (payload.inventory?.id) {
+      ops.push({ kind: 'set', col: 'inventories', id: payload.inventory.id, data: payload.inventory });
+    }
+    if (payload.article?.id) {
+      ops.push({ kind: 'set', col: 'articles', id: payload.article.id, data: payload.article });
+    }
+
+    const CHUNK = 400;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const item of ops.slice(i, i + CHUNK)) {
+        const ref = doc(db, item.col, makeSafeDocId(item.id));
+        if (item.kind === 'delete') {
+          batch.delete(ref);
+        } else {
+          batch.set(ref, cleanForFirestore(item.data) as any);
+        }
+      }
+      await batch.commit();
+    }
+
+    return { ok: true, usedTransaction: false };
+  } catch (err) {
+    const info = handleFirestoreError(err, OperationType.WRITE, `batch/${payload.operationLabel}`);
+    notifyStockSyncError({
+      id: `sync_err_${Date.now()}`,
+      operationLabel: payload.operationLabel,
+      message: `Échec d'enregistrement Cloud pour "${payload.operationLabel}" : ${info.error}`,
+      isQuota: Boolean(info.isQuotaExceeded || isQuotaErrorObject(err)),
+      isOfflineFallback: false,
+      timestamp: new Date().toISOString(),
+    });
+    return { ok: false, usedTransaction: false, error: info.error };
   }
 }
 

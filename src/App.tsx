@@ -53,6 +53,7 @@ import {
   Database,
   Download,
   Store,
+  X,
   Users,
   Award,
 } from 'lucide-react';
@@ -84,6 +85,8 @@ function AppContent() {
     companyInfo,
     loyaltyPolicy,
     currentPermissions,
+    stockSyncError,
+    dismissStockSyncError,
   } = useStock();
 
   // Control whether the login gate is explicitly opened for operator switching
@@ -540,6 +543,30 @@ function AppContent() {
           />
 
           <main className="flex-1 px-3 py-4 pb-20 sm:px-8 sm:py-6 sm:pb-24 lg:px-10 lg:py-8 lg:pb-8 max-w-[1400px] w-full mx-auto space-y-4 sm:space-y-6">
+            {stockSyncError && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-900 shadow-sm"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                  <div>
+                    <div className="font-bold">
+                      Alerte d’intégrité synchronisation Cloud ({stockSyncError.operationLabel})
+                    </div>
+                    <p className="mt-0.5 text-red-800">{stockSyncError.message}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={dismissStockSyncError}
+                  className="rounded p-1 text-red-700 hover:bg-red-100"
+                  aria-label="Fermer l’alerte"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
             {/* Unified Module Editorial Sub-Navigation Bar */}
             {moduleSubNav && (
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0 sm:gap-3 bg-white border border-[#E0E0E0] px-3 sm:px-5 py-0 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
