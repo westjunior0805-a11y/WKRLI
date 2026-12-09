@@ -26,9 +26,21 @@ import {
 } from '../../utils/articleHelpers';
 import { NumericInput } from '../common/NumericInput';
 
+export interface TransferPrefillPayload {
+  sourceWarehouseId?: string;
+  targetWarehouseId?: string;
+  reason?: string;
+  items?: Array<{
+    articleId: string;
+    brand?: string;
+    quantity?: number;
+  }>;
+}
+
 interface StockTransferModalProps {
   isOpen: boolean;
   preselectedArticleId?: string;
+  prefill?: TransferPrefillPayload | null;
   onClose: () => void;
   onSuccess: (message: string) => void;
 }
@@ -52,6 +64,7 @@ interface TransferCartItem {
 export const StockTransferModal: React.FC<StockTransferModalProps> = ({
   isOpen,
   preselectedArticleId,
+  prefill,
   onClose,
   onSuccess,
 }) => {
@@ -89,26 +102,169 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      const initArtId = preselectedArticleId || '';
-      setSourceWhId('');
-      setTargetWhId('');
-      setArticleId(initArtId);
+      const initSource = prefill?.sourceWarehouseId || '';
+      const initTarget =
+        prefill?.targetWarehouseId && prefill.targetWarehouseId !== initSource
+          ? prefill.targetWarehouseId
+          : '';
+      const prefillEntries = prefill?.items || [];
+
+      setSourceWhId(initSource);
+      setTargetWhId(initTarget);
       setSelectedBrand(undefined);
       setSourceSlotId('');
       setTargetSlotMode('__NEW__');
       setTargetPackaging('');
       setQuantity(1);
       setTargetLocation('');
-      setTransferItems([]);
       setPendingConfirmItems([]);
       setDocumentRef(`BT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`);
-      setReason('Réapprovisionnement de dépôt régional');
+      setReason(prefill?.reason || 'Réapprovisionnement de dépôt régional');
       setNotes('');
       setIsConfirming(false);
       setErrorMessage('');
-      setInfoMessage('');
+
+      if (initSource && prefillEntries.length > 0) {
+        const queued: TransferCartItem[] = [];
+        const multiSlotRefs: string[] = [];
+        const noStockRefs: string[] = [];
+        let firstManualEntry: { articleId: string; brand?: string; qty: number } | null = null;
+        const srcWhObj = warehouses.find((w) => w.id === initSource);
+        const tgtWhObj = warehouses.find((w) => w.id === initTarget);
+
+        for (const entry of prefillEntries) {
+          const art = articles.find((a) => a.id === entry.articleId);
+          if (!art) continue;
+          const artStocks = stocks.filter((s) => s.articleId === art.id);
+          const srcRec = artStocks.find((s) => s.warehouseId === initSource);
+          const tgtRec = initTarget ? artStocks.find((s) => s.warehouseId === initTarget) : undefined;
+          const offers = getEffectiveArticleBrandOffers(art, artStocks);
+          const chosenBrand =
+            entry.brand !== undefined
+              ? cleanBrandName(entry.brand)
+              : cleanBrandName(
+                  offers.find(
+                    (o) =>
+                      getBrandStockAcrossWarehouses(
+                        srcRec ? [srcRec] : [],
+                        art,
+                        o.brand,
+                        initSource
+                      ) > 0
+                  )?.brand ?? offers[0]?.brand ?? art.brand
+                );
+
+          const srcSlots = getWarehouseBrandLocationSlots(
+            srcRec,
+            art,
+            chosenBrand,
+            initSource,
+            warehouses,
+            artStocks
+          );
+          const positiveSlots = srcSlots.filter((sl) => sl.quantity > 0);
+
+          if (positiveSlots.length === 0) {
+            noStockRefs.push(art.mainReference);
+            continue;
+          }
+
+          // Mandatory manual slot selection when > 1 physical slot exists for this brand
+          if (srcSlots.length > 1) {
+            multiSlotRefs.push(art.mainReference);
+            if (!firstManualEntry) {
+              firstManualEntry = {
+                articleId: art.id,
+                brand: chosenBrand,
+                qty: Math.max(1, Math.floor(entry.quantity || 1)),
+              };
+            }
+            continue;
+          }
+
+          const soleSlot = positiveSlots[0];
+          const qtyToQueue = Math.min(
+            soleSlot.quantity,
+            Math.max(1, Math.floor(entry.quantity || 1))
+          );
+
+          const tgtSlots = tgtRec
+            ? getWarehouseBrandLocationSlots(
+                tgtRec,
+                art,
+                chosenBrand,
+                initTarget,
+                warehouses,
+                artStocks
+              ).filter(
+                (sl) => sl.quantity > 0 || Boolean(sl.packaging) || sl.location !== 'Non renseigné'
+              )
+            : [];
+          const matchedTgt =
+            tgtSlots.find(
+              (sl) =>
+                (sl.packaging || '').toLowerCase() === (soleSlot.packaging || '').toLowerCase()
+            ) || tgtSlots[0];
+
+          const resolvedTargetLoc = matchedTgt
+            ? stripWarehousePrefix(matchedTgt.location, warehouses, tgtWhObj?.name)
+            : '';
+
+          const srcSlotIdToUse = isVirtualLegacySlotId(soleSlot.id) ? undefined : soleSlot.id;
+          const tgtSlotIdToUse =
+            matchedTgt && !isVirtualLegacySlotId(matchedTgt.id) ? matchedTgt.id : undefined;
+
+          queued.push({
+            key: `${art.id}__${chosenBrand.toLowerCase()}__${soleSlot.id}`,
+            articleId: art.id,
+            mainReference: art.mainReference,
+            designation: art.designation,
+            unit: art.unit,
+            brand: chosenBrand,
+            quantity: qtyToQueue,
+            sourceLocationSlotId: srcSlotIdToUse,
+            sourceSlotLabel: formatSlotDisplayLabel(soleSlot),
+            targetLocationSlotId: tgtSlotIdToUse,
+            targetPackaging: matchedTgt?.packaging || soleSlot.packaging || undefined,
+            targetLocation: resolvedTargetLoc === 'Non renseigné' ? '' : resolvedTargetLoc,
+            createNewTargetSlot: !matchedTgt && Boolean(soleSlot.packaging),
+          });
+        }
+
+        setTransferItems(queued);
+        if (firstManualEntry) {
+          setArticleId(firstManualEntry.articleId);
+          setSelectedBrand(firstManualEntry.brand);
+          setQuantity(firstManualEntry.qty);
+        } else if (queued.length === 0 && prefillEntries[0]) {
+          setArticleId(prefillEntries[0].articleId);
+        } else {
+          setArticleId('');
+        }
+
+        const notesParts: string[] = [];
+        if (queued.length > 0) {
+          notesParts.push(`${queued.length} pièce(s) pré-remplie(s) depuis ${srcWhObj?.name || 'le dépôt source'}.`);
+        }
+        if (multiSlotRefs.length > 0) {
+          notesParts.push(
+            `Choix manuel d'emplacement requis pour : ${multiSlotRefs.join(', ')}.`
+          );
+        }
+        if (noStockRefs.length > 0 && queued.length === 0 && multiSlotRefs.length === 0) {
+          notesParts.push(
+            `Stock nul dans le dépôt source pour : ${noStockRefs.slice(0, 5).join(', ')}.`
+          );
+        }
+        setInfoMessage(notesParts.join(' '));
+      } else {
+        const initArtId = prefillEntries[0]?.articleId || preselectedArticleId || '';
+        setArticleId(initArtId);
+        setTransferItems([]);
+        setInfoMessage('');
+      }
     }
-  }, [isOpen, preselectedArticleId]);
+  }, [isOpen, preselectedArticleId, prefill]);
 
   // Pre-fill targetLocation / targetSlotMode with existing slots in targetWhId for the composer article/brand
   useEffect(() => {

@@ -1,7 +1,13 @@
 import React, { useState, useMemo, useEffect, useDeferredValue, useRef } from 'react';
 import { useStock } from '../../context/StockContext';
-import { Warehouse, Article, WarehouseStock } from '../../types';
-import { formatAED, formatFCFA, exportToCSV } from '../../utils/formatters';
+import {
+  ALL_ARTICLE_CATEGORIES,
+  Article,
+  ArticleCategory,
+  Warehouse,
+  WarehouseStock,
+} from '../../types';
+import { formatAED, formatDate, formatFCFA, exportToCSV } from '../../utils/formatters';
 import {
   Building2,
   Plus,
@@ -25,6 +31,7 @@ import {
   Download,
   ArrowDownLeft,
   ArrowUpRight,
+  ArrowLeftRight,
   Filter,
   LayoutGrid,
   LayoutList,
@@ -36,13 +43,23 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
+  Printer,
+  Tag,
+  CheckSquare,
+  Square,
+  Clock,
+  ChevronDown,
+  ClipboardList,
 } from 'lucide-react';
 import { WarehouseFormModal } from './WarehouseFormModal';
+import { BinLabelsPrintModal } from './BinLabelsPrintModal';
+import { BulkLocationModal } from './BulkLocationModal';
 import { ArticleDetailModal } from '../catalog/ArticleDetailModal';
 import { ArticleFormModal } from '../catalog/ArticleFormModal';
 import { QuickStockEditModal } from '../catalog/QuickStockEditModal';
 import { QuickPricingModal } from '../catalog/QuickPricingModal';
 import { ImportCatalogModal } from '../catalog/ImportCatalogModal';
+import { TransferPrefillPayload } from '../movements/StockTransferModal';
 import { RowActionsMenu } from '../common/RowActionsMenu';
 import { OrderStatusBadge } from '../common/OrderStatusBadge';
 import { SearchField } from '../common/SearchField';
@@ -60,10 +77,23 @@ import {
 } from '../../utils/articleHelpers';
 import { extractMissingPriceRows, hasMissingSalePrice } from '../../utils/pricingHelpers';
 
+type StockStatusFilterValue =
+  | 'ALL'
+  | 'IN_STOCK'
+  | 'LOW'
+  | 'OUT'
+  | 'NO_PRICE'
+  | 'REBALANCE'
+  | 'MULTI_SLOT'
+  | 'DORMANT';
+
+const STOCK_JUMP_FILTER_KEY = 'equipstock_stock_jump_filter';
+
 interface WarehouseListViewProps {
   viewMode?: 'stock' | 'warehouses';
   onOpenStockIn: (articleId?: string) => void;
   onOpenStockOut: (articleId?: string) => void;
+  onOpenTransfer?: (prefill?: TransferPrefillPayload) => void;
   onNavigateToWarehouses?: () => void;
   onNavigateToStock?: () => void;
   onOpenPurchaseOrder?: (articleId?: string, brand?: string) => void;
@@ -76,6 +106,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
   viewMode = 'stock',
   onOpenStockIn,
   onOpenStockOut,
+  onOpenTransfer,
   onNavigateToStock,
   onOpenPurchaseOrder,
   onNavigateToPurchaseOrder,
@@ -86,8 +117,15 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     warehouses,
     articles,
     stocks,
+    movements,
+    sales,
+    companyInfo,
     selectedWarehouseId,
     setSelectedWarehouseId,
+    boutiqueWarehouseId,
+    getBoutiqueMinThreshold,
+    addToReplenishmentQueue,
+    updateStockLocationInWarehouse,
     createWarehouse,
     updateWarehouse,
     deleteWarehouse,
@@ -114,11 +152,19 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     brand?: string;
   } | null>(null);
   const [isStockImportOpen, setIsStockImportOpen] = useState(false);
+  const [isBinLabelsOpen, setIsBinLabelsOpen] = useState(false);
+  const [binLabelsTargetArticles, setBinLabelsTargetArticles] = useState<Article[] | null>(null);
+  const [isBulkLocationOpen, setIsBulkLocationOpen] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [stockSearchQuery, setStockSearchQuery] = useState('');
   const deferredStockSearchQuery = useDeferredValue(stockSearchQuery);
   const [selectedBrand, setSelectedBrand] = useState<string>('ALL');
-  const [stockStatusFilter, setStockStatusFilter] = useState<'ALL' | 'IN_STOCK' | 'LOW' | 'OUT' | 'NO_PRICE'>('ALL');
+  const [selectedCategory, setSelectedCategory] = useState<'ALL' | ArticleCategory>('ALL');
+  const [selectedLocationFilter, setSelectedLocationFilter] = useState<string>('ALL');
+  const [stockStatusFilter, setStockStatusFilter] = useState<StockStatusFilterValue>('ALL');
+  const [selectedArticleIds, setSelectedArticleIds] = useState<Set<string>>(() => new Set());
   const [isQuickPricingOpen, setIsQuickPricingOpen] = useState(false);
   const [sortField, setSortField] = useState<
     | 'reference'
@@ -151,6 +197,38 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     currentPermissions.canManageCatalog ||
     currentUser.role === 'ADMIN' ||
     currentUser.role === 'RESPONSABLE';
+
+  // Close export dropdown on outside click
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showExportMenu]);
+
+  // Apply one-shot filter handoff when jumping from a Warehouse health metric card
+  useEffect(() => {
+    if (viewMode !== 'stock') return;
+    try {
+      const raw = sessionStorage.getItem(STOCK_JUMP_FILTER_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(STOCK_JUMP_FILTER_KEY);
+      const parsed = JSON.parse(raw) as {
+        status?: StockStatusFilterValue;
+        location?: string;
+        category?: 'ALL' | ArticleCategory;
+      };
+      if (parsed.status) setStockStatusFilter(parsed.status);
+      if (parsed.location) setSelectedLocationFilter(parsed.location);
+      if (parsed.category) setSelectedCategory(parsed.category);
+    } catch {
+      // Ignore malformed jump state
+    }
+  }, [viewMode]);
 
   // Layout Mode (Ligne vs Grille) & Pagination / Continuous List state for Stock Table
   const [layoutMode, setLayoutMode] = useState<'LINE' | 'GRID'>(() => {
@@ -193,7 +271,17 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
   useEffect(() => {
     setCurrentPage(1);
     setInfiniteVisibleCount(pageSize);
-  }, [deferredStockSearchQuery, inspectedWarehouseId, selectedBrand, stockStatusFilter, sortField, sortDirection, pageSize]);
+  }, [
+    deferredStockSearchQuery,
+    inspectedWarehouseId,
+    selectedBrand,
+    selectedCategory,
+    selectedLocationFilter,
+    stockStatusFilter,
+    sortField,
+    sortDirection,
+    pageSize,
+  ]);
 
   const inspectedWarehouse =
     inspectedWarehouseId === 'ALL'
@@ -261,21 +349,250 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     return { brandCount, articlesCount };
   }, [articles, stocksByArticleId]);
 
-  // Precomputed warehouse card statistics
-  const warehouseStatsMap = useMemo(() => {
-    const map = new Map<string, { totalPieces: number; totalValue: number; refWithStockCount: number }>();
-    for (let i = 0; i < stocks.length; i++) {
-      const s = stocks[i];
-      if (!s.quantity || s.quantity <= 0) continue;
-      const cur = map.get(s.warehouseId) || { totalPieces: 0, totalValue: 0, refWithStockCount: 0 };
-      const art = getArticleById(s.articleId);
-      cur.totalPieces += s.quantity;
-      cur.totalValue += art ? s.quantity * art.purchasePrice : 0;
-      cur.refWithStockCount += 1;
-      map.set(s.warehouseId, cur);
+  // Precomputed last entry & last sale dates per article for dormant detection & quick insight
+  const lastActivityByArticleId = useMemo(() => {
+    const map = new Map<
+      string,
+      { lastInDate?: string; lastInTs: number; lastSaleDate?: string; lastSaleTs: number }
+    >();
+
+    for (let i = 0; i < movements.length; i++) {
+      const m = movements[i];
+      const ts = new Date(m.date).getTime() || 0;
+      if (!ts) continue;
+      const cur = map.get(m.articleId) || { lastInTs: 0, lastSaleTs: 0 };
+      if (m.type === 'ENTREE' || m.type === 'TRANSFERT') {
+        if (ts > cur.lastInTs) {
+          cur.lastInTs = ts;
+          cur.lastInDate = m.date;
+        }
+      } else if (m.type === 'SORTIE') {
+        if (ts > cur.lastSaleTs) {
+          cur.lastSaleTs = ts;
+          cur.lastSaleDate = m.date;
+        }
+      }
+      map.set(m.articleId, cur);
     }
+
+    for (let i = 0; i < sales.length; i++) {
+      const s = sales[i];
+      if (s.status === 'CANCELLED') continue;
+      const ts = new Date(s.date).getTime() || 0;
+      if (!ts) continue;
+      for (let j = 0; j < s.items.length; j++) {
+        const it = s.items[j];
+        const cur = map.get(it.articleId) || { lastInTs: 0, lastSaleTs: 0 };
+        if (ts > cur.lastSaleTs) {
+          cur.lastSaleTs = ts;
+          cur.lastSaleDate = s.date;
+        }
+        map.set(it.articleId, cur);
+      }
+    }
+
     return map;
-  }, [stocks, getArticleById]);
+  }, [movements, sales]);
+
+  const dormantCutoffTs = useMemo(() => Date.now() - 60 * 24 * 60 * 60 * 1000, []);
+
+  // Effective target warehouse for Boutique rebalancing detection
+  const effectiveRebalanceTargetWhId = useMemo(() => {
+    if (inspectedWarehouseId !== 'ALL') return inspectedWarehouseId;
+    if (boutiqueWarehouseId && warehouses.some((w) => w.id === boutiqueWarehouseId)) {
+      return boutiqueWarehouseId;
+    }
+    return warehouses.find((w) => w.isDefault)?.id || warehouses[0]?.id || '';
+  }, [inspectedWarehouseId, boutiqueWarehouseId, warehouses]);
+
+  // Detect articles low/out in the target warehouse that have stock available in another warehouse
+  const rebalanceInfoByArticleId = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        targetWhId: string;
+        targetWhName: string;
+        donorWhId: string;
+        donorWhName: string;
+        donorQty: number;
+        targetQty: number;
+        suggestedQty: number;
+      }
+    >();
+    if (warehouses.length < 2 || !effectiveRebalanceTargetWhId) return map;
+    const targetWh = warehouses.find((w) => w.id === effectiveRebalanceTargetWhId);
+    if (!targetWh) return map;
+
+    for (let i = 0; i < articles.length; i++) {
+      const art = articles[i];
+      if (art.status === 'archived') continue;
+      const artStocks = stocksByArticleId.get(art.id) || [];
+      const targetRec = artStocks.find((s) => s.warehouseId === targetWh.id);
+      const targetQty = Math.max(0, Number(targetRec?.quantity) || 0);
+      const threshold = getBoutiqueMinThreshold(art, targetWh.id) || art.minStockThreshold || 0;
+      const needsStock = targetQty === 0 || (threshold > 0 && targetQty <= threshold);
+      if (!needsStock) continue;
+
+      let bestDonor: { wh: Warehouse; qty: number } | null = null;
+      for (const wh of warehouses) {
+        if (wh.id === targetWh.id || !wh.isActive) continue;
+        const donorRec = artStocks.find((s) => s.warehouseId === wh.id);
+        const donorQty = Math.max(0, Number(donorRec?.quantity) || 0);
+        if (donorQty > 0 && (!bestDonor || donorQty > bestDonor.qty)) {
+          bestDonor = { wh, qty: donorQty };
+        }
+      }
+
+      if (bestDonor) {
+        const desiredTarget = Math.max(2, threshold > 0 ? threshold * 2 : 2);
+        const suggestedQty = Math.min(bestDonor.qty, Math.max(1, desiredTarget - targetQty));
+        map.set(art.id, {
+          targetWhId: targetWh.id,
+          targetWhName: targetWh.name,
+          donorWhId: bestDonor.wh.id,
+          donorWhName: bestDonor.wh.name,
+          donorQty: bestDonor.qty,
+          targetQty,
+          suggestedQty,
+        });
+      }
+    }
+
+    return map;
+  }, [articles, stocksByArticleId, warehouses, effectiveRebalanceTargetWhId, getBoutiqueMinThreshold]);
+
+  // Unique physical locations/slots in current scope for Emplacement filter
+  const uniqueLocations = useMemo(() => {
+    const whFilter = inspectedWarehouseId === 'ALL' ? undefined : inspectedWarehouseId;
+    const scopedWhs = whFilter ? warehouses.filter((w) => w.id === whFilter) : warehouses;
+    const set = new Set<string>();
+    for (let i = 0; i < articles.length; i++) {
+      const art = articles[i];
+      if (art.status === 'archived') continue;
+      const artStocks = stocksByArticleId.get(art.id) || [];
+      const offers = getEffectiveArticleBrandOffers(art, artStocks);
+      for (const wh of scopedWhs) {
+        const stWh = artStocks.find((s) => s.warehouseId === wh.id);
+        for (const offer of offers) {
+          const slots = getWarehouseBrandLocationSlots(
+            stWh,
+            art,
+            offer.brand,
+            wh.id,
+            warehouses,
+            artStocks
+          );
+          for (const sl of slots) {
+            const label = formatSlotDisplayLabel(sl);
+            if (label && label !== 'Non renseigné') {
+              set.add(label);
+            }
+            if (sl.location && sl.location !== 'Non renseigné') {
+              set.add(sl.location);
+            }
+          }
+        }
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr', { numeric: true }));
+  }, [articles, stocksByArticleId, warehouses, inspectedWarehouseId]);
+
+  // Precomputed warehouse card statistics & health indicators
+  const warehouseStatsMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        totalPieces: number;
+        totalValue: number;
+        totalSaleValue: number;
+        refWithStockCount: number;
+        missingLocationCount: number;
+        missingPriceCount: number;
+        lowOrOutCount: number;
+        rebalanceableCount: number;
+        topCategories: Array<{ category: string; value: number; pct: number }>;
+      }
+    >();
+
+    for (const wh of warehouses) {
+      let totalPieces = 0;
+      let totalValue = 0;
+      let totalSaleValue = 0;
+      let refWithStockCount = 0;
+      let missingLocationCount = 0;
+      let missingPriceCount = 0;
+      let lowOrOutCount = 0;
+      let rebalanceableCount = 0;
+      const catValues = new Map<string, number>();
+
+      for (let i = 0; i < articles.length; i++) {
+        const art = articles[i];
+        if (art.status === 'archived') continue;
+        const artStocks = stocksByArticleId.get(art.id) || [];
+        const stWh = artStocks.find((s) => s.warehouseId === wh.id);
+        const qty = Math.max(0, Number(stWh?.quantity) || 0);
+        const threshold = getBoutiqueMinThreshold(art, wh.id) || art.minStockThreshold || 0;
+
+        if (qty > 0) {
+          refWithStockCount += 1;
+          totalPieces += qty;
+          const purchaseVal = qty * (art.purchasePrice || 0);
+          const saleVal = qty * (art.salePrice || 0);
+          totalValue += purchaseVal;
+          totalSaleValue += saleVal;
+          catValues.set(art.category, (catValues.get(art.category) || 0) + (purchaseVal || saleVal || qty));
+
+          const loc = getBrandLocation(artStocks, art, art.brand, wh.id, warehouses);
+          const hasSlotLoc = Boolean(
+            stWh?.locationSlots?.some((sl) => sl.quantity > 0 && sl.location && sl.location !== 'Non renseigné')
+          );
+          if (!hasSlotLoc && (!loc || loc === 'Non renseigné')) {
+            missingLocationCount += 1;
+          }
+
+          if (hasMissingSalePrice(art, stWh ? [stWh] : [])) {
+            missingPriceCount += 1;
+          }
+        }
+
+        if (qty === 0 || (threshold > 0 && qty <= threshold)) {
+          if (qty > 0 || artStocks.some((other) => other.quantity > 0)) {
+            lowOrOutCount += 1;
+          }
+          const hasOtherStock = artStocks.some(
+            (other) => other.warehouseId !== wh.id && other.quantity > 0
+          );
+          if (hasOtherStock) {
+            rebalanceableCount += 1;
+          }
+        }
+      }
+
+      const catTotal = Array.from(catValues.values()).reduce((s, v) => s + v, 0) || 1;
+      const topCategories = Array.from(catValues.entries())
+        .map(([category, value]) => ({
+          category,
+          value,
+          pct: Math.round((value / catTotal) * 100),
+        }))
+        .sort((a, b) => b.value - a.value)
+        .slice(0, 3);
+
+      map.set(wh.id, {
+        totalPieces,
+        totalValue,
+        totalSaleValue,
+        refWithStockCount,
+        missingLocationCount,
+        missingPriceCount,
+        lowOrOutCount,
+        rebalanceableCount,
+        topCategories,
+      });
+    }
+
+    return map;
+  }, [warehouses, articles, stocksByArticleId, getBoutiqueMinThreshold]);
 
   const handleToggleSort = (
     field:
@@ -320,7 +637,14 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
   };
 
   const filteredStockArticles = useMemo(() => {
+    const whFilter = inspectedWarehouseId === 'ALL' ? undefined : inspectedWarehouseId;
+    const scopedWhs = whFilter ? warehouses.filter((w) => w.id === whFilter) : warehouses;
+
     const baseFiltered = articles.filter((art) => {
+      if (selectedCategory !== 'ALL' && art.category !== selectedCategory) {
+        return false;
+      }
+
       if (selectedBrand !== 'ALL') {
         const hasBrand =
           art.brand === selectedBrand ||
@@ -328,6 +652,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
         if (!hasBrand) return false;
       }
 
+      const artStocks = stocksByArticleId.get(art.id) || [];
       const qty =
         inspectedWarehouseId === 'ALL'
           ? getTotalStockForArticle(art.id)
@@ -336,11 +661,64 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
       if (stockStatusFilter === 'IN_STOCK' && qty <= 0) return false;
       if (stockStatusFilter === 'OUT' && qty > 0) return false;
       if (stockStatusFilter === 'LOW' && (qty === 0 || qty > art.minStockThreshold)) return false;
-      if (
-        stockStatusFilter === 'NO_PRICE' &&
-        !hasMissingSalePrice(art, stocksByArticleId.get(art.id))
-      )
-        return false;
+      if (stockStatusFilter === 'NO_PRICE' && !hasMissingSalePrice(art, artStocks)) return false;
+      if (stockStatusFilter === 'REBALANCE' && !rebalanceInfoByArticleId.has(art.id)) return false;
+      if (stockStatusFilter === 'MULTI_SLOT') {
+        const hasMulti = scopedWhs.some((wh) => {
+          const stWh = artStocks.find((s) => s.warehouseId === wh.id);
+          if (!stWh?.locationSlots || stWh.locationSlots.length === 0) return false;
+          const byBrand = new Map<string, number>();
+          for (const sl of stWh.locationSlots) {
+            const bKey = cleanBrandName(sl.brand).toLowerCase();
+            byBrand.set(bKey, (byBrand.get(bKey) || 0) + 1);
+            if (sl.packaging) return true;
+          }
+          return Array.from(byBrand.values()).some((cnt) => cnt > 1);
+        });
+        if (!hasMulti) return false;
+      }
+      if (stockStatusFilter === 'DORMANT') {
+        if (qty <= 0) return false;
+        const act = lastActivityByArticleId.get(art.id);
+        const lastSaleTs = act?.lastSaleTs || 0;
+        if (lastSaleTs > dormantCutoffTs) return false;
+      }
+
+      if (selectedLocationFilter !== 'ALL') {
+        const offers = getEffectiveArticleBrandOffers(art, artStocks);
+        const slotLabels: string[] = [];
+        let hasAnyKnownLoc = false;
+        for (const wh of scopedWhs) {
+          const stWh = artStocks.find((s) => s.warehouseId === wh.id);
+          for (const offer of offers) {
+            const slots = getWarehouseBrandLocationSlots(
+              stWh,
+              art,
+              offer.brand,
+              wh.id,
+              warehouses,
+              artStocks
+            );
+            for (const sl of slots) {
+              const disp = formatSlotDisplayLabel(sl);
+              if (disp && disp !== 'Non renseigné') {
+                hasAnyKnownLoc = true;
+                slotLabels.push(disp.toLowerCase());
+              }
+              if (sl.location && sl.location !== 'Non renseigné') {
+                hasAnyKnownLoc = true;
+                slotLabels.push(sl.location.toLowerCase());
+              }
+            }
+          }
+        }
+        if (selectedLocationFilter === 'NO_LOCATION') {
+          if (hasAnyKnownLoc) return false;
+        } else {
+          const needle = selectedLocationFilter.toLowerCase();
+          if (!slotLabels.some((lbl) => lbl === needle || lbl.includes(needle))) return false;
+        }
+      }
 
       return true;
     });
@@ -473,7 +851,12 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     stocksByArticleId,
     warehouses,
     selectedBrand,
+    selectedCategory,
+    selectedLocationFilter,
     stockStatusFilter,
+    rebalanceInfoByArticleId,
+    lastActivityByArticleId,
+    dormantCutoffTs,
     inspectedWarehouseId,
     getTotalStockForArticle,
     getStockForArticleAndWarehouse,
@@ -535,11 +918,227 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     }
   };
 
-  const handleExportStockCSV = () => {
+  const selectedArticlesList = useMemo(
+    () => articles.filter((a) => selectedArticleIds.has(a.id)),
+    [articles, selectedArticleIds]
+  );
+
+  const toggleSelectArticle = (articleId: string) => {
+    setSelectedArticleIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(articleId)) {
+        next.delete(articleId);
+      } else {
+        next.add(articleId);
+      }
+      return next;
+    });
+  };
+
+  const allDisplayedSelected =
+    displayedStockArticles.length > 0 &&
+    displayedStockArticles.every((a) => selectedArticleIds.has(a.id));
+
+  const toggleSelectDisplayedPage = () => {
+    setSelectedArticleIds((prev) => {
+      const next = new Set(prev);
+      if (allDisplayedSelected) {
+        displayedStockArticles.forEach((a) => next.delete(a.id));
+      } else {
+        displayedStockArticles.forEach((a) => next.add(a.id));
+      }
+      return next;
+    });
+  };
+
+  const handleJumpToStockWithFilter = (
+    whId: string,
+    opts?: { status?: StockStatusFilterValue; location?: string; category?: 'ALL' | ArticleCategory }
+  ) => {
+    setSelectedWarehouseId(whId);
+    setInspectedWarehouseId(whId);
+    if (opts) {
+      try {
+        sessionStorage.setItem(STOCK_JUMP_FILTER_KEY, JSON.stringify(opts));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    if (onNavigateToStock) onNavigateToStock();
+  };
+
+  const handleQuickAddToReplenishment = (targetArticles: Article[]) => {
+    if (targetArticles.length === 0) return;
+    const targetWhId =
+      effectiveRebalanceTargetWhId ||
+      boutiqueWarehouseId ||
+      warehouses.find((w) => w.isDefault)?.id ||
+      warehouses[0]?.id;
+    if (!targetWhId) {
+      setDeleteFeedback({ type: 'error', message: 'Aucun dépôt cible défini pour le réapprovisionnement.' });
+      return;
+    }
+
+    const entries: Array<{
+      articleId: string;
+      sourceWarehouseId: string;
+      targetWarehouseId: string;
+      quantity: number;
+      notes?: string;
+    }> = [];
+
+    for (const art of targetArticles) {
+      const info = rebalanceInfoByArticleId.get(art.id);
+      const artStocks = stocksByArticleId.get(art.id) || [];
+      let donorWhId = info?.donorWhId || '';
+      if (!donorWhId) {
+        const otherWithStock = warehouses.find(
+          (w) =>
+            w.id !== targetWhId &&
+            w.isActive &&
+            (artStocks.find((s) => s.warehouseId === w.id)?.quantity || 0) > 0
+        );
+        donorWhId =
+          otherWithStock?.id ||
+          warehouses.find((w) => w.id !== targetWhId && w.isActive)?.id ||
+          targetWhId;
+      }
+      const threshold = getBoutiqueMinThreshold(art, targetWhId) || art.minStockThreshold || 2;
+      const curTargetQty = getStockForArticleAndWarehouse(art.id, targetWhId);
+      const qty = info?.suggestedQty || Math.max(1, threshold * 2 - curTargetQty);
+      entries.push({
+        articleId: art.id,
+        sourceWarehouseId: donorWhId,
+        targetWarehouseId: targetWhId,
+        quantity: qty,
+        notes: 'Ajouté depuis Stock & Dépôts',
+      });
+    }
+
+    const res = addToReplenishmentQueue(entries);
+    const totalTouched = res.addedCount + res.updatedCount;
+    setDeleteFeedback({
+      type: 'success',
+      message: `${totalTouched} pièce${totalTouched > 1 ? 's' : ''} ajoutée${
+        totalTouched > 1 ? 's' : ''
+      } à la liste de réapprovisionnement.`,
+    });
+  };
+
+  const handleTriggerRebalanceTransfer = (targetArticles: Article[]) => {
+    if (!onOpenTransfer || targetArticles.length === 0) return;
+    const firstReb = targetArticles
+      .map((a) => rebalanceInfoByArticleId.get(a.id))
+      .find((info) => Boolean(info));
+
+    const sourceWhId =
+      firstReb?.donorWhId ||
+      (inspectedWarehouseId !== 'ALL' ? inspectedWarehouseId : warehouses[0]?.id);
+    const targetWhId =
+      firstReb?.targetWhId ||
+      warehouses.find((w) => w.id !== sourceWhId && w.isActive)?.id;
+
+    onOpenTransfer({
+      sourceWarehouseId: sourceWhId,
+      targetWarehouseId: targetWhId,
+      reason: firstReb
+        ? `Rapatriement vers ${firstReb.targetWhName}`
+        : 'Transfert groupé depuis Stock',
+      items: targetArticles.map((art) => {
+        const reb = rebalanceInfoByArticleId.get(art.id);
+        return {
+          articleId: art.id,
+          quantity: reb?.suggestedQty || 1,
+        };
+      }),
+    });
+  };
+
+  const handleBulkAssignLocation = (warehouseId: string, newLocation: string) => {
+    const targets = selectedArticlesList;
+    if (targets.length === 0) return;
+    let updatedCount = 0;
+    for (const art of targets) {
+      const res = updateStockLocationInWarehouse(art.id, warehouseId, newLocation);
+      if (res.success) updatedCount += 1;
+    }
+    const whName = warehouses.find((w) => w.id === warehouseId)?.name || 'le dépôt';
+    setDeleteFeedback({
+      type: 'success',
+      message: `Emplacement « ${newLocation} » appliqué à ${updatedCount} référence(s) dans ${whName}.`,
+    });
+    setSelectedArticleIds(new Set());
+  };
+
+  const handleExportStockCSV = (detailedBySlot = false, customList?: Article[]) => {
     const whFilter = inspectedWarehouseId === 'ALL' ? undefined : inspectedWarehouseId;
+    const sourceArticles = customList || filteredStockArticles;
+
+    if (detailedBySlot) {
+      const scopedWhs = whFilter ? warehouses.filter((w) => w.id === whFilter) : warehouses;
+      const headers = [
+        'Référence',
+        'Désignation',
+        'Catégorie',
+        'Marque',
+        'Conditionnement',
+        'Emplacement',
+        'Quantité emplacement',
+        'Dépôt',
+        'Numéro de facture',
+        'Prix achat unitaire (AED)',
+        'Prix vente unitaire (FCFA)',
+        'Seuil minimum',
+      ];
+      const rows: (string | number)[][] = [];
+      sourceArticles.forEach((a) => {
+        const aStocks = stocksByArticleId.get(a.id) || [];
+        const offers = getEffectiveArticleBrandOffers(a, aStocks);
+        scopedWhs.forEach((wh) => {
+          const stWh = aStocks.find((s) => s.warehouseId === wh.id);
+          offers.forEach((offer) => {
+            const slots = getWarehouseBrandLocationSlots(
+              stWh,
+              a,
+              offer.brand,
+              wh.id,
+              warehouses,
+              aStocks
+            );
+            slots.forEach((sl) => {
+              if (!whFilter && sl.quantity <= 0 && !sl.packaging && sl.location === 'Non renseigné') {
+                return;
+              }
+              rows.push([
+                a.mainReference,
+                a.designation,
+                a.category,
+                cleanBrandName(offer.brand) || 'Sans marque',
+                sl.packaging || '-',
+                sl.location || 'Non renseigné',
+                sl.quantity,
+                wh.name,
+                sl.invoiceNumber || getBrandInvoiceNumber(aStocks, a, offer.brand, wh.id),
+                offer.purchasePrice,
+                offer.salePrice,
+                a.minStockThreshold,
+              ]);
+            });
+          });
+        });
+      });
+      exportToCSV('stock_detaille_par_emplacement', headers, rows);
+      setDeleteFeedback({
+        type: 'success',
+        message: `Export CSV détaillé par emplacement téléchargé (${rows.length} ligne(s)).`,
+      });
+      return;
+    }
+
     const headers = [
       'Référence',
       'Désignation',
+      'Catégorie',
       'Marque',
       'Quantité disponible',
       'Emplacement',
@@ -550,7 +1149,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
       'Dépôt',
     ];
     const rows: (string | number)[][] = [];
-    filteredStockArticles.forEach((a) => {
+    sourceArticles.forEach((a) => {
       const aStocks = stocksByArticleId.get(a.id) || [];
       const offers = getEffectiveArticleBrandOffers(a, aStocks);
       offers.forEach((offer) => {
@@ -560,7 +1159,8 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
         rows.push([
           a.mainReference,
           a.designation,
-          offer.brand,
+          a.category,
+          cleanBrandName(offer.brand) || 'Sans marque',
           qty,
           loc,
           inv,
@@ -582,7 +1182,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
 
   useEffect(() => {
     if (exportStockTrigger > 0) {
-      handleExportStockCSV();
+      handleExportStockCSV(false);
     }
   }, [exportStockTrigger]);
 
@@ -649,14 +1249,30 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
 
       {/* Warehouses Cards Grid (affiché uniquement dans le volet Gestion des Magasins) */}
       {viewMode === 'warehouses' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {warehouses.map((wh) => {
           const whStats = warehouseStatsMap.get(wh.id) || {
             totalPieces: 0,
             totalValue: 0,
+            totalSaleValue: 0,
             refWithStockCount: 0,
+            missingLocationCount: 0,
+            missingPriceCount: 0,
+            lowOrOutCount: 0,
+            rebalanceableCount: 0,
+            topCategories: [],
           };
-          const { totalPieces, totalValue, refWithStockCount } = whStats;
+          const {
+            totalPieces,
+            totalValue,
+            totalSaleValue,
+            refWithStockCount,
+            missingLocationCount,
+            missingPriceCount,
+            lowOrOutCount,
+            rebalanceableCount,
+            topCategories,
+          } = whStats;
 
           const isInspected = inspectedWarehouseId === wh.id;
 
@@ -664,106 +1280,244 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
             <div
               key={wh.id}
               onClick={() => setInspectedWarehouseId(wh.id)}
-              className={`p-5 rounded-xl border bg-white shadow-xs transition-all cursor-pointer relative ${
+              className={`p-5 rounded-xl border bg-white shadow-xs transition-all cursor-pointer relative flex flex-col justify-between ${
                 isInspected
                   ? 'border-amber-500 ring-2 ring-amber-500/10'
                   : 'border-slate-200 hover:border-slate-300'
               }`}
             >
-              <div className="flex items-start justify-between">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-slate-500">
-                      {wh.code}
-                    </span>
-                    {wh.isDefault && (
-                      <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">
-                        Principal
-                      </span>
-                    )}
-                    {!wh.isActive && (
-                      <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded">
-                        Archivé
-                      </span>
-                    )}
+              <div>
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <span className="font-mono font-bold text-slate-700">{wh.code}</span>
+                      {wh.isDefault && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-amber-700">Principal</span>
+                        </>
+                      )}
+                      {!wh.isActive && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-rose-700">Archivé</span>
+                        </>
+                      )}
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900 mt-0.5">{wh.name}</h3>
                   </div>
-                  <h3 className="text-sm font-bold text-slate-900 mt-1">{wh.name}</h3>
+
+                  {currentUser.role === 'ADMIN' && (
+                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingWarehouse(wh);
+                          setIsFormOpen(true);
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-slate-800 rounded hover:bg-slate-100 cursor-pointer"
+                        title="Modifier les coordonnées du magasin"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+
+                      {!wh.isDefault && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteFeedback(null);
+                            setWarehouseToDelete(wh);
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 cursor-pointer"
+                          title="Supprimer ou archiver ce magasin"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                {currentUser.role === 'ADMIN' && (
-                  <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                {/* Contact info */}
+                <div className="mt-3 space-y-1 text-xs text-slate-600">
+                  <div className="flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="truncate">{wh.location || 'Localisation non définie'}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="truncate">Responsable : {wh.manager || 'Non assigné'}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="font-mono">{wh.phone || '-'}</span>
+                  </div>
+                </div>
+
+                {/* Quantities & Value */}
+                <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <span className="text-slate-500 block text-[11px]">Stock physique</span>
+                    <span className="font-mono font-bold text-base text-slate-900 tabular-nums">
+                      {totalPieces.toLocaleString('fr-FR')}
+                    </span>
+                    <span className="text-[11px] text-slate-500 block">
+                      {refWithStockCount} réf. en stock
+                    </span>
+                  </div>
+
+                  <div className="text-right">
+                    <span className="text-slate-500 block text-[11px]">Valorisation stock</span>
+                    <span className="font-mono font-bold text-sm text-slate-900 tabular-nums block">
+                      {formatAED(totalValue)}
+                    </span>
+                    <span className="font-mono text-[11px] text-emerald-700 tabular-nums block">
+                      Vente : {formatFCFA(totalSaleValue)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Santé opérationnelle cliquable */}
+                <div
+                  className="mt-3 pt-3 border-t border-slate-100 space-y-1.5 text-[11px]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Santé du dépôt
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
                     <button
-                      onClick={() => {
-                        setEditingWarehouse(wh);
-                        setIsFormOpen(true);
-                      }}
-                      className="p-1.5 text-slate-400 hover:text-slate-800 rounded hover:bg-slate-100"
-                      title="Modifier les coordonnées du magasin"
+                      type="button"
+                      onClick={() =>
+                        handleJumpToStockWithFilter(wh.id, { location: 'NO_LOCATION', status: 'IN_STOCK' })
+                      }
+                      className="flex items-center justify-between text-left hover:underline cursor-pointer"
                     >
-                      <Edit2 className="w-3.5 h-3.5" />
+                      <span className="text-slate-600">Sans empl.</span>
+                      <span
+                        className={`font-mono font-bold tabular-nums ${
+                          missingLocationCount > 0 ? 'text-amber-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {missingLocationCount}
+                      </span>
                     </button>
 
-                    {!wh.isDefault && (
-                      <button
-                        onClick={() => {
-                          setDeleteFeedback(null);
-                          setWarehouseToDelete(wh);
-                        }}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50"
-                        title="Supprimer ou archiver ce magasin"
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToStockWithFilter(wh.id, { status: 'NO_PRICE' })}
+                      className="flex items-center justify-between text-left hover:underline cursor-pointer"
+                    >
+                      <span className="text-slate-600">Sans prix</span>
+                      <span
+                        className={`font-mono font-bold tabular-nums ${
+                          missingPriceCount > 0 ? 'text-rose-600' : 'text-emerald-700'
+                        }`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        {missingPriceCount}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToStockWithFilter(wh.id, { status: 'LOW' })}
+                      className="flex items-center justify-between text-left hover:underline cursor-pointer"
+                    >
+                      <span className="text-slate-600">Sous seuil / 0</span>
+                      <span
+                        className={`font-mono font-bold tabular-nums ${
+                          lowOrOutCount > 0 ? 'text-amber-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {lowOrOutCount}
+                      </span>
+                    </button>
+
+                    {warehouses.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleJumpToStockWithFilter(wh.id, { status: 'REBALANCE' })}
+                        className="flex items-center justify-between text-left hover:underline cursor-pointer"
+                      >
+                        <span className="text-slate-600">À rapatrier</span>
+                        <span
+                          className={`font-mono font-bold tabular-nums ${
+                            rebalanceableCount > 0 ? 'text-slate-900' : 'text-slate-400'
+                          }`}
+                        >
+                          {rebalanceableCount}
+                        </span>
                       </button>
                     )}
+                  </div>
+                </div>
+
+                {/* Top catégories par valeur */}
+                {topCategories.length > 0 && (
+                  <div
+                    className="mt-3 pt-3 border-t border-slate-100 space-y-1.5"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Répartition par catégorie
+                    </div>
+                    <div className="space-y-1">
+                      {topCategories.map((cat) => (
+                        <button
+                          key={`${wh.id}-${cat.category}`}
+                          type="button"
+                          onClick={() =>
+                            handleJumpToStockWithFilter(wh.id, {
+                              category: cat.category as ArticleCategory,
+                              status: 'IN_STOCK',
+                            })
+                          }
+                          className="w-full text-left group cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-slate-700 group-hover:text-slate-950">
+                            <span className="truncate pr-2">{cat.category}</span>
+                            <span className="font-mono font-semibold tabular-nums shrink-0 text-slate-500">
+                              {cat.pct}%
+                            </span>
+                          </div>
+                          <div className="h-1 bg-slate-100 overflow-hidden mt-0.5">
+                            <div
+                              className="h-full bg-[#FFCD11] group-hover:bg-[#111111] transition-colors"
+                              style={{ width: `${Math.max(4, cat.pct)}%` }}
+                            />
+                          </div>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
 
-              {/* Contact info */}
-              <div className="mt-3 space-y-1 text-xs text-slate-600">
-                <div className="flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="truncate">{wh.location || 'Localisation non définie'}</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="truncate">Responsable : {wh.manager || 'Non assigné'}</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="font-mono">{wh.phone || '-'}</span>
-                </div>
-              </div>
+              <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleJumpToStockWithFilter(wh.id);
+                  }}
+                  className="text-xs font-semibold text-amber-700 hover:text-amber-900 underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Consulter le stock →</span>
+                </button>
 
-              {/* Quantities & Value */}
-              <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  <span className="text-slate-500 block text-[11px]">Stock physique</span>
-                  <span className="font-mono font-bold text-base text-slate-900 tabular-nums">
-                    {totalPieces.toLocaleString('fr-FR')}
-                  </span>
-                  <span className="text-[10px] text-slate-400 block">
-                    {refWithStockCount} réf. en stock
-                  </span>
-                </div>
-
-                <div className="text-right">
-                  <span className="text-slate-500 block text-[11px]">Valeur d'achat</span>
-                  <span className="font-mono font-bold text-sm text-slate-900 tabular-nums">
-                    {formatFCFA(totalValue)}
-                  </span>
+                {rebalanceableCount > 0 && warehouses.length > 1 && (
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSelectedWarehouseId(wh.id);
-                      setInspectedWarehouseId(wh.id);
-                      if (onNavigateToStock) onNavigateToStock();
+                      handleJumpToStockWithFilter(wh.id, { status: 'REBALANCE' });
                     }}
-                    className="mt-1 text-[11px] font-semibold text-amber-700 hover:text-amber-800 underline inline-flex items-center gap-1 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#111111] bg-[#FFF9DF] hover:bg-[#FFCD11] border border-[#E5C130] px-2 py-1 transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    <span>Consulter le stock →</span>
+                    <ArrowLeftRight className="w-3 h-3" />
+                    <span>Rapatrier ({rebalanceableCount})</span>
                   </button>
-                </div>
+                )}
               </div>
             </div>
           );
@@ -785,38 +1539,106 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
           {/* Filters & View options row */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-
               <div className="flex items-center gap-1.5">
-                <Filter className="w-3.5 h-3.5 text-slate-400" />
+                <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <select
-                  value={selectedBrand}
-                  onChange={(e) => setSelectedBrand(e.target.value)}
-                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-none"
+                  value={selectedCategory}
+                  onChange={(e) => setSelectedCategory(e.target.value as 'ALL' | ArticleCategory)}
+                  aria-label="Filtrer par catégorie"
+                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-none max-w-[165px]"
                 >
-                  <option value="ALL">Toutes marques</option>
-                  {uniqueBrands.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
+                  <option value="ALL">Toutes catégories</option>
+                  {ALL_ARTICLE_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
                     </option>
                   ))}
                 </select>
               </div>
 
               <select
+                value={selectedBrand}
+                onChange={(e) => setSelectedBrand(e.target.value)}
+                aria-label="Filtrer par marque"
+                className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-none max-w-[140px]"
+              >
+                <option value="ALL">Toutes marques</option>
+                {uniqueBrands.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={selectedLocationFilter}
+                onChange={(e) => setSelectedLocationFilter(e.target.value)}
+                aria-label="Filtrer par emplacement"
+                className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-none max-w-[175px]"
+              >
+                <option value="ALL">Tous emplacements</option>
+                <option value="NO_LOCATION">Sans emplacement renseigné</option>
+                {uniqueLocations.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc}
+                  </option>
+                ))}
+              </select>
+
+              <select
                 value={stockStatusFilter}
-                onChange={(e) =>
-                  setStockStatusFilter(
-                    e.target.value as 'ALL' | 'IN_STOCK' | 'LOW' | 'OUT' | 'NO_PRICE'
-                  )
-                }
+                onChange={(e) => setStockStatusFilter(e.target.value as StockStatusFilterValue)}
+                aria-label="Filtrer par état de stock"
                 className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 focus:outline-none"
               >
                 <option value="ALL">Tous états de stock</option>
                 <option value="IN_STOCK">En stock (&gt; 0)</option>
                 <option value="LOW">Sous seuil minimum</option>
                 <option value="OUT">En rupture (0)</option>
+                {warehouses.length > 1 && (
+                  <option value="REBALANCE">
+                    À rapatrier ({rebalanceInfoByArticleId.size})
+                  </option>
+                )}
+                <option value="MULTI_SLOT">Multi-emplacements (Sachet / Paquet)</option>
+                <option value="DORMANT">Stock dormant (+60j sans vente)</option>
                 <option value="NO_PRICE">Prix de vente manquant (0 FCFA)</option>
               </select>
+
+              {(selectedCategory !== 'ALL' ||
+                selectedBrand !== 'ALL' ||
+                selectedLocationFilter !== 'ALL' ||
+                stockStatusFilter !== 'ALL' ||
+                stockSearchQuery.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory('ALL');
+                    setSelectedBrand('ALL');
+                    setSelectedLocationFilter('ALL');
+                    setStockStatusFilter('ALL');
+                    setStockSearchQuery('');
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-950 underline cursor-pointer whitespace-nowrap"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Réinitialiser</span>
+                </button>
+              )}
+
+              {warehouses.length > 1 &&
+                rebalanceInfoByArticleId.size > 0 &&
+                stockStatusFilter !== 'REBALANCE' && (
+                  <button
+                    type="button"
+                    onClick={() => setStockStatusFilter('REBALANCE')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#FFF9DF] hover:bg-[#FFCD11] text-[#111111] border border-[#E5C130] font-bold text-xs transition-colors cursor-pointer whitespace-nowrap"
+                    title="Afficher les pièces sous seuil ou en rupture disponibles dans un autre dépôt"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-[#7A5C00]" />
+                    <span>À rapatrier ({rebalanceInfoByArticleId.size})</span>
+                  </button>
+                )}
 
               {(() => {
                 const whId = inspectedWarehouseId === 'ALL' ? undefined : inspectedWarehouseId;
@@ -828,7 +1650,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsQuickPricingOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#FFCD11] hover:bg-[#E5B700] text-[#111111] border border-[#111111] font-bold text-xs transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#FFCD11] hover:bg-[#E5B700] text-[#111111] border border-[#111111] font-bold text-xs transition-colors cursor-pointer whitespace-nowrap"
                     title="Définir rapidement les prix de vente manquants"
                   >
                     <AlertTriangle className="w-3.5 h-3.5" />
@@ -841,7 +1663,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsPurgeBrandsConfirmOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg font-bold text-xs transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg font-bold text-xs transition-colors cursor-pointer whitespace-nowrap"
                   title={`Supprimer ${zeroStockBrandsSummary.brandCount} marque(s) avec un stock à 0 dans tous les dépôts`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -851,11 +1673,73 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {/* Menu Exports CSV (consolidé / détaillé par emplacement) & Étiquettes casier */}
+              <div className="relative" ref={exportMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowExportMenu((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-600" />
+                  <span>Exports &amp; Étiquettes</span>
+                  <ChevronDown className="w-3 h-3 text-slate-400" />
+                </button>
+                {showExportMenu && (
+                  <div className="absolute right-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-lg shadow-lg z-30 py-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExportMenu(false);
+                        handleExportStockCSV(false);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span>Export CSV consolidé (par marque)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExportMenu(false);
+                        handleExportStockCSV(true);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-800 font-semibold cursor-pointer"
+                    >
+                      <MapPin className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Export CSV par emplacement (Sachet / Paquet)</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExportMenu(false);
+                        setBinLabelsTargetArticles(
+                          selectedArticlesList.length > 0
+                            ? selectedArticlesList
+                            : filteredStockArticles
+                        );
+                        setIsBinLabelsOpen(true);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-amber-50 flex items-center gap-2 text-slate-900 font-semibold cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                      <span>
+                        Étiquettes casier A4 (
+                        {selectedArticlesList.length > 0
+                          ? `${selectedArticlesList.length} sél.`
+                          : `${filteredStockArticles.length} réf.`}
+                        )
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {/* Bouton activation / désactivation des photos produits */}
               <button
                 type="button"
                 onClick={toggleProductImages}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   showProductImages
                     ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
                     : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
@@ -949,6 +1833,117 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
               </select>
             </div>
           </div>
+
+          {/* Barre contextuelle d'actions groupées quand au moins 1 pièce est cochée */}
+          {selectedArticleIds.size > 0 && (
+            <div className="px-3.5 py-2.5 bg-[#111111] text-white flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-mono font-bold text-[#FFCD11]">
+                  {selectedArticleIds.size} sélectionnée{selectedArticleIds.size > 1 ? 's' : ''}
+                </span>
+                {selectedArticleIds.size < filteredStockArticles.length && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedArticleIds(new Set(filteredStockArticles.map((a) => a.id)))
+                    }
+                    className="text-slate-300 hover:text-white underline cursor-pointer text-[11px]"
+                  >
+                    Tout sélectionner ({filteredStockArticles.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedArticleIds(new Set())}
+                  className="text-slate-400 hover:text-white cursor-pointer text-[11px]"
+                >
+                  Effacer
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleQuickAddToReplenishment(selectedArticlesList)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#FFCD11] hover:bg-[#E5B700] text-[#111111] font-bold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  <span>+ Réappro</span>
+                </button>
+
+                {onOpenTransfer && warehouses.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleTriggerRebalanceTransfer(selectedArticlesList)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-[#FFCD11]" />
+                    <span>Transférer le lot</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setIsBulkLocationOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <MapPin className="w-3.5 h-3.5 text-[#FFCD11]" />
+                  <span>Assigner empl.</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBinLabelsTargetArticles(selectedArticlesList);
+                    setIsBinLabelsOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#FFCD11]" />
+                  <span>Étiquettes</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleExportStockCSV(true, selectedArticlesList)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>CSV</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Action rapide lot quand le filtre "À rapatrier" est actif */}
+          {stockStatusFilter === 'REBALANCE' &&
+            filteredStockArticles.length > 0 &&
+            onOpenTransfer && (
+              <div className="px-3.5 py-2 bg-[#FFF9DF] border border-[#E5C130] flex flex-wrap items-center justify-between gap-2 text-xs text-[#111111]">
+                <span>
+                  <strong className="font-mono">{filteredStockArticles.length}</strong> pièce
+                  {filteredStockArticles.length > 1 ? 's' : ''} en rupture ou sous seuil sont
+                  disponibles dans un autre dépôt.
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleQuickAddToReplenishment(filteredStockArticles)}
+                    className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-[#111111] font-bold text-[11px] cursor-pointer whitespace-nowrap"
+                  >
+                    Tout envoyer au Réappro
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTriggerRebalanceTransfer(filteredStockArticles)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#111111] hover:bg-[#2B2B2B] text-[#FFCD11] font-bold text-[11px] cursor-pointer whitespace-nowrap"
+                  >
+                    <ArrowLeftRight className="w-3 h-3" />
+                    <span>Préparer le transfert groupé</span>
+                  </button>
+                </div>
+              </div>
+            )}
         </div>
 
         {layoutMode === 'GRID' ? (
@@ -975,17 +1970,40 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                       ? allOffers.filter((o) => o.brand === selectedBrand)
                       : allOffers;
                   const offersToRender = displayedOffers.length > 0 ? displayedOffers : allOffers;
+                  const isSelected = selectedArticleIds.has(art.id);
+                  const rebalanceInfo = rebalanceInfoByArticleId.get(art.id);
+                  const activity = lastActivityByArticleId.get(art.id);
 
                   return (
                     <div
                       key={`grid-stock-${art.id}`}
                       onClick={() => setSelectedArticleDetail(art)}
-                      className="p-4 rounded-xl border border-slate-200 bg-white hover:border-slate-300 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between"
+                      className={`p-4 rounded-xl border bg-white hover:border-slate-300 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between ${
+                        isSelected
+                          ? 'border-[#111111] ring-1 ring-[#111111]/20 bg-[#FFFDF2]'
+                          : 'border-slate-200'
+                      }`}
                     >
                       <div>
-                        {/* Header: Référence en évidence + Stock Total */}
+                        {/* Header: Sélection + Référence + Stock Total */}
                         <div className="flex items-start justify-between gap-2 pb-1.5">
-                          <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleSelectArticle(art.id);
+                              }}
+                              className="mt-0.5 text-slate-400 hover:text-[#111111] cursor-pointer shrink-0"
+                              aria-label={`Sélectionner ${art.mainReference}`}
+                            >
+                              {isSelected ? (
+                                <CheckSquare className="w-4 h-4 text-[#111111]" />
+                              ) : (
+                                <Square className="w-4 h-4" />
+                              )}
+                            </button>
+
                             {showProductImages && (
                               <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
                                 {art.imageUrl ? (
@@ -1010,7 +2028,20 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                               >
                                 {art.designation}
                               </h4>
-                              <span className="text-[10px] text-slate-500">{art.category}</span>
+                              <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1 mt-0.5">
+                                <span>{art.category}</span>
+                                {activity?.lastSaleDate ? (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>Vente {formatDate(activity.lastSaleDate)}</span>
+                                  </>
+                                ) : activity?.lastInDate ? (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>Entrée {formatDate(activity.lastInDate)}</span>
+                                  </>
+                                ) : null}
+                              </div>
                             </div>
                           </div>
 
@@ -1032,6 +2063,25 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                             </span>
                           </div>
                         </div>
+
+                        {rebalanceInfo && onOpenTransfer && (
+                          <div
+                            className="mt-1.5 flex items-center justify-between gap-2 px-2 py-1 bg-[#FFF9DF] border border-[#E5C130] text-[10px]"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span className="text-[#7A5C00] truncate">
+                              Dispo {rebalanceInfo.donorQty} dans <strong>{rebalanceInfo.donorWhName}</strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleTriggerRebalanceTransfer([art])}
+                              className="inline-flex items-center gap-1 font-bold text-[#111111] hover:underline shrink-0 cursor-pointer"
+                            >
+                              <ArrowLeftRight className="w-3 h-3" />
+                              <span>Rapatrier</span>
+                            </button>
+                          </div>
+                        )}
 
                         {/* Détail par marque */}
                         <div className="mt-2.5 space-y-1.5">
@@ -1194,6 +2244,29 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                         </span>
 
                         <div className="flex items-center gap-1">
+                          {(isOut || isLow) && (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickAddToReplenishment([art])}
+                              className="px-1.5 py-1 text-[10px] font-bold text-[#7A5C00] bg-[#FFF9DF] hover:bg-[#FFCD11] border border-[#E5C130] rounded transition-colors cursor-pointer"
+                              title="Ajouter à la liste de réapprovisionnement"
+                            >
+                              + Réappro
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBinLabelsTargetArticles([art]);
+                              setIsBinLabelsOpen(true);
+                            }}
+                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                            title="Imprimer l'étiquette casier"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+
                           <button
                             type="button"
                             onClick={() =>
@@ -1258,6 +2331,25 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
           <table className="w-full table-fixed text-left text-xs">
             <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-500 uppercase tracking-wider font-semibold text-[10px]">
               <tr>
+                <th className="py-2.5 pl-3 pr-1 w-8">
+                  <button
+                    type="button"
+                    onClick={toggleSelectDisplayedPage}
+                    className="text-slate-400 hover:text-slate-900 cursor-pointer flex items-center justify-center"
+                    title={
+                      allDisplayedSelected
+                        ? 'Désélectionner la page'
+                        : 'Sélectionner toutes les lignes affichées'
+                    }
+                    aria-label="Sélectionner la page"
+                  >
+                    {allDisplayedSelected ? (
+                      <CheckSquare className="w-4 h-4 text-[#111111]" />
+                    ) : (
+                      <Square className="w-4 h-4" />
+                    )}
+                  </button>
+                </th>
                 <th className="py-2.5 px-2 w-[12%]">
                   <button
                     type="button"
@@ -1268,7 +2360,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                     {renderSortIcon('reference')}
                   </button>
                 </th>
-                <th className="py-2.5 px-2 w-[17%]">
+                <th className="py-2.5 px-2 w-[18%]">
                   <button
                     type="button"
                     onClick={() => handleToggleSort('designation')}
@@ -1308,7 +2400,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                     {renderSortIcon('location')}
                   </button>
                 </th>
-                <th className="hidden xl:table-cell py-2.5 px-2 w-[9%]">
+                <th className="hidden xl:table-cell py-2.5 px-2 w-[8%]">
                   <button
                     type="button"
                     onClick={() => handleToggleSort('invoiceNumber')}
@@ -1318,17 +2410,17 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                     {renderSortIcon('invoiceNumber')}
                   </button>
                 </th>
-                <th className="hidden md:table-cell py-2.5 px-2 text-right w-[10%]">
+                <th className="hidden md:table-cell py-2.5 px-2 text-right w-[9%]">
                   <button
                     type="button"
                     onClick={() => handleToggleSort('purchasePrice')}
                     className="inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 transition-colors cursor-pointer uppercase tracking-wider font-semibold"
                   >
-                    <span>P. Achat (AED)</span>
+                    <span>P. Achat</span>
                     {renderSortIcon('purchasePrice')}
                   </button>
                 </th>
-                <th className="py-2.5 px-2 text-right w-[10%]">
+                <th className="py-2.5 px-2 text-right w-[9%]">
                   <button
                     type="button"
                     onClick={() => handleToggleSort('salePrice')}
@@ -1338,7 +2430,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                     {renderSortIcon('salePrice')}
                   </button>
                 </th>
-                <th className="hidden sm:table-cell py-2.5 px-2 text-center w-[7%]">
+                <th className="hidden sm:table-cell py-2.5 px-2 text-center w-[6%]">
                   <button
                     type="button"
                     onClick={() => handleToggleSort('minStockThreshold')}
@@ -1354,7 +2446,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {displayedStockArticles.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                  <td colSpan={11} className="py-12 text-center text-slate-400">
                     Aucune référence trouvée pour ces critères de stock.
                   </td>
                 </tr>
@@ -1376,16 +2468,42 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                       : allOffers;
                   const offersToRender = displayedOffers.length > 0 ? displayedOffers : allOffers;
                   const activeOrder = getActiveOrderForArticle(art.id);
+                  const isSelected = selectedArticleIds.has(art.id);
+                  const rebalanceInfo = rebalanceInfoByArticleId.get(art.id);
+                  const activity = lastActivityByArticleId.get(art.id);
+                  const isDormant =
+                    totalQty > 0 && (!activity?.lastSaleTs || activity.lastSaleTs <= dormantCutoffTs);
 
                   return (
                     <tr
                       key={art.id}
-                      className="hover:bg-slate-50/80 transition-colors cursor-pointer"
+                      className={`transition-colors cursor-pointer ${
+                        isSelected ? 'bg-[#FFFDF2] hover:bg-[#FFF9DF]/70' : 'hover:bg-slate-50/80'
+                      }`}
                       onClick={() => setSelectedArticleDetail(art)}
                     >
+                      {/* 0. Sélection */}
+                      <td
+                        className="py-2.5 pl-3 pr-1 align-top"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleSelectArticle(art.id)}
+                          className="mt-0.5 text-slate-400 hover:text-[#111111] cursor-pointer flex items-center justify-center"
+                          aria-label={`Sélectionner ${art.mainReference}`}
+                        >
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 text-[#111111]" />
+                          ) : (
+                            <Square className="w-4 h-4" />
+                          )}
+                        </button>
+                      </td>
+
                       {/* 1. Référence */}
-                      <td className="py-2.5 px-3 align-top whitespace-nowrap">
-                        <div className="flex items-center gap-2.5">
+                      <td className="py-2.5 px-2 align-top whitespace-nowrap">
+                        <div className="flex items-center gap-2">
                           {showProductImages && (
                             <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
                               {art.imageUrl ? (
@@ -1399,10 +2517,12 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                               )}
                             </div>
                           )}
-                          <div>
-                            <div className="font-mono font-bold text-slate-900">{art.mainReference}</div>
+                          <div className="min-w-0">
+                            <div className="font-mono font-bold text-slate-900 truncate">
+                              {art.mainReference}
+                            </div>
                             {art.equivalentReferences.length > 0 && (
-                              <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                              <div className="text-[10px] text-slate-400 font-mono mt-0.5 truncate">
                                 Éq: {art.equivalentReferences.slice(0, 2).join(', ')}
                               </div>
                             )}
@@ -1419,10 +2539,55 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                         </div>
                       </td>
 
-                      {/* 2. Désignation */}
-                      <td className="py-2.5 px-3 align-top max-w-xs">
-                        <div className="font-semibold text-slate-900 line-clamp-1">{art.designation}</div>
-                        <div className="text-[11px] text-slate-500">{art.category}</div>
+                      {/* 2. Désignation & Activité */}
+                      <td className="py-2.5 px-2 align-top max-w-xs">
+                        <div className="font-semibold text-slate-900 line-clamp-1">
+                          {art.designation}
+                        </div>
+                        <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1 mt-0.5">
+                          <span className="truncate">{art.category}</span>
+                          {activity?.lastSaleDate ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="whitespace-nowrap">
+                                Vente {formatDate(activity.lastSaleDate)}
+                              </span>
+                            </>
+                          ) : activity?.lastInDate ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="whitespace-nowrap">
+                                Entrée {formatDate(activity.lastInDate)}
+                              </span>
+                            </>
+                          ) : null}
+                          {isDormant && stockStatusFilter === 'DORMANT' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-700 font-semibold whitespace-nowrap">
+                                Dormant +60j
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {rebalanceInfo && onOpenTransfer && (
+                          <div
+                            className="mt-1"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleTriggerRebalanceTransfer([art])}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-[#7A5C00] hover:text-[#111111] bg-[#FFF9DF] hover:bg-[#FFCD11] border border-[#E5C130] px-1.5 py-0.5 transition-colors cursor-pointer"
+                              title={`Transférer depuis ${rebalanceInfo.donorWhName} vers ${rebalanceInfo.targetWhName}`}
+                            >
+                              <ArrowLeftRight className="w-2.5 h-2.5 shrink-0" />
+                              <span className="truncate max-w-[165px]">
+                                Rapatrier ({rebalanceInfo.donorQty} · {rebalanceInfo.donorWhName})
+                              </span>
+                            </button>
+                          </div>
+                        )}
                       </td>
 
                       {/* 3. Marque */}
@@ -1711,6 +2876,29 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                                   icon: <ArrowUpRight className="w-3.5 h-3.5" />,
                                   tone: 'warning',
                                   onClick: () => onOpenStockOut(art.id),
+                                },
+                                {
+                                  label: rebalanceInfo
+                                    ? `Rapatrier depuis ${rebalanceInfo.donorWhName}`
+                                    : 'Transférer vers un autre dépôt',
+                                  icon: <ArrowLeftRight className="w-3.5 h-3.5" />,
+                                  tone: 'primary',
+                                  hidden: !onOpenTransfer || warehouses.length < 2,
+                                  onClick: () => handleTriggerRebalanceTransfer([art]),
+                                },
+                                {
+                                  label: 'Ajouter au réapprovisionnement',
+                                  icon: <ClipboardList className="w-3.5 h-3.5" />,
+                                  tone: 'warning',
+                                  onClick: () => handleQuickAddToReplenishment([art]),
+                                },
+                                {
+                                  label: 'Imprimer étiquette casier',
+                                  icon: <Printer className="w-3.5 h-3.5" />,
+                                  onClick: () => {
+                                    setBinLabelsTargetArticles([art]);
+                                    setIsBinLabelsOpen(true);
+                                  },
                                 },
                                 {
                                   label: 'Voir la fiche complète',
@@ -2086,6 +3274,28 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
         onClose={() => setIsQuickPricingOpen(false)}
         warehouseId={inspectedWarehouseId === 'ALL' ? undefined : inspectedWarehouseId}
         onSuccess={(message) => setDeleteFeedback({ type: 'success', message })}
+      />
+
+      <BinLabelsPrintModal
+        isOpen={isBinLabelsOpen}
+        articles={binLabelsTargetArticles || filteredStockArticles}
+        stocks={stocks}
+        warehouses={warehouses}
+        warehouseId={inspectedWarehouseId === 'ALL' ? undefined : inspectedWarehouseId}
+        companyName={companyInfo?.name}
+        onClose={() => {
+          setIsBinLabelsOpen(false);
+          setBinLabelsTargetArticles(null);
+        }}
+      />
+
+      <BulkLocationModal
+        isOpen={isBulkLocationOpen}
+        selectedArticles={selectedArticlesList}
+        warehouses={warehouses}
+        defaultWarehouseId={inspectedWarehouseId === 'ALL' ? warehouses[0]?.id : inspectedWarehouseId}
+        onClose={() => setIsBulkLocationOpen(false)}
+        onApply={handleBulkAssignLocation}
       />
 
       <ConfirmModal

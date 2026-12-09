@@ -33,7 +33,7 @@ import {
 } from './utils/customerLoyalty';
 import { StockInModal } from './components/movements/StockInModal';
 import { StockOutModal } from './components/movements/StockOutModal';
-import { StockTransferModal } from './components/movements/StockTransferModal';
+import { StockTransferModal, TransferPrefillPayload } from './components/movements/StockTransferModal';
 import { CreatePurchaseOrderModal } from './components/orders/CreatePurchaseOrderModal';
 import { NotificationToast, ToastMessage } from './components/common/NotificationToast';
 import {
@@ -122,6 +122,7 @@ function AppContent() {
   const [isTransferOpen, setIsTransferOpen] = useState(false);
   const [isPurchaseOrderOpen, setIsPurchaseOrderOpen] = useState(false);
   const [preselectedArticleId, setPreselectedArticleId] = useState<string | undefined>(undefined);
+  const [transferPrefill, setTransferPrefill] = useState<TransferPrefillPayload | null>(null);
   const [preselectedOrderArticleId, setPreselectedOrderArticleId] = useState<string | undefined>(undefined);
   const [preselectedOrderBrand, setPreselectedOrderBrand] = useState<string | undefined>(undefined);
   const [focusedPurchaseOrderId, setFocusedPurchaseOrderId] = useState<string | null>(null);
@@ -156,8 +157,9 @@ function AppContent() {
     setIsStockOutOpen(true);
   };
 
-  const handleOpenTransfer = (articleId?: string) => {
+  const handleOpenTransfer = (articleId?: string, prefill?: TransferPrefillPayload) => {
     setPreselectedArticleId(articleId);
+    setTransferPrefill(prefill || null);
     setIsTransferOpen(true);
   };
 
@@ -645,6 +647,7 @@ function AppContent() {
                 viewMode="stock"
                 onOpenStockIn={(artId) => handleOpenStockIn(artId)}
                 onOpenStockOut={(artId) => handleOpenStockOut(artId)}
+                onOpenTransfer={(prefill) => handleOpenTransfer(undefined, prefill)}
                 onNavigateToWarehouses={() => setActiveView('warehouse_management')}
                 onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
                 onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
@@ -657,6 +660,7 @@ function AppContent() {
                 viewMode="warehouses"
                 onOpenStockIn={(artId) => handleOpenStockIn(artId)}
                 onOpenStockOut={(artId) => handleOpenStockOut(artId)}
+                onOpenTransfer={(prefill) => handleOpenTransfer(undefined, prefill)}
                 onNavigateToStock={() => setActiveView('warehouses')}
                 onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
                 onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
@@ -718,9 +722,11 @@ function AppContent() {
       <StockTransferModal
         isOpen={isTransferOpen}
         preselectedArticleId={preselectedArticleId}
+        prefill={transferPrefill}
         onClose={() => {
           setIsTransferOpen(false);
           setPreselectedArticleId(undefined);
+          setTransferPrefill(null);
         }}
         onSuccess={(msg) => addToast('success', 'Transfert effectué', msg)}
       />
