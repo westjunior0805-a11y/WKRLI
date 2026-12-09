@@ -69,6 +69,64 @@ service cloud.firestore {
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300));
     }
 
+    function isValidPendingSale(data) {
+      return data.keys().hasAll([
+          'id',
+          'createdAt',
+          'customerType',
+          'selectedCustomerId',
+          'customerDisplayName',
+          'walkInName',
+          'walkInPhone',
+          'orderRef',
+          'saleNotes',
+          'globalDiscountMode',
+          'globalDiscountPercent',
+          'globalDiscountManual',
+          'items',
+          'subtotal',
+          'netTotal'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'createdAt',
+          'updatedAt',
+          'createdByUserId',
+          'createdByUserName',
+          'customerType',
+          'selectedCustomerId',
+          'customerDisplayName',
+          'walkInName',
+          'walkInPhone',
+          'orderRef',
+          'saleNotes',
+          'globalDiscountMode',
+          'globalDiscountPercent',
+          'globalDiscountManual',
+          'items',
+          'subtotal',
+          'netTotal'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('createdByUserId' in data) || (data.createdByUserId is string && data.createdByUserId.size() <= 128))
+        && (!('createdByUserName' in data) || (data.createdByUserName is string && data.createdByUserName.size() <= 120))
+        && data.customerType in ['REGISTERED', 'WALK_IN']
+        && data.selectedCustomerId is string && data.selectedCustomerId.size() <= 128
+        && data.customerDisplayName is string && data.customerDisplayName.size() <= 200
+        && data.walkInName is string && data.walkInName.size() <= 150
+        && data.walkInPhone is string && data.walkInPhone.size() <= 50
+        && data.orderRef is string && data.orderRef.size() <= 120
+        && data.saleNotes is string && data.saleNotes.size() <= 1000
+        && data.globalDiscountMode in ['PERCENT', 'MANUAL']
+        && data.globalDiscountPercent is number && data.globalDiscountPercent >= 0 && data.globalDiscountPercent <= 100
+        && data.globalDiscountManual is number && data.globalDiscountManual >= 0
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200
+        && data.subtotal is number && data.subtotal >= 0
+        && data.netTotal is number && data.netTotal >= 0;
+    }
+
     // Connection Health Check collection (used by testConnection())
     match /test/{testId} {
       allow read, write: if true;
@@ -181,6 +239,13 @@ service cloud.firestore {
       allow read, list: if true;
       allow create, update: if isValidId(itemId) && isValidReplenishmentQueueItem(incoming());
       allow delete: if isValidId(itemId);
+    }
+
+    // Real-time shared pending/held POS sale drafts
+    match /pendingSales/{draftId} {
+      allow read, list: if true;
+      allow create, update: if isValidId(draftId) && isValidPendingSale(incoming());
+      allow delete: if isValidId(draftId);
     }
   }
 }

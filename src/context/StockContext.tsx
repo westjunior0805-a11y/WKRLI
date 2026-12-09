@@ -39,6 +39,7 @@ import {
   QuoteStatus,
   CreateInventoryOptions,
   ReplenishmentQueueItem,
+  SavedSaleDraft,
   LoyaltyPolicyConfig,
 } from '../types';
 import {
@@ -123,10 +124,15 @@ import {
   saveReturnToFirebase,
   deleteReturnFromFirebase,
   saveCompanyInfoToFirebase,
+  saveSharedSettingsToFirebase,
+  savePendingSaleToFirebase,
+  saveMultiplePendingSalesToFirebase,
+  deletePendingSaleFromFirebase,
   saveReplenishmentQueueItemToFirebase,
   saveMultipleReplenishmentQueueItemsToFirebase,
   deleteReplenishmentQueueItemFromFirebase,
   deleteMultipleReplenishmentQueueItemsFromFirebase,
+  SnapshotSyncMeta,
 } from '../services/firebaseSync';
 import { idbSetItem, idbGetItem, idbGetAllItems, idbRemoveItem } from '../utils/indexedDbStorage';
 import {
@@ -137,6 +143,7 @@ import {
   signInWithEmail,
   signUpWithEmail,
   isAiStudioPreviewEnvironment,
+  isQuotaExceeded,
 } from '../firebase';
 
 interface RecordSaleParams {
@@ -242,6 +249,9 @@ interface StockContextType {
   supplierOrders: SupplierOrder[];
   quotes: Quote[];
   replenishmentQueue: ReplenishmentQueueItem[];
+  pendingSales: SavedSaleDraft[];
+  addPendingSale: (draft: SavedSaleDraft) => void;
+  deletePendingSale: (draftId: string) => void;
 
   // Stock getters
   getStockForArticleAndWarehouse: (articleId: string, warehouseId: string) => number;
@@ -1578,6 +1588,93 @@ const mergeStocks = (localStocks: WarehouseStock[], remoteStocks: WarehouseStock
   return Array.from(map.values());
 };
 
+const applyRemoteEntities = <
+  T extends { id: string; updatedAt?: string; date?: string; createdAt?: string }
+>(
+  localList: T[],
+  remoteClean: T[],
+  meta: SnapshotSyncMeta,
+  options?: { preserveLocalIfRemoteEmpty?: boolean }
+): T[] => {
+  const isAuthoritativeServerSnapshot =
+    !meta.fromCache && !meta.hasPendingWrites && !isQuotaExceeded();
+
+  if (!isAuthoritativeServerSnapshot) {
+    return remoteClean.length > 0 ? mergeEntities(localList, remoteClean) : localList;
+  }
+
+  if (remoteClean.length === 0) {
+    if (options?.preserveLocalIfRemoteEmpty) {
+      return localList;
+    }
+    return localList.length === 0 ? localList : [];
+  }
+
+  const dedupedRemote = sanitizeUniqueList(remoteClean);
+  if (dedupedRemote.length === localList.length) {
+    const localById = new Map<string, T>();
+    localList.forEach((item) => {
+      if (item?.id) localById.set(item.id, item);
+    });
+    let allIdentical = true;
+    const nextList = dedupedRemote.map((r) => {
+      const local = localById.get(r.id);
+      if (local && JSON.stringify(local) === JSON.stringify(r)) {
+        return local;
+      }
+      allIdentical = false;
+      return r;
+    });
+    if (allIdentical) return localList;
+    return nextList;
+  }
+
+  return dedupedRemote;
+};
+
+const applyRemoteStocks = (
+  localStocks: WarehouseStock[],
+  remoteClean: WarehouseStock[],
+  meta: SnapshotSyncMeta
+): WarehouseStock[] => {
+  const isAuthoritativeServerSnapshot =
+    !meta.fromCache && !meta.hasPendingWrites && !isQuotaExceeded();
+
+  if (!isAuthoritativeServerSnapshot) {
+    return remoteClean.length > 0 ? mergeStocks(localStocks, remoteClean) : localStocks;
+  }
+
+  const reconciledRemote = remoteClean
+    .filter((s) => s && s.articleId && s.warehouseId && !isLegacyDemoRecord(s, 'stocks'))
+    .map(reconcileWarehouseStock);
+
+  if (reconciledRemote.length === 0) {
+    return localStocks.length === 0 ? localStocks : [];
+  }
+
+  if (reconciledRemote.length === localStocks.length) {
+    const localMap = new Map<string, WarehouseStock>();
+    localStocks.forEach((s) => {
+      if (s && s.articleId && s.warehouseId) {
+        localMap.set(`${s.articleId}_${s.warehouseId}`, s);
+      }
+    });
+    let allIdentical = true;
+    const next = reconciledRemote.map((r) => {
+      const local = localMap.get(`${r.articleId}_${r.warehouseId}`);
+      if (local && JSON.stringify(local) === JSON.stringify(r)) {
+        return local;
+      }
+      allIdentical = false;
+      return r;
+    });
+    if (allIdentical) return localStocks;
+    return next;
+  }
+
+  return reconciledRemote;
+};
+
 const SESSION_ACTIVE_KEY = 'equipstock_v3_session_active';
 const REMEMBERED_SESSION_KEY = 'equipstock_v3_remembered_session';
 const REMEMBERED_SESSION_IDB_KEY = 'remembered_session_v1';
@@ -1889,6 +1986,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch (err) {
       console.warn('Could not persist boutiqueWarehouseId preference:', err);
     }
+    saveSharedSettingsToFirebase({ boutiqueWarehouseId: id }).catch(console.warn);
   }, []);
 
   const getBoutiqueMinThreshold = useCallback(
@@ -2064,17 +2162,97 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return saved ? sanitizeUniqueList(JSON.parse(saved)) : [];
   });
 
-  const [isStockFrozen, setIsStockFrozen] = useState<boolean>(() => {
+  const PENDING_SALES_STORAGE_KEY = 'equipstock_pos_saved_lists_v1';
+  const PENDING_SALES_MIGRATED_KEY = 'equipstock_pending_sales_migrated_v1';
+
+  const [pendingSales, setPendingSales] = useState<SavedSaleDraft[]>(() => {
+    try {
+      const raw = localStorage.getItem(PENDING_SALES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (d: any) => d && typeof d.id === 'string' && Array.isArray(d.items) && d.items.length > 0
+          );
+        }
+      }
+    } catch {
+      // Ignore parse error
+    }
+    return [];
+  });
+
+  const pendingSalesRef = useRef<SavedSaleDraft[]>(pendingSales);
+  useEffect(() => {
+    pendingSalesRef.current = pendingSales;
+  }, [pendingSales]);
+
+  const persistPendingSalesLocal = useCallback((list: SavedSaleDraft[]) => {
+    try {
+      localStorage.setItem(PENDING_SALES_STORAGE_KEY, JSON.stringify(list));
+    } catch (err) {
+      console.warn('Could not persist pending sales locally:', err);
+    }
+  }, []);
+
+  const addPendingSale = useCallback(
+    (draft: SavedSaleDraft) => {
+      const enriched: SavedSaleDraft = {
+        ...draft,
+        updatedAt: new Date().toISOString(),
+        createdByUserId: draft.createdByUserId || currentUser.id,
+        createdByUserName: draft.createdByUserName || currentUser.name,
+      };
+      setPendingSales((prev) => {
+        const next = [enriched, ...prev.filter((d) => d.id !== enriched.id)];
+        pendingSalesRef.current = next;
+        persistPendingSalesLocal(next);
+        return next;
+      });
+      savePendingSaleToFirebase(enriched).catch(console.warn);
+    },
+    [currentUser.id, currentUser.name, persistPendingSalesLocal]
+  );
+
+  const deletePendingSale = useCallback(
+    (draftId: string) => {
+      setPendingSales((prev) => {
+        const next = prev.filter((d) => d.id !== draftId);
+        pendingSalesRef.current = next;
+        persistPendingSalesLocal(next);
+        return next;
+      });
+      deletePendingSaleFromFirebase(draftId).catch(console.warn);
+    },
+    [persistPendingSalesLocal]
+  );
+
+  const [isStockFrozen, setIsStockFrozenState] = useState<boolean>(() => {
     return localStorage.getItem('equipstock_stock_frozen') === 'true';
   });
 
-  const toggleStockFreeze = () => {
-    setIsStockFrozen((prev) => {
+  const setIsStockFrozen = useCallback((frozen: boolean) => {
+    setIsStockFrozenState(frozen);
+    try {
+      localStorage.setItem('equipstock_stock_frozen', String(frozen));
+    } catch {
+      // Ignore storage error
+    }
+    saveSharedSettingsToFirebase({ isStockFrozen: frozen }).catch(console.warn);
+  }, []);
+
+  const toggleStockFreeze = useCallback(() => {
+    setIsStockFrozenState((prev) => {
       const next = !prev;
-      localStorage.setItem('equipstock_stock_frozen', String(next));
+      try {
+        localStorage.setItem('equipstock_stock_frozen', String(next));
+      } catch {
+        // Ignore storage error
+      }
+      saveSharedSettingsToFirebase({ isStockFrozen: next }).catch(console.warn);
       return next;
     });
-  };
+  }, []);
 
   // Debounced persistence to localStorage to prevent main-thread JSON.stringify freezes on large datasets
   useEffect(() => {
@@ -2424,64 +2602,58 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const cloudReturns = filterCloudItemsAfterPurge(cloudData.returns, 'returns', purgedMap, deletedMap);
       const cloudUsers = filterCloudItemsAfterPurge(cloudData.users, 'users', purgedMap, deletedMap);
 
-      if (cloudArticles.length > 0) {
-        setArticles((prev) => mergeEntities(prev, cloudArticles));
-      }
-      if (cloudWarehouses.length > 0) {
-        setWarehouses((prev) => mergeEntities(prev, cloudWarehouses));
-      }
-      if (cloudStocks.length > 0) {
-        setStocks((prev) => mergeStocks(prev, cloudStocks));
-      }
-      if (cloudMovements.length > 0) {
-        setMovements((prev) => mergeEntities(prev, cloudMovements));
-      }
-      if (cloudCustomers.length > 0) {
-        setCustomers((prev) => mergeEntities(prev, cloudCustomers));
-      }
-      if (cloudSales.length > 0) {
-        setSales((prev) => mergeEntities(prev, cloudSales));
-      }
-      if (cloudPayments.length > 0) {
-        setPayments((prev) => mergeEntities(prev, cloudPayments));
-      }
-      if (cloudCashSessions.length > 0) {
-        setCashSessions((prev) => mergeEntities(prev, cloudCashSessions));
-      }
-      if (cloudCashMovements.length > 0) {
-        setCashMovements((prev) => mergeEntities(prev, cloudCashMovements));
-      }
-      if (cloudInventories.length > 0) {
-        setInventories((prev) => mergeEntities(prev, cloudInventories));
-      }
-      if (cloudSuppliers.length > 0) {
-        setSuppliers((prev) => mergeEntities(prev, cloudSuppliers));
-      }
-      if (cloudSupplierOrders.length > 0) {
-        setSupplierOrders((prev) => mergeEntities(prev, cloudSupplierOrders));
-      }
-      if (cloudQuotes.length > 0) {
-        setQuotes((prev) => mergeEntities(prev, cloudQuotes));
-      }
-      if (cloudReturns.length > 0) {
-        setReturns((prev) => mergeEntities(prev, cloudReturns));
-      }
-      if (cloudUsers.length > 0) {
-        setUsers((prev) => mergeEntities(prev, cloudUsers));
-      }
+      const serverMeta: SnapshotSyncMeta = { fromCache: false, hasPendingWrites: false };
+      setArticles((prev) => applyRemoteEntities(prev, cloudArticles, serverMeta));
+      setWarehouses((prev) =>
+        applyRemoteEntities(prev, cloudWarehouses, serverMeta, { preserveLocalIfRemoteEmpty: true })
+      );
+      setStocks((prev) => applyRemoteStocks(prev, cloudStocks, serverMeta));
+      setMovements((prev) => applyRemoteEntities(prev, cloudMovements, serverMeta));
+      setCustomers((prev) => applyRemoteEntities(prev, cloudCustomers, serverMeta));
+      setSales((prev) => applyRemoteEntities(prev, cloudSales, serverMeta));
+      setPayments((prev) => applyRemoteEntities(prev, cloudPayments, serverMeta));
+      setCashSessions((prev) => applyRemoteEntities(prev, cloudCashSessions, serverMeta));
+      setCashMovements((prev) => applyRemoteEntities(prev, cloudCashMovements, serverMeta));
+      setInventories((prev) => applyRemoteEntities(prev, cloudInventories, serverMeta));
+      setSuppliers((prev) => applyRemoteEntities(prev, cloudSuppliers, serverMeta));
+      setSupplierOrders((prev) => applyRemoteEntities(prev, cloudSupplierOrders, serverMeta));
+      setQuotes((prev) => applyRemoteEntities(prev, cloudQuotes, serverMeta));
+      setReturns((prev) => applyRemoteEntities(prev, cloudReturns, serverMeta));
+      setUsers((prev) =>
+        applyRemoteEntities(prev, cloudUsers, serverMeta, { preserveLocalIfRemoteEmpty: true })
+      );
+
+      const validPendingSales = (cloudData.pendingSales || [])
+        .filter((d) => d && typeof d.id === 'string' && Array.isArray(d.items) && d.items.length > 0)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      setPendingSales(validPendingSales);
+      pendingSalesRef.current = validPendingSales;
+      persistPendingSalesLocal(validPendingSales);
+
       if (cloudData.companyInfoList && cloudData.companyInfoList.length > 0) {
-        const remoteInfo = cloudData.companyInfoList[0];
-        if (remoteInfo && remoteInfo.name) {
-          setCompanyInfo((prev) => {
-            const localTime = new Date(prev.updatedAt || 0).getTime();
-            const remoteTime = new Date(remoteInfo.updatedAt || 0).getTime();
-            if (remoteTime >= localTime || prev.name === DEFAULT_COMPANY_INFO.name) {
+        const remoteInfo =
+          cloudData.companyInfoList.find((c: any) => c?.id === 'main') ||
+          cloudData.companyInfoList[0];
+        if (remoteInfo) {
+          if (remoteInfo.name) {
+            setCompanyInfo((prev) => {
               const next = normalizeCompanyInfo({ ...prev, ...remoteInfo });
               safeSetLocalStorage('company_info', next);
               return next;
-            }
-            return normalizeCompanyInfo(prev);
-          });
+            });
+          }
+          if (typeof remoteInfo.isStockFrozen === 'boolean') {
+            setIsStockFrozenState(remoteInfo.isStockFrozen);
+            try {
+              localStorage.setItem('equipstock_stock_frozen', String(remoteInfo.isStockFrozen));
+            } catch {}
+          }
+          if (typeof remoteInfo.boutiqueWarehouseId === 'string' && remoteInfo.boutiqueWarehouseId) {
+            setBoutiqueWarehouseIdRaw(remoteInfo.boutiqueWarehouseId);
+            try {
+              localStorage.setItem('equipstock_boutique_warehouse_id', remoteInfo.boutiqueWarehouseId);
+            } catch {}
+          }
         }
       }
 
@@ -2591,136 +2763,114 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     bootHydrateAndSync();
 
     // Écouteurs temps réel Cloud Firestore (onSnapshot) :
-    // Toute opération enregistrée sur une machine apparaît instantanément sur toutes les autres machines connectées sans bloquer l'interface.
+    // Toute création, modification ou suppression enregistrée sur une machine apparaît instantanément sur toutes les autres machines connectées.
     const unsubs: Array<() => void> = [
-      subscribeToCollection<Article>('articles', (remoteItems) => {
+      subscribeToCollection<Article>('articles', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'articles', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setArticles((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setArticles((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<Warehouse>('warehouses', (remoteItems) => {
+      subscribeToCollection<Warehouse>('warehouses', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'warehouses', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setWarehouses((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setWarehouses((prev) =>
+          applyRemoteEntities(prev, clean, meta, { preserveLocalIfRemoteEmpty: true })
+        );
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<WarehouseStock>('stocks', (remoteItems) => {
+      subscribeToCollection<WarehouseStock>('stocks', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'stocks', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setStocks((prev) => mergeStocks(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setStocks((prev) => applyRemoteStocks(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<StockMovement>('movements', (remoteItems) => {
+      subscribeToCollection<StockMovement>('movements', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'movements', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setMovements((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setMovements((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<Customer>('customers', (remoteItems) => {
+      subscribeToCollection<Customer>('customers', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'customers', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setCustomers((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setCustomers((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<Sale>('sales', (remoteItems) => {
+      subscribeToCollection<Sale>('sales', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'sales', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setSales((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setSales((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<PaymentRecord>('payments', (remoteItems) => {
+      subscribeToCollection<PaymentRecord>('payments', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'payments', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setPayments((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setPayments((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<CashSession>('cashSessions', (remoteItems) => {
+      subscribeToCollection<CashSession>('cashSessions', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'cashSessions', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setCashSessions((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setCashSessions((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<CashMovement>('cashMovements', (remoteItems) => {
+      subscribeToCollection<CashMovement>('cashMovements', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'cashMovements', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setCashMovements((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setCashMovements((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<InventorySession>('inventories', (remoteItems) => {
+      subscribeToCollection<InventorySession>('inventories', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'inventories', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setInventories((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setInventories((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<Supplier>('suppliers', (remoteItems) => {
+      subscribeToCollection<Supplier>('suppliers', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'suppliers', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setSuppliers((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setSuppliers((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<SupplierOrder>('supplierOrders', (remoteItems) => {
+      subscribeToCollection<SupplierOrder>('supplierOrders', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'supplierOrders', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setSupplierOrders((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setSupplierOrders((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<Quote>('quotes', (remoteItems) => {
+      subscribeToCollection<Quote>('quotes', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'quotes', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setQuotes((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setQuotes((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<SaleReturn>('returns', (remoteItems) => {
+      subscribeToCollection<SaleReturn>('returns', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'returns', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setReturns((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setReturns((prev) => applyRemoteEntities(prev, clean, meta));
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<UserProfile>('users', (remoteItems) => {
+      subscribeToCollection<UserProfile>('users', (remoteItems, meta) => {
         if (!isMounted) return;
         const clean = filterCloudItemsAfterPurge(remoteItems, 'users', getPurgedTimestamps(), getDeletedIdsMap());
-        if (clean.length > 0) {
-          setUsers((prev) => mergeEntities(prev, clean));
-          markCloudSyncedThrottled();
-        }
+        setUsers((prev) =>
+          applyRemoteEntities(prev, clean, meta, { preserveLocalIfRemoteEmpty: true })
+        );
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<CompanyInfo>('companyInfo', (remoteItems) => {
+      subscribeToCollection<CompanyInfo>('companyInfo', (remoteItems, meta) => {
         if (!isMounted || !remoteItems || remoteItems.length === 0) return;
-        const remoteInfo = remoteItems[0];
-        if (remoteInfo && remoteInfo.name) {
+        const remoteInfo =
+          remoteItems.find((item: any) => item?.id === 'main') || remoteItems[0];
+        if (!remoteInfo) return;
+        const isAuthoritative = !meta.fromCache && !meta.hasPendingWrites && !isQuotaExceeded();
+
+        if (remoteInfo.name) {
           setCompanyInfo((prev) => {
             const localTime = new Date(prev.updatedAt || 0).getTime();
             const remoteTime = new Date(remoteInfo.updatedAt || 0).getTime();
-            if (remoteTime >= localTime || prev.name === DEFAULT_COMPANY_INFO.name) {
+            if (isAuthoritative || remoteTime >= localTime || prev.name === DEFAULT_COMPANY_INFO.name) {
               const next = normalizeCompanyInfo({ ...prev, ...remoteInfo });
               safeSetLocalStorage('company_info', next);
               return next;
@@ -2728,8 +2878,23 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             return prev;
           });
         }
+
+        if (typeof remoteInfo.isStockFrozen === 'boolean') {
+          setIsStockFrozenState(remoteInfo.isStockFrozen);
+          try {
+            localStorage.setItem('equipstock_stock_frozen', String(remoteInfo.isStockFrozen));
+          } catch {}
+        }
+
+        if (typeof remoteInfo.boutiqueWarehouseId === 'string' && remoteInfo.boutiqueWarehouseId) {
+          setBoutiqueWarehouseIdRaw(remoteInfo.boutiqueWarehouseId);
+          try {
+            localStorage.setItem('equipstock_boutique_warehouse_id', remoteInfo.boutiqueWarehouseId);
+          } catch {}
+        }
+        markCloudSyncedThrottled();
       }),
-      subscribeToCollection<ReplenishmentQueueItem>('replenishmentQueue', (remoteItems) => {
+      subscribeToCollection<ReplenishmentQueueItem>('replenishmentQueue', (remoteItems, meta) => {
         if (!isMounted) return;
         const validRemote = (remoteItems || [])
           .filter(
@@ -2744,10 +2909,76 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .sort((a, b) =>
             (b.updatedAt || b.addedAt || '').localeCompare(a.updatedAt || a.addedAt || '')
           );
-        setReplenishmentQueue(validRemote);
-        replenishmentQueueRef.current = validRemote;
-        safeSetLocalStorage('replenishment_queue', validRemote);
-        markCloudSyncedThrottled();
+        const isAuthoritative = !meta.fromCache && !meta.hasPendingWrites && !isQuotaExceeded();
+        if (isAuthoritative || validRemote.length > 0) {
+          setReplenishmentQueue(validRemote);
+          replenishmentQueueRef.current = validRemote;
+          safeSetLocalStorage('replenishment_queue', validRemote);
+          markCloudSyncedThrottled();
+        }
+      }),
+      subscribeToCollection<SavedSaleDraft>('pendingSales', (remoteItems, meta) => {
+        if (!isMounted) return;
+        const validRemote = (remoteItems || [])
+          .filter(
+            (d) => d && typeof d.id === 'string' && Array.isArray(d.items) && d.items.length > 0
+          )
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+        const isAuthoritative = !meta.fromCache && !meta.hasPendingWrites && !isQuotaExceeded();
+
+        // Migration unique automatique : envoie vers Firestore les ventes en attente locales créées avant la synchro Cloud
+        if (isAuthoritative) {
+          let alreadyMigrated = false;
+          try {
+            alreadyMigrated = localStorage.getItem(PENDING_SALES_MIGRATED_KEY) === 'true';
+          } catch {
+            alreadyMigrated = true;
+          }
+          if (!alreadyMigrated) {
+            try {
+              localStorage.setItem(PENDING_SALES_MIGRATED_KEY, 'true');
+            } catch {}
+            const remoteIds = new Set(validRemote.map((d) => d.id));
+            const localOnly = (pendingSalesRef.current || []).filter(
+              (d) =>
+                d &&
+                typeof d.id === 'string' &&
+                Array.isArray(d.items) &&
+                d.items.length > 0 &&
+                !remoteIds.has(d.id)
+            );
+            if (localOnly.length > 0) {
+              saveMultiplePendingSalesToFirebase(localOnly).catch(console.warn);
+              const merged = [...localOnly, ...validRemote].sort((a, b) =>
+                (b.createdAt || '').localeCompare(a.createdAt || '')
+              );
+              setPendingSales(merged);
+              pendingSalesRef.current = merged;
+              persistPendingSalesLocal(merged);
+              markCloudSyncedThrottled();
+              return;
+            }
+          }
+
+          setPendingSales(validRemote);
+          pendingSalesRef.current = validRemote;
+          persistPendingSalesLocal(validRemote);
+          markCloudSyncedThrottled();
+          return;
+        }
+
+        if (validRemote.length > 0) {
+          setPendingSales((prev) => {
+            const merged = mergeEntities(prev, validRemote).sort((a, b) =>
+              (b.createdAt || '').localeCompare(a.createdAt || '')
+            );
+            pendingSalesRef.current = merged;
+            persistPendingSalesLocal(merged);
+            return merged;
+          });
+          markCloudSyncedThrottled();
+        }
       }),
     ];
 
@@ -12757,6 +12988,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setSuppliers([]);
     setSupplierOrders([]);
     setQuotes([]);
+    setPendingSales([]);
+    pendingSalesRef.current = [];
+    persistPendingSalesLocal([]);
     setSelectedWarehouseId(null);
 
     const nextWh = options?.keepWarehouses && warehouses.length > 0
@@ -13174,6 +13408,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setQuotes(clean);
       safeSetLocalStorage('quotes', clean);
     }
+    if (cloudData.pendingSales && Array.isArray(cloudData.pendingSales)) {
+      const clean = cloudData.pendingSales.filter(
+        (d: any) => d && typeof d.id === 'string' && Array.isArray(d.items) && d.items.length > 0
+      );
+      setPendingSales(clean);
+      pendingSalesRef.current = clean;
+      persistPendingSalesLocal(clean);
+    }
   };
 
   const restoreDatabaseJson = (
@@ -13424,12 +13666,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     // Restauration des Ventes mises en attente au guichet (savedDrafts)
     let draftsRestored = 0;
+    let restoredPendingSales: SavedSaleDraft[] = pendingSalesRef.current;
     if (Array.isArray(backupData.savedDrafts) && typeof window !== 'undefined') {
       try {
         let nextDrafts = backupData.savedDrafts;
         if (mode === 'MERGE') {
-          const existingRaw = localStorage.getItem('equipstock_pos_saved_lists_v1');
-          const existingDrafts = existingRaw ? JSON.parse(existingRaw) : [];
+          const existingDrafts = pendingSalesRef.current || [];
           if (Array.isArray(existingDrafts) && existingDrafts.length > 0) {
             const draftMap = new Map<string, any>();
             existingDrafts.forEach((d: any) => {
@@ -13441,7 +13683,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             nextDrafts = Array.from(draftMap.values());
           }
         }
-        localStorage.setItem('equipstock_pos_saved_lists_v1', JSON.stringify(nextDrafts));
+        restoredPendingSales = nextDrafts;
+        setPendingSales(nextDrafts);
+        pendingSalesRef.current = nextDrafts;
+        persistPendingSalesLocal(nextDrafts);
         window.dispatchEvent(new CustomEvent('equipstock-saved-drafts-updated'));
         draftsRestored = nextDrafts.length;
       } catch (err) {
@@ -13532,6 +13777,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         supplierOrders: nextSupplierOrders,
         quotes: nextQuotes,
         returns: nextReturns,
+        pendingSales: restoredPendingSales,
         companyInfo: effectiveCompanyInfo,
       }).catch(console.warn);
     }
@@ -13851,6 +14097,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateReplenishmentQueueItem,
         removeFromReplenishmentQueue,
         clearReplenishmentQueueForTarget,
+        pendingSales,
+        addPendingSale,
+        deletePendingSale,
         auditStockDiscrepancies,
         applyStockAuditCorrections,
         createArticle,

@@ -35,7 +35,13 @@ import {
   CompanyInfo,
   UserProfile,
   ReplenishmentQueueItem,
+  SavedSaleDraft,
 } from '../types';
+
+export interface SnapshotSyncMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
 
 export { testFirestoreConnection };
 
@@ -83,7 +89,8 @@ async function commitBatchedItems<T>(
 ): Promise<void> {
   if (!db || !isFirebaseSyncAllowed() || !items || items.length === 0) return;
   if (!options?.ignoreQuotaSkip && isQuotaExceeded()) return;
-  const shouldReplace = Boolean(options?.replaceDoc) || collectionName === 'stocks';
+  const shouldReplace =
+    options?.replaceDoc !== undefined ? Boolean(options.replaceDoc) : true;
   const CHUNK_SIZE = 400;
   for (let i = 0; i < items.length; i += CHUNK_SIZE) {
     const chunk = items.slice(i, i + CHUNK_SIZE);
@@ -118,6 +125,7 @@ export async function uploadAllToFirebase(data: {
   supplierOrders: SupplierOrder[];
   quotes: Quote[];
   returns?: SaleReturn[];
+  pendingSales?: SavedSaleDraft[];
   companyInfo?: CompanyInfo;
 }): Promise<FirebaseSyncStats> {
   if (!isFirebaseSyncAllowed()) {
@@ -142,6 +150,16 @@ export async function uploadAllToFirebase(data: {
       commitBatchedItems('quotes', data.quotes, (q) => q.id, { ignoreQuotaSkip: true }),
       ...(Array.isArray(data.returns)
         ? [commitBatchedItems('returns', data.returns, (r) => r.id, { ignoreQuotaSkip: true })]
+        : []),
+      ...(Array.isArray(data.pendingSales) && data.pendingSales.length > 0
+        ? [
+            commitBatchedItems(
+              'pendingSales',
+              data.pendingSales.map(sanitizePendingSaleForFirestore),
+              (d) => d.id,
+              { ignoreQuotaSkip: true, replaceDoc: true }
+            ),
+          ]
         : []),
       ...(data.companyInfo
         ? [saveCompanyInfoToFirebase(data.companyInfo)]
@@ -179,7 +197,7 @@ export async function saveArticleToFirebase(art: Article): Promise<void> {
   if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !art?.id) return;
   try {
     const safeId = art.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'articles', safeId), cleanForFirestore(art), { merge: true });
+    await setDoc(doc(db, 'articles', safeId), cleanForFirestore(art));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `articles/${art.id}`);
   }
@@ -268,7 +286,7 @@ export async function saveMovementToFirebase(mvt: StockMovement): Promise<void> 
   if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !mvt?.id) return;
   try {
     const safeId = mvt.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'movements', safeId), cleanForFirestore(mvt), { merge: true });
+    await setDoc(doc(db, 'movements', safeId), cleanForFirestore(mvt));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `movements/${mvt.id}`);
   }
@@ -287,7 +305,7 @@ export async function saveWarehouseToFirebase(wh: Warehouse): Promise<void> {
   if (!db || !isFirebaseSyncAllowed() || !wh?.id) return;
   try {
     const safeId = wh.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'warehouses', safeId), cleanForFirestore(wh), { merge: true });
+    await setDoc(doc(db, 'warehouses', safeId), cleanForFirestore(wh));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `warehouses/${wh.id}`);
   }
@@ -307,7 +325,7 @@ export async function saveCustomerToFirebase(cust: Customer): Promise<void> {
   if (!db || !isFirebaseSyncAllowed() || !cust?.id) return;
   try {
     const safeId = cust.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'customers', safeId), cleanForFirestore(cust), { merge: true });
+    await setDoc(doc(db, 'customers', safeId), cleanForFirestore(cust));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `customers/${cust.id}`);
   }
@@ -336,7 +354,7 @@ export async function saveSaleToFirebase(sale: Sale): Promise<void> {
   if (!db || !isFirebaseSyncAllowed() || !sale?.id) return;
   try {
     const safeId = sale.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'sales', safeId), cleanForFirestore(sale), { merge: true });
+    await setDoc(doc(db, 'sales', safeId), cleanForFirestore(sale));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `sales/${sale.id}`);
   }
@@ -356,7 +374,7 @@ export async function savePaymentToFirebase(pay: PaymentRecord): Promise<void> {
   if (!db || !isFirebaseSyncAllowed() || !pay?.id) return;
   try {
     const safeId = pay.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'payments', safeId), cleanForFirestore(pay), { merge: true });
+    await setDoc(doc(db, 'payments', safeId), cleanForFirestore(pay));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `payments/${pay.id}`);
   }
@@ -385,7 +403,7 @@ export async function saveCashSessionToFirebase(cs: CashSession): Promise<void> 
   if (!db || !isFirebaseSyncAllowed() || !cs?.id) return;
   try {
     const safeId = cs.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'cashSessions', safeId), cleanForFirestore(cs), { merge: true });
+    await setDoc(doc(db, 'cashSessions', safeId), cleanForFirestore(cs));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `cashSessions/${cs.id}`);
   }
@@ -395,7 +413,7 @@ export async function saveCashMovementToFirebase(cm: CashMovement): Promise<void
   if (!db || !isFirebaseSyncAllowed() || !cm?.id) return;
   try {
     const safeId = cm.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'cashMovements', safeId), cleanForFirestore(cm), { merge: true });
+    await setDoc(doc(db, 'cashMovements', safeId), cleanForFirestore(cm));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `cashMovements/${cm.id}`);
   }
@@ -424,7 +442,7 @@ export async function saveSupplierToFirebase(supp: Supplier): Promise<void> {
   if (!db || !isFirebaseSyncAllowed() || !supp?.id) return;
   try {
     const safeId = supp.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'suppliers', safeId), cleanForFirestore(supp), { merge: true });
+    await setDoc(doc(db, 'suppliers', safeId), cleanForFirestore(supp));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `suppliers/${supp.id}`);
   }
@@ -444,7 +462,7 @@ export async function saveSupplierOrderToFirebase(po: SupplierOrder): Promise<vo
   if (!db || !isFirebaseSyncAllowed() || !po?.id) return;
   try {
     const safeId = po.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'supplierOrders', safeId), cleanForFirestore(po), { merge: true });
+    await setDoc(doc(db, 'supplierOrders', safeId), cleanForFirestore(po));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `supplierOrders/${po.id}`);
   }
@@ -464,7 +482,7 @@ export async function saveQuoteToFirebase(quote: Quote): Promise<void> {
   if (!db || !isFirebaseSyncAllowed() || !quote?.id) return;
   try {
     const safeId = quote.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'quotes', safeId), cleanForFirestore(quote), { merge: true });
+    await setDoc(doc(db, 'quotes', safeId), cleanForFirestore(quote));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `quotes/${quote.id}`);
   }
@@ -484,7 +502,7 @@ export async function saveInventoryToFirebase(inv: InventorySession): Promise<vo
   if (!db || !isFirebaseSyncAllowed() || !inv?.id) return;
   try {
     const safeId = inv.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'inventories', safeId), cleanForFirestore(inv), { merge: true });
+    await setDoc(doc(db, 'inventories', safeId), cleanForFirestore(inv));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `inventories/${inv.id}`);
   }
@@ -504,7 +522,7 @@ export async function saveReturnToFirebase(ret: SaleReturn): Promise<void> {
   if (!db || !isFirebaseSyncAllowed() || !ret?.id) return;
   try {
     const safeId = ret.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'returns', safeId), cleanForFirestore(ret), { merge: true });
+    await setDoc(doc(db, 'returns', safeId), cleanForFirestore(ret));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `returns/${ret.id}`);
   }
@@ -530,6 +548,96 @@ export async function saveCompanyInfoToFirebase(info: CompanyInfo): Promise<void
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'companyInfo/main');
+  }
+}
+
+export async function saveSharedSettingsToFirebase(partial: {
+  isStockFrozen?: boolean;
+  boutiqueWarehouseId?: string;
+}): Promise<void> {
+  if (!db || !isFirebaseSyncAllowed()) return;
+  try {
+    await setDoc(
+      doc(db, 'companyInfo', 'main'),
+      cleanForFirestore({
+        ...partial,
+        id: 'main',
+        updatedAt: new Date().toISOString(),
+      }),
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'companyInfo/main');
+  }
+}
+
+export function sanitizePendingSaleForFirestore(draft: SavedSaleDraft): SavedSaleDraft {
+  const safeId = String(draft.id || `ATT-${Date.now().toString().slice(-6)}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 120);
+  const sanitized: SavedSaleDraft = {
+    id: safeId,
+    createdAt: String(draft.createdAt || new Date().toISOString()).slice(0, 64),
+    customerType: draft.customerType === 'REGISTERED' ? 'REGISTERED' : 'WALK_IN',
+    selectedCustomerId: String(draft.selectedCustomerId || '').slice(0, 128),
+    customerDisplayName: String(draft.customerDisplayName || 'Client Comptoir').slice(0, 200),
+    walkInName: String(draft.walkInName || '').slice(0, 150),
+    walkInPhone: String(draft.walkInPhone || '').slice(0, 50),
+    orderRef: String(draft.orderRef || '').slice(0, 120),
+    saleNotes: String(draft.saleNotes || '').slice(0, 1000),
+    globalDiscountMode: draft.globalDiscountMode === 'MANUAL' ? 'MANUAL' : 'PERCENT',
+    globalDiscountPercent: Math.min(100, Math.max(0, Number(draft.globalDiscountPercent) || 0)),
+    globalDiscountManual: Math.max(0, Number(draft.globalDiscountManual) || 0),
+    items: (Array.isArray(draft.items) ? draft.items : [])
+      .slice(0, 200)
+      .map((item) => cleanForFirestore(item)),
+    subtotal: Math.max(0, Number(draft.subtotal) || 0),
+    netTotal: Math.max(0, Number(draft.netTotal) || 0),
+  };
+  if (draft.updatedAt) {
+    sanitized.updatedAt = String(draft.updatedAt).slice(0, 64);
+  }
+  if (draft.createdByUserId) {
+    sanitized.createdByUserId = String(draft.createdByUserId).slice(0, 128);
+  }
+  if (draft.createdByUserName) {
+    sanitized.createdByUserName = String(draft.createdByUserName).slice(0, 120);
+  }
+  return cleanForFirestore(sanitized);
+}
+
+export async function savePendingSaleToFirebase(draft: SavedSaleDraft): Promise<void> {
+  if (!db || !isFirebaseSyncAllowed() || !draft?.id || !Array.isArray(draft.items) || draft.items.length === 0) {
+    return;
+  }
+  try {
+    const sanitized = sanitizePendingSaleForFirestore(draft);
+    await setDoc(doc(db, 'pendingSales', sanitized.id), sanitized);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `pendingSales/${draft.id}`);
+  }
+}
+
+export async function saveMultiplePendingSalesToFirebase(drafts: SavedSaleDraft[]): Promise<void> {
+  if (!db || !isFirebaseSyncAllowed() || !drafts || drafts.length === 0) return;
+  const valid = drafts
+    .filter((d) => d && d.id && Array.isArray(d.items) && d.items.length > 0)
+    .map(sanitizePendingSaleForFirestore);
+  if (valid.length === 0) return;
+  try {
+    await commitBatchedItems('pendingSales', valid, (d) => d.id, { replaceDoc: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'pendingSales/batch');
+  }
+}
+
+export async function deletePendingSaleFromFirebase(draftId: string): Promise<void> {
+  if (!db || !isFirebaseSyncAllowed() || !draftId) return;
+  try {
+    const safeId = draftId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+    await deleteDoc(doc(db, 'pendingSales', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `pendingSales/${draftId}`);
   }
 }
 
@@ -597,7 +705,7 @@ export async function deleteMultipleReplenishmentQueueItemsFromFirebase(
 
 export function subscribeToCollection<T>(
   collectionName: string,
-  onData: (items: T[]) => void,
+  onData: (items: T[], meta: SnapshotSyncMeta) => void,
   onError?: (err: any) => void
 ): () => void {
   if (!db || !isFirebaseSyncAllowed()) return () => {};
@@ -606,7 +714,10 @@ export function subscribeToCollection<T>(
       collection(db, collectionName),
       (snap) => {
         const list = snap.docs.map((d) => d.data() as T);
-        onData(list);
+        onData(list, {
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+        });
       },
       (err) => {
         handleFirestoreError(err, OperationType.LIST, collectionName);
@@ -661,6 +772,7 @@ export async function downloadAllFromFirebase() {
       supplierOrders: [] as SupplierOrder[],
       quotes: [] as Quote[],
       returns: [] as SaleReturn[],
+      pendingSales: [] as SavedSaleDraft[],
       companyInfoList: [] as CompanyInfo[],
       users: [] as UserProfile[],
     };
@@ -681,6 +793,7 @@ export async function downloadAllFromFirebase() {
     supplierOrders,
     quotes,
     returns,
+    pendingSales,
     companyInfoList,
     users,
   ] = await Promise.all([
@@ -698,6 +811,7 @@ export async function downloadAllFromFirebase() {
     fetchCollectionSafely<SupplierOrder>('supplierOrders', 20000, { rethrowQuotaError: true }),
     fetchCollectionSafely<Quote>('quotes', 20000, { rethrowQuotaError: true }),
     fetchCollectionSafely<SaleReturn>('returns', 20000, { rethrowQuotaError: true }),
+    fetchCollectionSafely<SavedSaleDraft>('pendingSales', 20000, { rethrowQuotaError: true }),
     fetchCollectionSafely<CompanyInfo>('companyInfo', 20000, { rethrowQuotaError: true }),
     fetchCollectionSafely<UserProfile>('users', 20000, { rethrowQuotaError: true }),
   ]);
@@ -717,6 +831,7 @@ export async function downloadAllFromFirebase() {
     supplierOrders,
     quotes,
     returns,
+    pendingSales,
     companyInfoList,
     users,
   };
@@ -768,6 +883,7 @@ export async function wipeAllFromFirebase(options?: {
       'quotes',
       'returns',
       'replenishmentQueue',
+      'pendingSales',
     ];
     if (!options?.keepWarehouses) cols.push('warehouses');
 
@@ -782,7 +898,7 @@ export async function saveUserToFirebase(user: UserProfile): Promise<boolean> {
   if (!db || !isFirebaseSyncAllowed() || !user?.id) return false;
   try {
     const safeId = user.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'users', safeId), cleanForFirestore(user), { merge: true });
+    await setDoc(doc(db, 'users', safeId), cleanForFirestore(user));
     return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${user.id}`);

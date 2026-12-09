@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useDeferredValue, useEffect, useCallback, useRef } from 'react';
 import { useStock } from '../../context/StockContext';
-import { Article, ArticleBrandOffer, PaymentMethod, Quote, Sale } from '../../types';
+import { Article, ArticleBrandOffer, PaymentMethod, Quote, Sale, SavedSaleDraft } from '../../types';
 import { formatFCFA, formatDateTime, formatDate } from '../../utils/formatters';
 import {
   formatSalePriceRange,
@@ -134,39 +134,6 @@ interface TenderEntry {
   notes?: string;
 }
 
-interface SavedSaleDraft {
-  id: string;
-  createdAt: string;
-  customerType: 'REGISTERED' | 'WALK_IN';
-  selectedCustomerId: string;
-  customerDisplayName: string;
-  walkInName: string;
-  walkInPhone: string;
-  orderRef: string;
-  saleNotes: string;
-  globalDiscountMode: 'PERCENT' | 'MANUAL';
-  globalDiscountPercent: number;
-  globalDiscountManual: number;
-  items: Array<{
-    articleId: string;
-    quantity: number;
-    unitPrice: number;
-    catalogPrice: number;
-    discountPercent: number;
-    discountAmount: number;
-    isPriceOverridden: boolean;
-    overriddenReason?: string;
-    selectedBrandOfferId?: string;
-    sourceWarehouseId?: string;
-    sourceWarehouseName?: string;
-    sourceLocation?: string;
-  }>;
-  subtotal: number;
-  netTotal: number;
-}
-
-const SAVED_DRAFTS_STORAGE_KEY = 'equipstock_pos_saved_lists_v1';
-
 interface NewSaleViewProps {
   onOpenStockIn?: (articleId: string) => void;
   onOpenStockOut?: (articleId: string) => void;
@@ -207,6 +174,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     showProductImages,
     isStockFrozen,
     toggleStockFreeze,
+    pendingSales: savedDrafts,
+    addPendingSale,
+    deletePendingSale,
   } = useStock();
 
   const heroSearchInputRef = useRef<HTMLInputElement>(null);
@@ -289,15 +259,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
   const [globalDiscountManual, setGlobalDiscountManual] = useState<number>(0);
   const [showExtraInvoiceOptions, setShowExtraInvoiceOptions] = useState<boolean>(false);
 
-  // Saved Sale Lists (without stock impact)
-  const [savedDrafts, setSavedDrafts] = useState<SavedSaleDraft[]>(() => {
-    try {
-      const raw = localStorage.getItem(SAVED_DRAFTS_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Saved Sale Lists (real-time synced across devices via StockContext / Firestore)
   const [isSavedDraftsModalOpen, setIsSavedDraftsModalOpen] = useState(false);
   const [draftToDeleteId, setDraftToDeleteId] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
@@ -306,29 +268,6 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     title: string;
     ref: string;
   } | null>(null);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SAVED_DRAFTS_STORAGE_KEY, JSON.stringify(savedDrafts));
-    } catch (e) {
-      console.warn('Could not persist saved sale drafts:', e);
-    }
-  }, [savedDrafts]);
-
-  useEffect(() => {
-    const handleSyncSavedDrafts = () => {
-      try {
-        const raw = localStorage.getItem(SAVED_DRAFTS_STORAGE_KEY);
-        setSavedDrafts(raw ? JSON.parse(raw) : []);
-      } catch {
-        // Ignore parse error
-      }
-    };
-    window.addEventListener('equipstock-saved-drafts-updated', handleSyncSavedDrafts);
-    return () => {
-      window.removeEventListener('equipstock-saved-drafts-updated', handleSyncSavedDrafts);
-    };
-  }, []);
 
   // Payment Tenders (Block 4 of Model 2)
   const [tenders, setTenders] = useState<TenderEntry[]>([{ method: 'ESPECES', amount: 0 }]);
@@ -1534,7 +1473,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       netTotal,
     };
 
-    setSavedDrafts((prev) => [newDraft, ...prev]);
+    addPendingSale(newDraft);
     resetSalePageAsNew();
     setSuccessBanner(
       `Vente mise en attente sous le N° ${newDraft.id} (${customerDisplayName} — ${formatFCFA(netTotal)}).`
@@ -1579,13 +1518,13 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     setGlobalDiscountManual(draft.globalDiscountManual);
     setTenders([{ method: 'ESPECES', amount: draft.netTotal }]);
 
-    setSavedDrafts((prev) => prev.filter((d) => d.id !== draft.id));
+    deletePendingSale(draft.id);
     setIsSavedDraftsModalOpen(false);
     setSuccessBanner(`Liste "${draft.id}" rechargée dans le mode facturation.`);
   };
 
   const handleDeleteSavedDraft = (draftId: string) => {
-    setSavedDrafts((prev) => prev.filter((d) => d.id !== draftId));
+    deletePendingSale(draftId);
     setDraftToDeleteId(null);
   };
 

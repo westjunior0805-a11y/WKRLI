@@ -289,7 +289,9 @@
         "rc": { "type": "string", "maxLength": 100 },
         "currency": { "type": "string", "maxLength": 20 },
         "stampUrl": { "type": "string" },
-        "loyaltyPolicy": { "type": "object", "description": "Customer loyalty tiers, discounts, RFA, credit guardrails and follow-up thresholds" }
+        "loyaltyPolicy": { "type": "object", "description": "Customer loyalty tiers, discounts, RFA, credit guardrails and follow-up thresholds" },
+        "isStockFrozen": { "type": "boolean", "description": "Shared real-time stock freeze mode toggle" },
+        "boutiqueWarehouseId": { "type": "string", "maxLength": 128, "description": "Shared default boutique warehouse ID for replenishment alerts" }
       },
       "required": ["name", "currency"]
     },
@@ -310,6 +312,48 @@
         "notes": { "type": "string", "maxLength": 300 }
       },
       "required": ["id", "targetWarehouseId", "sourceWarehouseId", "articleId", "quantity", "addedByUserId", "addedByUserName", "addedAt", "updatedAt"]
+    },
+    "pendingSale": {
+      "title": "SavedSaleDraft",
+      "description": "POS pending/held sale cart shared in real time across devices",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "createdByUserId": { "type": "string", "maxLength": 128 },
+        "createdByUserName": { "type": "string", "maxLength": 120 },
+        "customerType": { "type": "string", "enum": ["REGISTERED", "WALK_IN"] },
+        "selectedCustomerId": { "type": "string", "maxLength": 128 },
+        "customerDisplayName": { "type": "string", "maxLength": 200 },
+        "walkInName": { "type": "string", "maxLength": 150 },
+        "walkInPhone": { "type": "string", "maxLength": 50 },
+        "orderRef": { "type": "string", "maxLength": 120 },
+        "saleNotes": { "type": "string", "maxLength": 1000 },
+        "globalDiscountMode": { "type": "string", "enum": ["PERCENT", "MANUAL"] },
+        "globalDiscountPercent": { "type": "number" },
+        "globalDiscountManual": { "type": "number" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "netTotal": { "type": "number" }
+      },
+      "required": [
+        "id",
+        "createdAt",
+        "customerType",
+        "selectedCustomerId",
+        "customerDisplayName",
+        "walkInName",
+        "walkInPhone",
+        "orderRef",
+        "saleNotes",
+        "globalDiscountMode",
+        "globalDiscountPercent",
+        "globalDiscountManual",
+        "items",
+        "subtotal",
+        "netTotal"
+      ]
     }
   },
   "firestore": {
@@ -384,6 +428,10 @@
     "/replenishmentQueue/{itemId}": {
       "schema": "replenishmentQueueItem",
       "description": "Real-time shared boutique replenishment transfer queue items"
+    },
+    "/pendingSales/{draftId}": {
+      "schema": "pendingSale",
+      "description": "Real-time shared pending/held POS sale drafts across all devices"
     }
   }
 }

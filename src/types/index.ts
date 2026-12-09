@@ -37,6 +37,8 @@ export interface CompanyInfo {
   stampUrl?: string;     // Cachet et signature de l'entreprise (dataURI ou chemin local)
   currency: string;      // Devise par défaut (ex: FCFA)
   loyaltyPolicy?: LoyaltyPolicyConfig; // Politique clientèle, paliers, remises, RFA & relances
+  isStockFrozen?: boolean;             // État partagé en temps réel du mode Gel de stock
+  boutiqueWarehouseId?: string;        // Magasin Boutique par défaut partagé en temps réel
   updatedAt?: string;
 }
 
@@ -798,4 +800,44 @@ export interface ReplenishmentQueueItem {
   addedAt: string;
   updatedAt: string;
   notes?: string;
+}
+
+// ====================================================================
+// VENTES MISES EN ATTENTE AU GUICHET (SYNCHRONISÉES EN TEMPS RÉEL)
+// ====================================================================
+
+export interface SavedSaleDraftItem {
+  articleId: string;
+  quantity: number;
+  unitPrice: number;
+  catalogPrice: number;
+  discountPercent: number;
+  discountAmount: number;
+  isPriceOverridden: boolean;
+  overriddenReason?: string;
+  selectedBrandOfferId?: string;
+  sourceWarehouseId?: string;
+  sourceWarehouseName?: string;
+  sourceLocation?: string;
+}
+
+export interface SavedSaleDraft {
+  id: string;
+  createdAt: string;
+  updatedAt?: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  customerType: 'REGISTERED' | 'WALK_IN';
+  selectedCustomerId: string;
+  customerDisplayName: string;
+  walkInName: string;
+  walkInPhone: string;
+  orderRef: string;
+  saleNotes: string;
+  globalDiscountMode: 'PERCENT' | 'MANUAL';
+  globalDiscountPercent: number;
+  globalDiscountManual: number;
+  items: SavedSaleDraftItem[];
+  subtotal: number;
+  netTotal: number;
 }
