@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useDeferredValue, useEffect, useCallback, useRef } from 'react';
 import { useStock } from '../../context/StockContext';
-import { Article, ArticleBrandOffer, PaymentMethod, Quote, Sale, SavedSaleDraft } from '../../types';
+import { Article, ArticleBrandOffer, PaymentMethod, Quote, Sale, SavedSaleDraft, StockLocationSlot } from '../../types';
 import { formatFCFA, formatDateTime, formatDate } from '../../utils/formatters';
 import {
   formatSalePriceRange,
@@ -8,6 +8,9 @@ import {
   getEffectiveArticleBrandOffers,
   getBrandStockAcrossWarehouses,
   getSingleWarehouseBrandLocation,
+  getWarehouseBrandLocationSlots,
+  formatSlotDisplayLabel,
+  isVirtualLegacySlotId,
   stripWarehousePrefix,
   cleanBrandName,
 } from '../../utils/articleHelpers';
@@ -112,6 +115,8 @@ interface CartItem {
   sourceWarehouseId?: string;
   sourceWarehouseName?: string;
   sourceLocation?: string;
+  sourceLocationSlotId?: string;
+  sourcePackaging?: string;
 }
 
 interface SaleProductOption {
@@ -199,6 +204,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     chosenWhId: string;
     chosenWhName: string;
     chosenLoc: string;
+    chosenSlotId?: string;
+    chosenPackaging?: string;
     stockQty: number;
     currentPurchasePrice: number;
   } | null>(null);
@@ -206,6 +213,19 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
   const [quickPurchasePriceInput, setQuickPurchasePriceInput] = useState<number>(0);
   const [saveQuickPriceToCatalog, setSaveQuickPriceToCatalog] = useState<boolean>(true);
   const [quickPriceError, setQuickPriceError] = useState<string>('');
+
+  // Sélection manuelle obligatoire d'emplacement/conditionnement (ex: Sachet vs Paquet)
+  const [pendingSlotSelection, setPendingSlotSelection] = useState<{
+    article: Article;
+    chosenOffer?: ArticleBrandOffer;
+    chosenBrand: string;
+    chosenWhId: string;
+    chosenWhName: string;
+    initialPrice: number;
+    stockQty: number;
+    slots: StockLocationSlot[];
+    targetCartIndex?: number;
+  } | null>(null);
 
   // Date selection & Admin backdating approval
   const [saleDate, setSaleDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
@@ -807,7 +827,14 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     chosenWhId: string;
     chosenWhName: string;
     chosenLoc: string;
+    chosenSlotId?: string;
+    chosenPackaging?: string;
   }) => {
+    const cleanSlotId =
+      params.chosenSlotId && !isVirtualLegacySlotId(params.chosenSlotId)
+        ? params.chosenSlotId
+        : undefined;
+
     const existingIndex = cart.findIndex(
       (i) =>
         i.article.id === params.article.id &&
@@ -815,7 +842,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
           ? cleanBrandName(i.selectedBrandOffer.brand)
           : cleanBrandName(i.article.brand)
         ).toLowerCase() === cleanBrandName(params.chosenBrand).toLowerCase() &&
-        (i.sourceWarehouseId || warehouseId) === params.chosenWhId
+        (i.sourceWarehouseId || warehouseId) === params.chosenWhId &&
+        (i.sourceLocationSlotId || '') === (cleanSlotId || '')
     );
 
     if (existingIndex >= 0) {
@@ -835,6 +863,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
         unitPrice: effectivePrice,
         catalogPrice: existing.catalogPrice > 0 ? existing.catalogPrice : params.catalogPrice,
         discountAmount: discAmt,
+        sourceLocation: params.chosenLoc || existing.sourceLocation,
+        sourceLocationSlotId: cleanSlotId ?? existing.sourceLocationSlotId,
+        sourcePackaging: params.chosenPackaging ?? existing.sourcePackaging,
       };
       setCart(updated);
     } else {
@@ -852,12 +883,196 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
           sourceWarehouseId: params.chosenWhId,
           sourceWarehouseName: params.chosenWhName,
           sourceLocation: params.chosenLoc,
+          sourceLocationSlotId: cleanSlotId,
+          sourcePackaging: params.chosenPackaging || undefined,
         },
       ]);
     }
 
     setSearchQuery('');
     setIsStep2SearchOpen(false);
+  };
+
+  const getCartQtyForSlot = useCallback(
+    (
+      articleId: string,
+      whId: string,
+      brand: string,
+      slotId?: string,
+      excludeIndex?: number
+    ): number => {
+      const normB = cleanBrandName(brand).toLowerCase();
+      const targetSlotId = slotId && !isVirtualLegacySlotId(slotId) ? slotId : '';
+      return cart.reduce((sum, line, idx) => {
+        if (excludeIndex !== undefined && idx === excludeIndex) return sum;
+        const lineBrand = line.selectedBrandOffer
+          ? cleanBrandName(line.selectedBrandOffer.brand)
+          : cleanBrandName(line.article.brand);
+        if (
+          line.article.id === articleId &&
+          (line.sourceWarehouseId || warehouseId) === whId &&
+          lineBrand.toLowerCase() === normB &&
+          (line.sourceLocationSlotId || '') === targetSlotId
+        ) {
+          return sum + line.quantity;
+        }
+        return sum;
+      }, 0);
+    },
+    [cart, warehouseId]
+  );
+
+  const proceedAddWithResolvedSlot = (params: {
+    article: Article;
+    chosenOffer?: ArticleBrandOffer;
+    chosenBrand: string;
+    chosenWhId: string;
+    chosenWhName: string;
+    chosenLoc: string;
+    chosenSlotId?: string;
+    chosenPackaging?: string;
+    initialPrice: number;
+    stockQty: number;
+  }) => {
+    const cleanSlotId =
+      params.chosenSlotId && !isVirtualLegacySlotId(params.chosenSlotId)
+        ? params.chosenSlotId
+        : undefined;
+
+    const existingIndex = cart.findIndex(
+      (i) =>
+        i.article.id === params.article.id &&
+        (i.selectedBrandOffer
+          ? cleanBrandName(i.selectedBrandOffer.brand)
+          : cleanBrandName(i.article.brand)
+        ).toLowerCase() === params.chosenBrand.toLowerCase() &&
+        (i.sourceWarehouseId || warehouseId) === params.chosenWhId &&
+        (i.sourceLocationSlotId || '') === (cleanSlotId || '')
+    );
+
+    const existingLineHasPrice = existingIndex >= 0 && cart[existingIndex].unitPrice > 0;
+    if ((!params.initialPrice || params.initialPrice <= 0) && !existingLineHasPrice) {
+      const allOffers = getAllBrandOffersForArticle(params.article);
+      const isMultiBrand = allOffers.length > 1;
+      const currentPurchase = isMultiBrand
+        ? Number(params.chosenOffer?.purchasePrice) || 0
+        : Number(params.chosenOffer?.purchasePrice) || Number(params.article.purchasePrice) || 0;
+      setPendingZeroPriceItem({
+        article: params.article,
+        chosenOffer: params.chosenOffer,
+        chosenBrand: params.chosenBrand,
+        chosenWhId: params.chosenWhId,
+        chosenWhName: params.chosenWhName,
+        chosenLoc: params.chosenLoc,
+        chosenSlotId: cleanSlotId,
+        chosenPackaging: params.chosenPackaging,
+        stockQty: params.stockQty,
+        currentPurchasePrice: currentPurchase,
+      });
+      setQuickSalePriceInput(0);
+      setQuickPurchasePriceInput(currentPurchase);
+      setSaveQuickPriceToCatalog(
+        currentPermissions.canManageCatalog || currentPermissions.canOverridePrice
+      );
+      setQuickPriceError('');
+      return;
+    }
+
+    commitCartLine({
+      article: params.article,
+      unitPrice: params.initialPrice,
+      catalogPrice: params.initialPrice,
+      isPriceOverridden: false,
+      chosenOffer: params.chosenOffer,
+      chosenBrand: params.chosenBrand,
+      chosenWhId: params.chosenWhId,
+      chosenWhName: params.chosenWhName,
+      chosenLoc: params.chosenLoc,
+      chosenSlotId: cleanSlotId,
+      chosenPackaging: params.chosenPackaging,
+    });
+  };
+
+  const handleConfirmSlotSelection = (slot: StockLocationSlot) => {
+    if (!pendingSlotSelection) return;
+    setErrorMessage('');
+
+    const {
+      article,
+      chosenOffer,
+      chosenBrand,
+      chosenWhId,
+      chosenWhName,
+      initialPrice,
+      targetCartIndex,
+    } = pendingSlotSelection;
+
+    const cleanSlotId = isVirtualLegacySlotId(slot.id) ? undefined : slot.id;
+    const slotLabel = formatSlotDisplayLabel(slot);
+    const alreadyInCartForSlot = getCartQtyForSlot(
+      article.id,
+      chosenWhId,
+      chosenBrand,
+      cleanSlotId,
+      targetCartIndex
+    );
+
+    if (targetCartIndex !== undefined) {
+      const line = cart[targetCartIndex];
+      if (!line) {
+        setPendingSlotSelection(null);
+        return;
+      }
+      if (!isStockFrozen && slot.quantity <= alreadyInCartForSlot) {
+        setErrorMessage(
+          `Stock insuffisant à l'emplacement « ${slotLabel} » (${slot.quantity} ${article.unit} disponible(s)).`
+        );
+        return;
+      }
+      const maxForSlot = Math.max(1, slot.quantity - alreadyInCartForSlot);
+      const nextQty = isStockFrozen ? line.quantity : Math.min(line.quantity, maxForSlot);
+      const rawLine = nextQty * line.unitPrice;
+      const discAmt =
+        line.discountPercent > 0
+          ? Math.round((rawLine * line.discountPercent) / 100)
+          : Math.min(rawLine, line.discountAmount);
+
+      const updated = [...cart];
+      updated[targetCartIndex] = {
+        ...line,
+        quantity: nextQty,
+        discountAmount: discAmt,
+        sourceWarehouseId: chosenWhId,
+        sourceWarehouseName: chosenWhName,
+        sourceLocation: slotLabel,
+        sourceLocationSlotId: cleanSlotId,
+        sourcePackaging: slot.packaging || undefined,
+      };
+      setCart(updated);
+      setPendingSlotSelection(null);
+      return;
+    }
+
+    if (!isStockFrozen && alreadyInCartForSlot + 1 > slot.quantity) {
+      setErrorMessage(
+        `Stock maximum atteint sur l'emplacement « ${slotLabel} » (${slot.quantity} ${article.unit}).`
+      );
+      return;
+    }
+
+    setPendingSlotSelection(null);
+    proceedAddWithResolvedSlot({
+      article,
+      chosenOffer,
+      chosenBrand,
+      chosenWhId,
+      chosenWhName,
+      chosenLoc: slotLabel,
+      chosenSlotId: cleanSlotId,
+      chosenPackaging: slot.packaging,
+      initialPrice,
+      stockQty: slot.quantity,
+    });
   };
 
   const handleAddToCart = (article: Article, preferredOption?: SaleProductOption) => {
@@ -898,16 +1113,6 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       ? Number(chosenOffer?.salePrice) || 0
       : article.salePrice;
 
-    const existingIndex = cart.findIndex(
-      (i) =>
-        i.article.id === article.id &&
-        (i.selectedBrandOffer
-          ? cleanBrandName(i.selectedBrandOffer.brand)
-          : cleanBrandName(i.article.brand)
-        ).toLowerCase() === chosenBrand.toLowerCase() &&
-        (i.sourceWarehouseId || warehouseId) === chosenWhId
-    );
-
     const totalArticleInCart = cart
       .filter((i) => i.article.id === article.id)
       .reduce((sum, i) => sum + i.quantity, 0);
@@ -919,41 +1124,48 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       return;
     }
 
-    // Si le prix de vente n'est pas encore défini (0 FCFA) et que la ligne n'a pas déjà un prix saisi au panier
-    const existingLineHasPrice = existingIndex >= 0 && cart[existingIndex].unitPrice > 0;
-    if ((!initialPrice || initialPrice <= 0) && !existingLineHasPrice) {
-      const currentPurchase = isMultiBrand
-        ? Number(chosenOffer?.purchasePrice) || 0
-        : Number(chosenOffer?.purchasePrice) || Number(article.purchasePrice) || 0;
-      setPendingZeroPriceItem({
+    // Vérifier si cette pièce (marque + dépôt) existe sur plusieurs emplacements / conditionnements
+    const artStocks = stocksByArticleId.get(article.id) || [];
+    const whStockObj = artStocks.find((s) => s.warehouseId === chosenWhId);
+    const brandSlots = getWarehouseBrandLocationSlots(
+      whStockObj,
+      article,
+      chosenBrand,
+      chosenWhName,
+      warehouses
+    );
+
+    if (brandSlots.length > 1) {
+      // Choix manuel obligatoire : ouvrir le sélecteur d'emplacement/conditionnement
+      setPendingSlotSelection({
         article,
         chosenOffer,
         chosenBrand,
         chosenWhId,
         chosenWhName,
-        chosenLoc,
+        initialPrice,
         stockQty: chosenOption?.stockQty ?? availableStock,
-        currentPurchasePrice: currentPurchase,
+        slots: brandSlots,
       });
-      setQuickSalePriceInput(0);
-      setQuickPurchasePriceInput(currentPurchase);
-      setSaveQuickPriceToCatalog(
-        currentPermissions.canManageCatalog || currentPermissions.canOverridePrice
-      );
-      setQuickPriceError('');
       return;
     }
 
-    commitCartLine({
+    const singleSlot = brandSlots[0];
+    const singleSlotId =
+      singleSlot && !isVirtualLegacySlotId(singleSlot.id) ? singleSlot.id : undefined;
+    const singleSlotLabel = singleSlot ? formatSlotDisplayLabel(singleSlot) : chosenLoc;
+
+    proceedAddWithResolvedSlot({
       article,
-      unitPrice: initialPrice,
-      catalogPrice: initialPrice,
-      isPriceOverridden: false,
       chosenOffer,
       chosenBrand,
       chosenWhId,
       chosenWhName,
-      chosenLoc,
+      chosenLoc: singleSlotLabel !== 'Non renseigné' ? singleSlotLabel : chosenLoc,
+      chosenSlotId: singleSlotId,
+      chosenPackaging: singleSlot?.packaging,
+      initialPrice,
+      stockQty: chosenOption?.stockQty ?? availableStock,
     });
   };
 
@@ -1018,6 +1230,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       chosenWhId: pendingZeroPriceItem.chosenWhId,
       chosenWhName: pendingZeroPriceItem.chosenWhName,
       chosenLoc: pendingZeroPriceItem.chosenLoc,
+      chosenSlotId: pendingZeroPriceItem.chosenSlotId,
+      chosenPackaging: pendingZeroPriceItem.chosenPackaging,
     });
 
     setPendingZeroPriceItem(null);
@@ -1077,6 +1291,17 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       defaultWarehouse?.name ||
       'Magasin Principal';
 
+    const targetWhStock = artStocks.find((s) => s.warehouseId === targetWhId);
+    const newSlots = getWarehouseBrandLocationSlots(
+      targetWhStock,
+      item.article,
+      offer.brand,
+      targetWhName,
+      warehouses
+    );
+    const isMultiSlot = newSlots.length > 1;
+    const singleSlot = !isMultiSlot ? newSlots[0] : undefined;
+
     const updated = [...cart];
     const isMultiBrand = offers.length > 1;
     const newUnitPrice =
@@ -1096,9 +1321,30 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
       discountAmount: discAmt,
       sourceWarehouseId: targetWhId,
       sourceWarehouseName: targetWhName,
-      sourceLocation: getPureWarehouseLocation(item.article, offer.brand, targetWhId),
+      sourceLocation: isMultiSlot
+        ? 'Choisir emplacement...'
+        : singleSlot
+        ? formatSlotDisplayLabel(singleSlot)
+        : getPureWarehouseLocation(item.article, offer.brand, targetWhId),
+      sourceLocationSlotId:
+        singleSlot && !isVirtualLegacySlotId(singleSlot.id) ? singleSlot.id : undefined,
+      sourcePackaging: singleSlot?.packaging || undefined,
     };
     setCart(updated);
+
+    if (isMultiSlot) {
+      setPendingSlotSelection({
+        article: item.article,
+        chosenOffer: offer,
+        chosenBrand: cleanBrandName(offer.brand),
+        chosenWhId: targetWhId,
+        chosenWhName: targetWhName,
+        initialPrice: newUnitPrice,
+        stockQty: qtyInCurrentWh,
+        slots: newSlots,
+        targetCartIndex: index,
+      });
+    }
   };
 
   const handleSelectWarehouse = (index: number, newWarehouseId: string) => {
@@ -1107,14 +1353,83 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     const brandName = item.selectedBrandOffer
       ? cleanBrandName(item.selectedBrandOffer.brand)
       : cleanBrandName(item.article.brand);
+    const artStocks = stocksByArticleId.get(item.article.id) || [];
+    const targetWhStock = artStocks.find((s) => s.warehouseId === newWarehouseId);
+    const newSlots = getWarehouseBrandLocationSlots(
+      targetWhStock,
+      item.article,
+      brandName,
+      wh?.name,
+      warehouses
+    );
+    const isMultiSlot = newSlots.length > 1;
+    const singleSlot = !isMultiSlot ? newSlots[0] : undefined;
+
     const updated = [...cart];
     updated[index] = {
       ...item,
       sourceWarehouseId: newWarehouseId,
       sourceWarehouseName: wh?.name || newWarehouseId,
-      sourceLocation: getPureWarehouseLocation(item.article, brandName, newWarehouseId),
+      sourceLocation: isMultiSlot
+        ? 'Choisir emplacement...'
+        : singleSlot
+        ? formatSlotDisplayLabel(singleSlot)
+        : getPureWarehouseLocation(item.article, brandName, newWarehouseId),
+      sourceLocationSlotId:
+        singleSlot && !isVirtualLegacySlotId(singleSlot.id) ? singleSlot.id : undefined,
+      sourcePackaging: singleSlot?.packaging || undefined,
     };
     setCart(updated);
+
+    if (isMultiSlot) {
+      setPendingSlotSelection({
+        article: item.article,
+        chosenOffer: item.selectedBrandOffer,
+        chosenBrand: brandName,
+        chosenWhId: newWarehouseId,
+        chosenWhName: wh?.name || newWarehouseId,
+        initialPrice: item.unitPrice,
+        stockQty: targetWhStock?.quantity || 0,
+        slots: newSlots,
+        targetCartIndex: index,
+      });
+    }
+  };
+
+  const handleOpenSlotPickerForCartLine = (index: number) => {
+    const item = cart[index];
+    if (!item) return;
+    const activeBrand = item.selectedBrandOffer
+      ? cleanBrandName(item.selectedBrandOffer.brand)
+      : cleanBrandName(item.article.brand);
+    const activeWhId = item.sourceWarehouseId || warehouseId;
+    const activeWhName =
+      item.sourceWarehouseName ||
+      warehouses.find((w) => w.id === activeWhId)?.name ||
+      defaultWarehouse?.name ||
+      'Magasin Principal';
+    const artStocks = stocksByArticleId.get(item.article.id) || [];
+    const whStock = artStocks.find((s) => s.warehouseId === activeWhId);
+    const slots = getWarehouseBrandLocationSlots(
+      whStock,
+      item.article,
+      activeBrand,
+      activeWhName,
+      warehouses
+    );
+    if (slots.length <= 1) return;
+
+    setPendingSlotSelection({
+      article: item.article,
+      chosenOffer: item.selectedBrandOffer,
+      chosenBrand: activeBrand,
+      chosenWhId: activeWhId,
+      chosenWhName: activeWhName,
+      initialPrice: item.unitPrice,
+      stockQty: whStock?.quantity || 0,
+      slots,
+      targetCartIndex: index,
+    });
   };
 
   const handleUpdateQuantity = (index: number, newQty: number) => {
@@ -1131,6 +1446,40 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
         `Quantité demandée (${newQty}) supérieure au stock total disponible (${available} ${item.article.unit}).`
       );
       return;
+    }
+
+    // Per-slot stock check when a specific location slot is bound
+    if (!isStockFrozen && item.sourceLocationSlotId) {
+      const activeBrand = item.selectedBrandOffer
+        ? cleanBrandName(item.selectedBrandOffer.brand)
+        : cleanBrandName(item.article.brand);
+      const activeWhId = item.sourceWarehouseId || warehouseId;
+      const artStocks = stocksByArticleId.get(item.article.id) || [];
+      const whStock = artStocks.find((s) => s.warehouseId === activeWhId);
+      const whName = warehouses.find((w) => w.id === activeWhId)?.name;
+      const brandSlots = getWarehouseBrandLocationSlots(
+        whStock,
+        item.article,
+        activeBrand,
+        whName,
+        warehouses
+      );
+      const boundSlot = brandSlots.find((sl) => sl.id === item.sourceLocationSlotId);
+      if (boundSlot) {
+        const otherInCart = getCartQtyForSlot(
+          item.article.id,
+          activeWhId,
+          activeBrand,
+          boundSlot.id,
+          index
+        );
+        if (newQty + otherInCart > boundSlot.quantity) {
+          setErrorMessage(
+            `Stock insuffisant à l'emplacement « ${formatSlotDisplayLabel(boundSlot)} » : ${boundSlot.quantity} ${item.article.unit} disponible(s).`
+          );
+          return;
+        }
+      }
     }
 
     const updated = [...cart];
@@ -1468,6 +1817,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
         sourceWarehouseId: c.sourceWarehouseId,
         sourceWarehouseName: c.sourceWarehouseName,
         sourceLocation: c.sourceLocation,
+        sourceLocationSlotId: c.sourceLocationSlotId,
+        sourcePackaging: c.sourcePackaging,
       })),
       subtotal,
       netTotal,
@@ -1503,6 +1854,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
         sourceWarehouseId: item.sourceWarehouseId,
         sourceWarehouseName: item.sourceWarehouseName,
         sourceLocation: item.sourceLocation,
+        sourceLocationSlotId: item.sourceLocationSlotId,
+        sourcePackaging: item.sourcePackaging,
       });
     }
 
@@ -1550,6 +1903,32 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
         `Impossible de valider la vente : prix de vente à 0 FCFA pour ${refs}. Veuillez renseigner le prix avant d’encaisser.`
       );
       return;
+    }
+
+    // Bloquer la validation si une pièce multi-emplacements n'a pas d'emplacement sélectionné manuellement
+    for (let idx = 0; idx < cart.length; idx++) {
+      const c = cart[idx];
+      const activeBrand = c.selectedBrandOffer
+        ? cleanBrandName(c.selectedBrandOffer.brand)
+        : cleanBrandName(c.article.brand);
+      const activeWhId = c.sourceWarehouseId || warehouseId;
+      const artStocks = stocksByArticleId.get(c.article.id) || [];
+      const whStock = artStocks.find((s) => s.warehouseId === activeWhId);
+      const whName = warehouses.find((w) => w.id === activeWhId)?.name;
+      const slots = getWarehouseBrandLocationSlots(
+        whStock,
+        c.article,
+        activeBrand,
+        whName,
+        warehouses
+      );
+      if (slots.length > 1 && !c.sourceLocationSlotId) {
+        setErrorMessage(
+          `Veuillez choisir l’emplacement exact (ex: Sachet / Paquet) pour ${c.article.mainReference} avant d’encaisser.`
+        );
+        handleOpenSlotPickerForCartLine(idx);
+        return;
+      }
     }
 
     if (remainingBalanceDue > 0 && (customerType !== 'REGISTERED' || !selectedCustomerId)) {
@@ -1652,6 +2031,8 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
           sourceWarehouseId: c.sourceWarehouseId,
           sourceWarehouseName: c.sourceWarehouseName,
           sourceLocation: c.sourceLocation,
+          sourceLocationSlotId: c.sourceLocationSlotId,
+          sourcePackaging: c.sourcePackaging,
         };
       });
 
@@ -3168,6 +3549,45 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                         <div className="text-[11px] text-[#595959] mt-0.5 flex flex-wrap items-center gap-2">
                           <span>{cleanBrandName(activeBrand) || 'Sans marque'}</span>
                           <span>• {activeWhName}</span>
+                          {(() => {
+                            const artStocksM = stocksByArticleId.get(item.article.id) || [];
+                            const whStockM = artStocksM.find((s) => s.warehouseId === activeWhId);
+                            const slotsM = getWarehouseBrandLocationSlots(
+                              whStockM,
+                              item.article,
+                              activeBrand,
+                              activeWhName,
+                              warehouses
+                            );
+                            const locLabel =
+                              item.sourceLocation ||
+                              getPureWarehouseLocation(item.article, activeBrand, activeWhId);
+                            if (slotsM.length > 1) {
+                              const needsPick = !item.sourceLocationSlotId;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenSlotPickerForCartLine(idx)}
+                                  className={`px-1.5 py-0.5 font-mono text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer ${
+                                    needsPick
+                                      ? 'bg-rose-50 text-rose-700 border-rose-300'
+                                      : 'bg-[#FFF9DF] text-[#7A5C00] border-[#E5C130]'
+                                  }`}
+                                >
+                                  <MapPin className="w-2.5 h-2.5 shrink-0" />
+                                  <span>{needsPick ? 'Choisir emplacement' : locLabel}</span>
+                                </button>
+                              );
+                            }
+                            if (locLabel && locLabel !== 'Non renseigné') {
+                              return (
+                                <span className="font-mono text-[10px] text-[#7A5C00]">
+                                  • {locLabel}
+                                </span>
+                              );
+                            }
+                            return null;
+                          })()}
                         </div>
                       </div>
 
@@ -3314,8 +3734,44 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                         </td>
 
                         {/* Désignation */}
-                        <td className="py-2.5 px-2.5 font-cormorant text-[16px] font-semibold text-[#1B1B1B] leading-snug truncate" title={item.article.designation}>
-                          {item.article.designation}
+                        <td className="py-2.5 px-2.5 font-cormorant text-[16px] font-semibold text-[#1B1B1B] leading-snug" title={item.article.designation}>
+                          <div className="truncate">{item.article.designation}</div>
+                          {(() => {
+                            const lineSlotsMd = getWarehouseBrandLocationSlots(
+                              currentWhStockObj,
+                              item.article,
+                              activeBrand,
+                              activeWhId,
+                              warehouses
+                            );
+                            if (lineSlotsMd.length > 1) {
+                              const needsPick = !item.sourceLocationSlotId;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenSlotPickerForCartLine(idx)}
+                                  className={`xl:hidden mt-0.5 px-1.5 py-0.5 border font-mono text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                                    needsPick
+                                      ? 'bg-rose-50 text-rose-700 border-rose-400'
+                                      : 'bg-[#FFF9DF] text-[#7A5C00] border-[#E5C130]'
+                                  }`}
+                                >
+                                  <MapPin className="w-2.5 h-2.5 shrink-0" />
+                                  <span className="truncate max-w-[160px]">
+                                    {needsPick ? 'Choisir emplacement' : activeLocation}
+                                  </span>
+                                </button>
+                              );
+                            }
+                            if (activeLocation && activeLocation !== 'Non renseigné') {
+                              return (
+                                <div className="xl:hidden font-mono text-[10px] text-[#7A5C00] truncate">
+                                  {activeLocation}
+                                </div>
+                              );
+                            }
+                            return null;
+                          })()}
                         </td>
 
                         {/* Marque */}
@@ -3377,12 +3833,45 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                           )}
                         </td>
 
-                        {/* Emplacement */}
+                        {/* Emplacement / Conditionnement */}
                         <td className="py-2.5 px-2 font-mono text-[11px] text-[#1B1B1B]/75 hidden xl:table-cell truncate" title={activeLocation}>
-                          <span className="inline-flex items-center gap-1 truncate max-w-full">
-                            <MapPin className="w-3 h-3 text-[#7A5C00] shrink-0" />
-                            <span className="truncate">{activeLocation}</span>
-                          </span>
+                          {(() => {
+                            const lineSlots = getWarehouseBrandLocationSlots(
+                              currentWhStockObj,
+                              item.article,
+                              activeBrand,
+                              activeWhName,
+                              warehouses
+                            );
+                            if (lineSlots.length > 1) {
+                              const needsPick = !item.sourceLocationSlotId;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenSlotPickerForCartLine(idx)}
+                                  className={`w-full px-1.5 py-1 border font-mono text-[10px] font-bold inline-flex items-center justify-between gap-1 cursor-pointer transition-colors ${
+                                    needsPick
+                                      ? 'bg-rose-50 text-rose-700 border-rose-400 hover:bg-rose-100'
+                                      : 'bg-[#FFF9DF] text-[#7A5C00] border-[#E5C130] hover:bg-[#FFCD11]/40'
+                                  }`}
+                                  title="Cliquer pour changer l’emplacement de prélèvement (ex: Sachet / Paquet)"
+                                >
+                                  <span className="inline-flex items-center gap-1 truncate">
+                                    <MapPin className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">
+                                      {needsPick ? 'Choisir...' : activeLocation}
+                                    </span>
+                                  </span>
+                                </button>
+                              );
+                            }
+                            return (
+                              <span className="inline-flex items-center gap-1 truncate max-w-full">
+                                <MapPin className="w-3 h-3 text-[#7A5C00] shrink-0" />
+                                <span className="truncate">{activeLocation}</span>
+                              </span>
+                            );
+                          })()}
                         </td>
 
                         {/* Quantité */}
@@ -4703,6 +5192,139 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal sélection obligatoire d'emplacement / conditionnement (ex: Sachet vs Paquet) */}
+      {pendingSlotSelection && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => setPendingSlotSelection(null)}
+        >
+          <div
+            className="bg-white dark:bg-[#1E1E1E] border border-[#111111] dark:border-[#444444] shadow-2xl max-w-lg w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-[#111111] text-white flex items-center justify-between border-b-2 border-[#FFCD11]">
+              <div className="flex items-center gap-2.5">
+                <MapPin className="w-4 h-4 text-[#FFCD11] shrink-0" />
+                <h3 className="text-sm font-bold">
+                  Choisir l’emplacement de prélèvement
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSlotSelection(null)}
+                className="p-1 text-slate-300 hover:text-white cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3 bg-[#FFF9DF] dark:bg-[#FFCD11]/10 border border-[#E5C130] space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-sm font-bold text-[#111111] dark:text-white">
+                    {pendingSlotSelection.article.mainReference}
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold text-[#7A5C00] dark:text-[#FFCD11]">
+                    {pendingSlotSelection.chosenBrand || 'Sans marque'} · {pendingSlotSelection.chosenWhName}
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-[#333333] dark:text-slate-200 leading-snug">
+                  {pendingSlotSelection.article.designation}
+                </p>
+                <p className="text-[11px] text-[#595959] dark:text-slate-300">
+                  Cette pièce est stockée dans plusieurs emplacements. Sélectionnez manuellement celui à déduire :
+                </p>
+              </div>
+
+              <div className="divide-y divide-[#E0E0E0] dark:divide-[#333333] border border-[#E0E0E0] dark:border-[#333333] max-h-72 overflow-y-auto">
+                {pendingSlotSelection.slots.map((slot) => {
+                  const cleanId = isVirtualLegacySlotId(slot.id) ? undefined : slot.id;
+                  const inCartQty = getCartQtyForSlot(
+                    pendingSlotSelection.article.id,
+                    pendingSlotSelection.chosenWhId,
+                    pendingSlotSelection.chosenBrand,
+                    cleanId,
+                    pendingSlotSelection.targetCartIndex
+                  );
+                  const remainingQty = Math.max(0, slot.quantity - inCartQty);
+                  const isDisabled = !isStockFrozen && remainingQty <= 0;
+
+                  return (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      disabled={isDisabled}
+                      onClick={() => handleConfirmSlotSelection(slot)}
+                      className={`w-full px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors ${
+                        isDisabled
+                          ? 'bg-slate-50 dark:bg-[#222222] text-slate-400 cursor-not-allowed opacity-60'
+                          : 'bg-white dark:bg-[#1E1E1E] hover:bg-[#FFF9DF] dark:hover:bg-[#FFCD11]/15 cursor-pointer'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {slot.packaging && (
+                            <span className="text-xs font-bold uppercase tracking-wide text-[#111111] dark:text-white">
+                              {slot.packaging}
+                            </span>
+                          )}
+                          {slot.packaging && (
+                            <span className="text-slate-400 text-xs">·</span>
+                          )}
+                          <span className="font-mono text-xs font-semibold text-[#7A5C00] dark:text-[#FFCD11]">
+                            {stripWarehousePrefix(
+                              slot.location,
+                              warehouses,
+                              pendingSlotSelection.chosenWhName
+                            ) || slot.location || 'Non renseigné'}
+                          </span>
+                        </div>
+                        {inCartQty > 0 && (
+                          <div className="text-[11px] font-mono text-slate-500">
+                            Déjà dans le panier : {inCartQty} {pendingSlotSelection.article.unit}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div
+                          className={`font-mono font-bold text-sm tabular-nums ${
+                            isDisabled
+                              ? 'text-rose-600'
+                              : remainingQty <= pendingSlotSelection.article.minStockThreshold
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {remainingQty}{' '}
+                          <span className="text-[11px] font-normal">
+                            {pendingSlotSelection.article.unit}
+                          </span>
+                        </div>
+                        <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                          {isDisabled ? 'Épuisé' : 'Sélectionner'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingSlotSelection(null)}
+                  className="px-4 py-2 text-xs font-bold text-[#595959] dark:text-slate-300 bg-white dark:bg-[#262626] border border-[#CCCCCC] dark:border-[#444444] cursor-pointer"
+                >
+                  Annuler
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

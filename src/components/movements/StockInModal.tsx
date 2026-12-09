@@ -1,13 +1,17 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useStock } from '../../context/StockContext';
+import { PACKAGING_SUGGESTIONS } from '../../types';
 import { formatAED } from '../../utils/formatters';
 import {
   getBrandLocation,
+  getWarehouseBrandLocationSlots,
+  formatSlotDisplayLabel,
+  isVirtualLegacySlotId,
   stripWarehousePrefix,
   getArticleBrandOffers,
   cleanBrandName,
 } from '../../utils/articleHelpers';
-import { X, ArrowDownLeft, MapPin, Tag } from 'lucide-react';
+import { X, ArrowDownLeft, MapPin, Tag, Package } from 'lucide-react';
 import { ArticleSearchSelect } from '../common/ArticleSearchSelect';
 import { NumericInput } from '../common/NumericInput';
 
@@ -39,6 +43,8 @@ export const StockInModal: React.FC<StockInModalProps> = ({
   const [brand, setBrand] = useState('');
   const [quantity, setQuantity] = useState<number>(1);
   const [unitPrice, setUnitPrice] = useState<number>(0);
+  const [selectedSlotId, setSelectedSlotId] = useState<string>('');
+  const [packaging, setPackaging] = useState<string>('');
   const [location, setLocation] = useState('');
   const [supplier, setSupplier] = useState('');
   const [documentRef, setDocumentRef] = useState('');
@@ -100,18 +106,51 @@ export const StockInModal: React.FC<StockInModalProps> = ({
     }
   }, [isOpen, preselectedArticleId, selectedWarehouseId, currentUser, warehouses, articles]);
 
-  // Pre-fill existing location in the selected warehouse
+  const existingBrandSlots = useMemo(() => {
+    if (!articleId || !warehouseId) return [];
+    const art = articles.find((a) => a.id === articleId);
+    if (!art) return [];
+    const targetWh = warehouses.find((w) => w.id === warehouseId);
+    const stWh = stocks.find((s) => s.articleId === articleId && s.warehouseId === warehouseId);
+    if (!stWh) return [];
+    return getWarehouseBrandLocationSlots(
+      stWh,
+      art,
+      cleanBrandName(brand),
+      targetWh?.name,
+      warehouses
+    ).filter(
+      (sl) => sl.quantity > 0 || Boolean(sl.packaging) || sl.location !== 'Non renseigné'
+    );
+  }, [articleId, warehouseId, brand, articles, stocks, warehouses]);
+
+  // Pre-fill existing location/slot in the selected warehouse
   useEffect(() => {
     if (!isOpen || !articleId || !warehouseId) return;
     const art = articles.find((a) => a.id === articleId);
     if (!art) return;
     const targetWh = warehouses.find((w) => w.id === warehouseId);
-    const articleStocks = stocks.filter((s) => s.articleId === articleId);
-    const targetBrand = cleanBrandName(brand);
-    const existingLoc = getBrandLocation(articleStocks, art, targetBrand, warehouseId, warehouses);
-    const rawLoc = stripWarehousePrefix(existingLoc, warehouses, targetWh?.name);
-    setLocation(rawLoc);
-  }, [isOpen, articleId, warehouseId, brand, articles, stocks, warehouses]);
+    if (existingBrandSlots.length > 0) {
+      const first = existingBrandSlots[0];
+      setSelectedSlotId(first.id);
+      setPackaging(first.packaging || '');
+      const rawLoc = stripWarehousePrefix(first.location, warehouses, targetWh?.name);
+      setLocation(rawLoc === 'Non renseigné' ? '' : rawLoc);
+    } else {
+      setSelectedSlotId('__NEW__');
+      setPackaging('');
+      const articleStocks = stocks.filter((s) => s.articleId === articleId);
+      const existingLoc = getBrandLocation(
+        articleStocks,
+        art,
+        cleanBrandName(brand),
+        warehouseId,
+        warehouses
+      );
+      const rawLoc = stripWarehousePrefix(existingLoc, warehouses, targetWh?.name);
+      setLocation(rawLoc === 'Non renseigné' ? '' : rawLoc);
+    }
+  }, [isOpen, articleId, warehouseId, brand, existingBrandSlots.length]);
 
   if (!isOpen) return null;
 
@@ -154,6 +193,11 @@ export const StockInModal: React.FC<StockInModalProps> = ({
     }
 
     const effectiveBrand = cleanBrandName(brand);
+    const isCreatingNewSlot = selectedSlotId === '__NEW__';
+    const cleanSlotId =
+      !isCreatingNewSlot && selectedSlotId && !isVirtualLegacySlotId(selectedSlotId)
+        ? selectedSlotId
+        : undefined;
 
     const result = recordStockIn({
       articleId,
@@ -166,6 +210,9 @@ export const StockInModal: React.FC<StockInModalProps> = ({
       reason: reason.trim(),
       notes: notes.trim() || undefined,
       location: location.trim() || undefined,
+      packaging: packaging.trim() || undefined,
+      locationSlotId: cleanSlotId,
+      createNewSlot: isCreatingNewSlot && existingBrandSlots.length > 0,
     });
 
     if (!result.success) {
@@ -399,27 +446,88 @@ export const StockInModal: React.FC<StockInModalProps> = ({
             </span>
           </div>
 
-          {/* Warehouse Location (Emplacement) */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 uppercase mb-1 flex items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-emerald-600" />
-              Emplacement en rayon ({selectedWh?.name || 'Magasin'})
-            </label>
-            <div className="flex items-stretch">
-              {selectedWh && (
-                <span className="inline-flex items-center px-2.5 bg-slate-100 border border-r-0 border-slate-300 rounded-l-lg text-xs font-bold text-slate-600 whitespace-nowrap">
-                  {selectedWh.name} :
+          {/* Warehouse Location & Packaging (Emplacement / Conditionnement) */}
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-700 uppercase flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                Emplacement & Conditionnement ({selectedWh?.name || 'Magasin'})
+              </label>
+              {existingBrandSlots.length > 1 && (
+                <span className="text-[10px] font-mono font-bold text-emerald-700">
+                  {existingBrandSlots.length} empl. existants
                 </span>
               )}
-              <input
-                type="text"
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-                placeholder="Ex: Rayon A - Étagère 2"
-                className={`w-full px-3 py-2 text-sm border border-slate-300 ${
-                  selectedWh ? 'rounded-r-lg' : 'rounded-lg'
-                } focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600`}
-              />
+            </div>
+
+            {existingBrandSlots.length > 0 && (
+              <select
+                value={selectedSlotId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedSlotId(val);
+                  if (val === '__NEW__') {
+                    setPackaging('');
+                    setLocation('');
+                  } else {
+                    const matched = existingBrandSlots.find((sl) => sl.id === val);
+                    if (matched) {
+                      setPackaging(matched.packaging || '');
+                      const rawLoc = stripWarehousePrefix(
+                        matched.location,
+                        warehouses,
+                        selectedWh?.name
+                      );
+                      setLocation(rawLoc === 'Non renseigné' ? '' : rawLoc);
+                    }
+                  }
+                }}
+                className="w-full px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+              >
+                {existingBrandSlots.map((sl) => (
+                  <option key={sl.id} value={sl.id}>
+                    Ajouter à : {formatSlotDisplayLabel(sl)} (Stock actuel : {sl.quantity})
+                  </option>
+                ))}
+                <option value="__NEW__">
+                  + Nouvel emplacement / conditionnement (ex: Paquet, Sachet...)
+                </option>
+              </select>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div className="sm:col-span-5">
+                <label className="block text-[10px] font-semibold text-slate-600 uppercase mb-1 flex items-center gap-1">
+                  <Package className="w-3 h-3 text-emerald-600" />
+                  Conditionnement
+                </label>
+                <input
+                  type="text"
+                  list="stockin-packaging-datalist"
+                  value={packaging}
+                  onChange={(e) => setPackaging(e.target.value)}
+                  placeholder="Ex: Sachet, Paquet..."
+                  className="w-full px-2.5 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+                />
+                <datalist id="stockin-packaging-datalist">
+                  {PACKAGING_SUGGESTIONS.map((pkg) => (
+                    <option key={pkg} value={pkg} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="sm:col-span-7">
+                <label className="block text-[10px] font-semibold text-slate-600 uppercase mb-1">
+                  Rayon / Casier ({selectedWh?.name || 'Magasin'})
+                </label>
+                <input
+                  type="text"
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  placeholder="Ex: Rayon A - Étagère 2"
+                  className="w-full px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+                />
+              </div>
             </div>
           </div>
 

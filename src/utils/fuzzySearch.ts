@@ -322,6 +322,13 @@ export function scoreArticleByScope(
       if (s.brandInvoices) {
         Object.values(s.brandInvoices).forEach((inv) => addField(inv, 1.0));
       }
+      if (s.locationSlots && s.locationSlots.length > 0) {
+        s.locationSlots.forEach((sl) => {
+          addField(sl.location, 1.0);
+          addField(sl.packaging, 1.0);
+          addField(sl.invoiceNumber, 1.0);
+        });
+      }
     });
   }
 

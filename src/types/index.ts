@@ -187,6 +187,25 @@ export interface Article {
   updatedAt: string;
 }
 
+export interface StockLocationSlot {
+  id: string; // Identifiant stable du lot d'emplacement
+  brand: string; // Marque associée ("" si Sans marque)
+  packaging?: string; // Conditionnement optionnel (ex: Sachet, Paquet, Boîte, Vrac)
+  location: string; // Emplacement physique dans ce magasin (ex: R1-A2, Zone Paquets B3)
+  quantity: number; // Quantité physique disponible dans ce lot (>= 0)
+  invoiceNumber?: string; // N° facture de commande optionnel associé à ce lot
+  updatedAt?: string;
+}
+
+export const PACKAGING_SUGGESTIONS: string[] = [
+  'Sachet',
+  'Paquet',
+  'Boîte',
+  'Carton',
+  'Vrac',
+  'Unité',
+];
+
 export interface WarehouseStock {
   articleId: string;
   warehouseId: string;
@@ -194,6 +213,7 @@ export interface WarehouseStock {
   brandBreakdown?: Record<string, number>; // Détail physique par marque (ex: { "Caterpillar": 2, "CTP": 8 })
   brandLocations?: Record<string, string>; // Emplacement(s) par marque dans ce magasin
   brandInvoices?: Record<string, string>; // Numéro(s) de facture de commande par marque
+  locationSlots?: StockLocationSlot[]; // Ventilation multi-emplacements / conditionnements dans ce magasin
   shelfLocation?: string; // Emplacement spécifique dans ce magasin
   invoiceNumber?: string; // Numéro de facture de commande associé
   lastInventoryDate?: string;
@@ -219,6 +239,11 @@ export interface StockMovement {
   totalPrice?: number; // Total FCFA
   stockBefore?: number; // Stock avant opération (magasin concerné)
   stockAfter?: number; // Stock après opération
+  brand?: string; // Marque concernée par le mouvement
+  packaging?: string; // Conditionnement concerné (Sachet, Paquet...)
+  locationLabel?: string; // Libellé lisible de l'emplacement / conditionnement
+  sourceLocationSlotId?: string; // Lot d'emplacement source (SORTIE / TRANSFERT)
+  targetLocationSlotId?: string; // Lot d'emplacement destination (ENTREE / TRANSFERT)
   notes?: string;
 }
 
@@ -239,7 +264,9 @@ export interface InventoryItemCount {
   brand?: string; // Marque spécifique de la pièce (ex: Caterpillar, Donaldson, CTP)
   brandReference?: string; // Référence propre à cette marque
   location?: string; // Emplacement de cette marque dans le magasin
-  theoreticalQty: number; // Stock théorique gelé pour cette marque
+  locationSlotId?: string; // Identifiant du lot d'emplacement (multi-emplacements)
+  packaging?: string; // Conditionnement (ex: Sachet, Paquet)
+  theoreticalQty: number; // Stock théorique gelé pour cette marque / cet emplacement
   countedQty: number | null; // Saisie du magasinier (null = non compté)
   variance: number; // countedQty - theoreticalQty
   unitCost: number; // Prix achat FCFA de cette marque
@@ -387,6 +414,8 @@ export interface SaleItem {
   sourceWarehouseId?: string; // Magasin d'origine sélectionné lors de la vente
   sourceWarehouseName?: string; // Nom du magasin d'origine
   sourceLocation?: string; // Emplacement rayon dans ce magasin
+  sourceLocationSlotId?: string; // Identifiant du lot d'emplacement prélevé
+  sourcePackaging?: string; // Conditionnement prélevé (ex: Sachet, Paquet)
 }
 
 export type SaleStatus = 'VALIDATED' | 'CANCELLED' | 'REFUNDED';
@@ -452,6 +481,9 @@ export interface SaleReturnItem {
   unitPrice: number;
   totalRefund: number;
   warehouseId: string;
+  sourceLocationSlotId?: string;
+  sourceLocation?: string;
+  sourcePackaging?: string;
   reason: 'DEFECTIVE' | 'WRONG_ITEM' | 'CUSTOMER_RETRACTION' | 'OTHER';
   reasonDetail?: string;
 }
@@ -487,6 +519,9 @@ export interface ProcessSaleReturnParams {
     reason: 'DEFECTIVE' | 'WRONG_ITEM' | 'CUSTOMER_RETRACTION' | 'OTHER';
     reasonDetail?: string;
     warehouseId?: string;
+    sourceLocationSlotId?: string;
+    sourceLocation?: string;
+    sourcePackaging?: string;
   }[];
   refundMethod: 'ESPECES' | 'WAVE' | 'ORANGE_MONEY' | 'AVOIR_CLIENT' | 'RETOUR_STOCK_SEUL';
   notes?: string;
@@ -520,6 +555,8 @@ export interface UpdateSaleParams {
     sourceWarehouseId?: string;
     sourceWarehouseName?: string;
     sourceLocation?: string;
+    sourceLocationSlotId?: string;
+    sourcePackaging?: string;
     brandReference?: string;
     selectedBrandOfferId?: string;
   }[];
@@ -819,6 +856,8 @@ export interface SavedSaleDraftItem {
   sourceWarehouseId?: string;
   sourceWarehouseName?: string;
   sourceLocation?: string;
+  sourceLocationSlotId?: string;
+  sourcePackaging?: string;
 }
 
 export interface SavedSaleDraft {

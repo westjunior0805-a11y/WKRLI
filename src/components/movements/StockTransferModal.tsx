@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useStock } from '../../context/StockContext';
-import { Article, ArticleBrandOffer } from '../../types';
+import { Article, ArticleBrandOffer, PACKAGING_SUGGESTIONS } from '../../types';
 import {
   X,
   ArrowLeftRight,
@@ -19,6 +19,9 @@ import {
   getEffectiveArticleBrandOffers,
   getBrandStockAcrossWarehouses,
   getSingleWarehouseBrandLocation,
+  getWarehouseBrandLocationSlots,
+  formatSlotDisplayLabel,
+  isVirtualLegacySlotId,
   stripWarehousePrefix,
 } from '../../utils/articleHelpers';
 import { NumericInput } from '../common/NumericInput';
@@ -38,7 +41,12 @@ interface TransferCartItem {
   unit: string;
   brand?: string;
   quantity: number;
+  sourceLocationSlotId?: string;
+  sourceSlotLabel?: string;
+  targetLocationSlotId?: string;
+  targetPackaging?: string;
   targetLocation: string;
+  createNewTargetSlot?: boolean;
 }
 
 export const StockTransferModal: React.FC<StockTransferModalProps> = ({
@@ -61,6 +69,9 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
   // Composer fields for adding a piece
   const [articleId, setArticleId] = useState('');
   const [selectedBrand, setSelectedBrand] = useState<string | undefined>(undefined);
+  const [sourceSlotId, setSourceSlotId] = useState<string>('');
+  const [targetSlotMode, setTargetSlotMode] = useState<string>('__NEW__');
+  const [targetPackaging, setTargetPackaging] = useState<string>('');
   const [quantity, setQuantity] = useState<number>(1);
   const [targetLocation, setTargetLocation] = useState<string>('');
 
@@ -83,6 +94,9 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
       setTargetWhId('');
       setArticleId(initArtId);
       setSelectedBrand(undefined);
+      setSourceSlotId('');
+      setTargetSlotMode('__NEW__');
+      setTargetPackaging('');
       setQuantity(1);
       setTargetLocation('');
       setTransferItems([]);
@@ -96,10 +110,12 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     }
   }, [isOpen, preselectedArticleId]);
 
-  // Pre-fill targetLocation with any existing location in targetWhId for the composer article/brand
+  // Pre-fill targetLocation / targetSlotMode with existing slots in targetWhId for the composer article/brand
   useEffect(() => {
     if (!articleId || !targetWhId) {
       setTargetLocation('');
+      setTargetSlotMode('__NEW__');
+      setTargetPackaging('');
       return;
     }
     const art = articles.find((a) => a.id === articleId);
@@ -108,15 +124,30 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     const tgtStock = artStocks.find((s) => s.warehouseId === targetWhId);
     const tgtWh = warehouses.find((w) => w.id === targetWhId);
     const bName = selectedBrand !== undefined ? selectedBrand : cleanBrandName(art.brand);
-    const existingLoc = getSingleWarehouseBrandLocation(
-      tgtStock,
-      art,
-      bName,
-      targetWhId,
-      warehouses,
-      artStocks
-    );
-    setTargetLocation(stripWarehousePrefix(existingLoc, warehouses, tgtWh?.name));
+    const tgtSlots = tgtStock
+      ? getWarehouseBrandLocationSlots(tgtStock, art, bName, tgtWh?.name, warehouses).filter(
+          (sl) => sl.quantity > 0 || Boolean(sl.packaging) || sl.location !== 'Non renseigné'
+        )
+      : [];
+    if (tgtSlots.length > 0) {
+      const first = tgtSlots[0];
+      setTargetSlotMode(first.id);
+      setTargetPackaging(first.packaging || '');
+      const stripped = stripWarehousePrefix(first.location, warehouses, tgtWh?.name);
+      setTargetLocation(stripped === 'Non renseigné' ? '' : stripped);
+    } else {
+      setTargetSlotMode('__NEW__');
+      const existingLoc = getSingleWarehouseBrandLocation(
+        tgtStock,
+        art,
+        bName,
+        targetWhId,
+        warehouses,
+        artStocks
+      );
+      const stripped = stripWarehousePrefix(existingLoc, warehouses, tgtWh?.name);
+      setTargetLocation(stripped === 'Non renseigné' ? '' : stripped);
+    }
   }, [articleId, targetWhId, selectedBrand, articles, stocks, warehouses]);
 
   const sourceWh = warehouses.find((w) => w.id === sourceWhId);
@@ -135,23 +166,34 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     (s) => s.warehouseId === targetWhId
   );
 
-  // Helper: get exact available stock in sourceWhId for any (articleId, optional brand)
-  const getAvailableStockInSource = (artId: string, brand?: string): number => {
+  // Helper: get exact available stock in sourceWhId for any (articleId, optional brand, optional slotId)
+  const getAvailableStockInSource = (
+    artId: string,
+    brand?: string,
+    slotId?: string
+  ): number => {
     if (!sourceWhId || !artId) return 0;
     const art = articles.find((a) => a.id === artId);
     if (!art) return 0;
     const srcRec = stocks.find((s) => s.articleId === artId && s.warehouseId === sourceWhId);
     if (!srcRec) return 0;
+    if (slotId) {
+      const bName = brand !== undefined ? cleanBrandName(brand) : cleanBrandName(art.brand);
+      const slots = getWarehouseBrandLocationSlots(srcRec, art, bName, sourceWh?.name, warehouses);
+      const matched = slots.find((sl) => sl.id === slotId);
+      if (matched) return matched.quantity;
+    }
     if (brand !== undefined) {
       return getBrandStockAcrossWarehouses([srcRec], art, cleanBrandName(brand), sourceWhId);
     }
     return getStockForArticleAndWarehouse(artId, sourceWhId);
   };
 
-  // Helper: quantity already queued in transferItems for (artId, brand)
-  const getQueuedQuantity = (artId: string, brand?: string): number => {
+  // Helper: quantity already queued in transferItems for (artId, brand, optional slotId)
+  const getQueuedQuantity = (artId: string, brand?: string, slotId?: string): number => {
     return transferItems.reduce((sum, item) => {
       if (item.articleId !== artId) return sum;
+      if (slotId && (item.sourceLocationSlotId || '') !== slotId) return sum;
       if (brand !== undefined) {
         const normB = cleanBrandName(brand).toLowerCase();
         const itemB = item.brand !== undefined ? cleanBrandName(item.brand).toLowerCase() : null;
@@ -272,7 +314,65 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     return list;
   }, [selectedArticle, allArticleBrands, sourceStockRecord, sourceWhId, articleStocksForSelected]);
 
+  const effectiveComposerBrandForSlots =
+    selectedBrand !== undefined
+      ? cleanBrandName(selectedBrand)
+      : sourceBrandsList.length === 1
+      ? cleanBrandName(sourceBrandsList[0].brand)
+      : selectedArticle
+      ? cleanBrandName(selectedArticle.brand)
+      : '';
+
+  const sourceBrandSlots = useMemo(() => {
+    if (!selectedArticle || !sourceWhId || !sourceStockRecord) return [];
+    return getWarehouseBrandLocationSlots(
+      sourceStockRecord,
+      selectedArticle,
+      effectiveComposerBrandForSlots,
+      sourceWh?.name,
+      warehouses
+    );
+  }, [
+    selectedArticle,
+    sourceWhId,
+    sourceStockRecord,
+    effectiveComposerBrandForSlots,
+    sourceWh?.name,
+    warehouses,
+  ]);
+
+  const targetBrandSlots = useMemo(() => {
+    if (!selectedArticle || !targetWhId || !targetStockRecord) return [];
+    return getWarehouseBrandLocationSlots(
+      targetStockRecord,
+      selectedArticle,
+      effectiveComposerBrandForSlots,
+      targetWh?.name,
+      warehouses
+    ).filter(
+      (sl) => sl.quantity > 0 || Boolean(sl.packaging) || sl.location !== 'Non renseigné'
+    );
+  }, [
+    selectedArticle,
+    targetWhId,
+    targetStockRecord,
+    effectiveComposerBrandForSlots,
+    targetWh?.name,
+    warehouses,
+  ]);
+
+  useEffect(() => {
+    if (sourceBrandSlots.length === 1) {
+      setSourceSlotId(sourceBrandSlots[0].id);
+    } else {
+      setSourceSlotId('');
+    }
+  }, [articleId, sourceWhId, selectedBrand, sourceBrandSlots.length]);
+
   if (!isOpen) return null;
+
+  const selectedSourceSlot = sourceBrandSlots.find((sl) => sl.id === sourceSlotId);
+  const requiresSourceSlotChoice = sourceBrandSlots.length > 1;
 
   const totalAvailableAtSource =
     sourceWhId && articleId ? getStockForArticleAndWarehouse(articleId, sourceWhId) : 0;
@@ -282,7 +382,9 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
           (b) => cleanBrandName(b.brand).toLowerCase() === cleanBrandName(selectedBrand).toLowerCase()
         )
       : undefined;
-  const availableAtSource = selectedBrandEntry
+  const availableAtSource = selectedSourceSlot
+    ? selectedSourceSlot.quantity
+    : selectedBrandEntry
     ? selectedBrandEntry.qty
     : totalAvailableAtSource;
 
@@ -293,8 +395,13 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
       ? sourceBrandsList[0].brand
       : undefined;
 
+  const cleanSelectedSourceSlotId =
+    selectedSourceSlot && !isVirtualLegacySlotId(selectedSourceSlot.id)
+      ? selectedSourceSlot.id
+      : undefined;
+
   const alreadyQueuedForComposer = articleId
-    ? getQueuedQuantity(articleId, effectiveComposerBrand)
+    ? getQueuedQuantity(articleId, effectiveComposerBrand, cleanSelectedSourceSlotId)
     : 0;
   const remainingAvailableForComposer = Math.max(0, availableAtSource - alreadyQueuedForComposer);
 
@@ -305,6 +412,7 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
   const isComposerReadyToAdd =
     !!selectedArticle &&
     !!sourceWhId &&
+    (!requiresSourceSlotChoice || !!selectedSourceSlot) &&
     quantity > 0 &&
     quantity <= remainingAvailableForComposer;
 
@@ -318,12 +426,16 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
   });
 
   const itemValidationErrors = transferItems.map((it) => {
-    const brandAvail = getAvailableStockInSource(it.articleId, it.brand);
+    const slotOrBrandAvail = getAvailableStockInSource(
+      it.articleId,
+      it.brand,
+      it.sourceLocationSlotId
+    );
     const totalArtAvail = getAvailableStockInSource(it.articleId);
     const totalQueuedForArt = queuedTotalByArticle.get(it.articleId) || 0;
     if (it.quantity <= 0) return 'Quantité invalide';
-    if (it.quantity > brandAvail) {
-      return `Stock dispo insuffisant (${brandAvail} max)`;
+    if (it.quantity > slotOrBrandAvail) {
+      return `Stock dispo insuffisant (${slotOrBrandAvail} max)`;
     }
     if (totalQueuedForArt > totalArtAvail) {
       return `Cumul article > stock dépôt (${totalArtAvail} max)`;
@@ -366,7 +478,20 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     if (!selectedArticle) return null;
     const cleanBrand =
       effectiveComposerBrand !== undefined ? cleanBrandName(effectiveComposerBrand) : undefined;
-    const itemKey = `${selectedArticle.id}__${cleanBrand !== undefined ? cleanBrand.toLowerCase() : '__all__'}`;
+    const srcSlotId =
+      selectedSourceSlot && !isVirtualLegacySlotId(selectedSourceSlot.id)
+        ? selectedSourceSlot.id
+        : undefined;
+    const isNewTarget = targetSlotMode === '__NEW__';
+    const tgtSlotId =
+      !isNewTarget && targetSlotMode && !isVirtualLegacySlotId(targetSlotMode)
+        ? targetSlotMode
+        : undefined;
+    const effectiveTargetPkg =
+      targetPackaging.trim() || selectedSourceSlot?.packaging || undefined;
+    const itemKey = `${selectedArticle.id}__${
+      cleanBrand !== undefined ? cleanBrand.toLowerCase() : '__all__'
+    }__${srcSlotId || '__def__'}__${tgtSlotId || targetLocation.trim().toLowerCase() || '__new__'}`;
     return {
       key: itemKey,
       articleId: selectedArticle.id,
@@ -375,7 +500,12 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
       unit: selectedArticle.unit || 'U',
       brand: cleanBrand,
       quantity: Math.max(1, Math.floor(Number(quantity) || 0)),
+      sourceLocationSlotId: srcSlotId,
+      sourceSlotLabel: selectedSourceSlot ? formatSlotDisplayLabel(selectedSourceSlot) : undefined,
+      targetLocationSlotId: tgtSlotId,
+      targetPackaging: effectiveTargetPkg,
       targetLocation: targetLocation.trim(),
+      createNewTargetSlot: isNewTarget && targetBrandSlots.length > 0,
     };
   };
 
@@ -389,6 +519,12 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     }
     if (!selectedArticle) {
       setErrorMessage('Veuillez sélectionner une pièce à ajouter.');
+      return;
+    }
+    if (requiresSourceSlotChoice && !selectedSourceSlot) {
+      setErrorMessage(
+        'Cette pièce est stockée sur plusieurs emplacements au départ. Veuillez choisir l’emplacement source.'
+      );
       return;
     }
     const qtyToAdd = Math.floor(Number(quantity) || 0);
@@ -423,6 +559,9 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     // Reset composer for fast next-piece addition
     setArticleId('');
     setSelectedBrand(undefined);
+    setSourceSlotId('');
+    setTargetSlotMode('__NEW__');
+    setTargetPackaging('');
     setQuantity(1);
     setTargetLocation('');
     setInfoMessage(
@@ -465,6 +604,12 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     // Build final items list: queued items + any valid piece currently selected in the composer
     const finalItems: TransferCartItem[] = [...transferItems];
     if (selectedArticle) {
+      if (requiresSourceSlotChoice && !selectedSourceSlot) {
+        setErrorMessage(
+          `Veuillez choisir l’emplacement source pour ${selectedArticle.mainReference} avant de continuer.`
+        );
+        return;
+      }
       const qtyToAdd = Math.floor(Number(quantity) || 0);
       if (qtyToAdd <= 0) {
         setErrorMessage('La quantité de la pièce sélectionnée doit être supérieure à zéro.');
@@ -499,10 +644,14 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     // Final stock check across all items in finalItems
     const artTotals = new Map<string, number>();
     for (const it of finalItems) {
-      const brandAvail = getAvailableStockInSource(it.articleId, it.brand);
-      if (it.quantity <= 0 || it.quantity > brandAvail) {
+      const slotOrBrandAvail = getAvailableStockInSource(
+        it.articleId,
+        it.brand,
+        it.sourceLocationSlotId
+      );
+      if (it.quantity <= 0 || it.quantity > slotOrBrandAvail) {
         setErrorMessage(
-          `${it.mainReference}${it.brand ? ` (${it.brand})` : ''} : stock insuffisant dans ${sourceWh?.name} (${brandAvail} dispo, ${it.quantity} demandé).`
+          `${it.mainReference}${it.brand ? ` (${it.brand})` : ''} : stock insuffisant dans ${sourceWh?.name} (${slotOrBrandAvail} dispo, ${it.quantity} demandé).`
         );
         return;
       }
@@ -536,7 +685,11 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
         targetWarehouseId: targetWhId,
         quantity: it.quantity,
         brand: it.brand,
+        sourceLocationSlotId: it.sourceLocationSlotId,
+        targetLocationSlotId: it.targetLocationSlotId,
+        targetPackaging: it.targetPackaging,
         targetLocation: it.targetLocation.trim() || undefined,
+        createNewTargetSlot: it.createNewTargetSlot,
       })),
       documentRef: documentRef.trim(),
       reason: reason.trim() || `Transfert de ${sourceWh?.code} vers ${targetWh?.code}`,
@@ -859,7 +1012,37 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                 </div>
               )}
 
-              {/* Quantity + Target Location + Add Button */}
+              {/* Source & Target Multi-Location Slots */}
+              {selectedArticle && requiresSourceSlotChoice && (
+                <div className="p-2.5 bg-amber-50/80 border border-amber-300 rounded-lg space-y-1.5">
+                  <label className="block text-[11px] font-bold text-amber-950 uppercase flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-amber-700" />
+                    Emplacement source à prélever ({sourceWh?.name}) *
+                  </label>
+                  <select
+                    value={sourceSlotId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSourceSlotId(val);
+                      const chosen = sourceBrandSlots.find((sl) => sl.id === val);
+                      if (chosen?.packaging && targetSlotMode === '__NEW__' && !targetPackaging) {
+                        setTargetPackaging(chosen.packaging);
+                      }
+                      setErrorMessage('');
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white border border-amber-400 rounded-lg text-slate-900 focus:outline-none focus:border-amber-600"
+                  >
+                    <option value="">-- Choisir l’emplacement de départ --</option>
+                    {sourceBrandSlots.map((sl) => (
+                      <option key={sl.id} value={sl.id}>
+                        {formatSlotDisplayLabel(sl)} — Dispo : {sl.quantity} {selectedArticle.unit}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Quantity + Target Slot/Location + Add Button */}
               {selectedArticle && (
                 <div className="space-y-3 pt-1">
                   {/* Compact Stock Preview */}
@@ -893,14 +1076,60 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                    <div className="sm:col-span-3">
+                  {targetWhId && targetBrandSlots.length > 0 && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 uppercase mb-1">
+                        Emplacement d’arrivée ({targetWh?.code})
+                      </label>
+                      <select
+                        value={targetSlotMode}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setTargetSlotMode(val);
+                          if (val === '__NEW__') {
+                            setTargetPackaging(selectedSourceSlot?.packaging || '');
+                            setTargetLocation('');
+                          } else {
+                            const matched = targetBrandSlots.find((sl) => sl.id === val);
+                            if (matched) {
+                              setTargetPackaging(matched.packaging || '');
+                              const stripped = stripWarehousePrefix(
+                                matched.location,
+                                warehouses,
+                                targetWh?.name
+                              );
+                              setTargetLocation(stripped === 'Non renseigné' ? '' : stripped);
+                            }
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-amber-500"
+                      >
+                        {targetBrandSlots.map((sl) => (
+                          <option key={sl.id} value={sl.id}>
+                            Ajouter à : {formatSlotDisplayLabel(sl)} (Stock : {sl.quantity})
+                          </option>
+                        ))}
+                        <option value="__NEW__">
+                          + Nouvel emplacement / conditionnement dans {targetWh?.name}
+                        </option>
+                      </select>
+                    </div>
+                  )}
+
+                  <datalist id="transfer-packaging-datalist">
+                    {PACKAGING_SUGGESTIONS.map((pkg) => (
+                      <option key={pkg} value={pkg} />
+                    ))}
+                  </datalist>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                    <div className="sm:col-span-2">
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-[11px] font-semibold text-slate-700 uppercase">
-                          Quantité *
+                          Qté *
                         </label>
-                        <span className="text-[11px] text-slate-500 font-mono tabular-nums">
-                          Max {remainingAvailableForComposer}
+                        <span className="text-[10px] text-slate-500 font-mono tabular-nums">
+                          /{remainingAvailableForComposer}
                         </span>
                       </div>
                       <NumericInput
@@ -909,11 +1138,25 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                         value={quantity}
                         onChange={(val) => setQuantity(Math.max(1, Math.floor(val)))}
                         placeholder="1"
-                        className="w-full px-3 py-2 text-sm font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 tabular-nums"
+                        className="w-full px-2.5 py-2 text-sm font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 tabular-nums"
                       />
                     </div>
 
-                    <div className="sm:col-span-5">
+                    <div className="sm:col-span-3">
+                      <label className="text-[11px] font-semibold text-slate-700 uppercase mb-1 block truncate">
+                        Cond. cible
+                      </label>
+                      <input
+                        type="text"
+                        list="transfer-packaging-datalist"
+                        value={targetPackaging}
+                        onChange={(e) => setTargetPackaging(e.target.value)}
+                        placeholder="Sachet, Paquet..."
+                        className="w-full px-2.5 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-4">
                       <label className="text-[11px] font-semibold text-slate-700 uppercase mb-1 flex items-center gap-1">
                         <MapPin className="w-3 h-3 text-amber-600" />
                         <span className="truncate">Empl. {targetWh?.code || 'cible'}</span>
@@ -922,20 +1165,20 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                         type="text"
                         value={targetLocation}
                         onChange={(e) => setTargetLocation(e.target.value)}
-                        placeholder="Ex: Rayon A1 (optionnel)"
+                        placeholder="Ex: Rayon A1"
                         className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
                       />
                     </div>
 
-                    <div className="sm:col-span-4">
+                    <div className="sm:col-span-3">
                       <button
                         type="button"
                         onClick={handleAddPieceToQueue}
                         disabled={!isComposerReadyToAdd}
-                        className="w-full px-3 py-2 text-xs font-bold bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        className="w-full px-2.5 py-2 text-xs font-bold bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg transition-colors inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        <Plus className="w-4 h-4 text-amber-400" />
-                        Ajouter à la liste
+                        <Plus className="w-3.5 h-3.5 text-amber-400" />
+                        Ajouter
                       </button>
                     </div>
                   </div>
@@ -969,7 +1212,11 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                 <div className="divide-y divide-slate-200 max-h-60 overflow-y-auto">
                   {transferItems.map((item, idx) => {
                     const rowError = itemValidationErrors[idx];
-                    const availInSrc = getAvailableStockInSource(item.articleId, item.brand);
+                    const availInSrc = getAvailableStockInSource(
+                      item.articleId,
+                      item.brand,
+                      item.sourceLocationSlotId
+                    );
                     return (
                       <div
                         key={item.key}
@@ -994,6 +1241,13 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
                           <div className="text-[11px] text-slate-600 truncate">
                             {item.designation}
                           </div>
+                          {(item.sourceSlotLabel || item.targetPackaging) && (
+                            <div className="text-[10px] font-mono text-amber-800 mt-0.5 truncate">
+                              {item.sourceSlotLabel ? `Départ : ${item.sourceSlotLabel}` : ''}
+                              {item.sourceSlotLabel && item.targetPackaging ? ' ➔ ' : ''}
+                              {item.targetPackaging ? `Cible : ${item.targetPackaging}` : ''}
+                            </div>
+                          )}
                           {rowError && (
                             <div className="text-[11px] font-semibold text-rose-700 mt-0.5">
                               {rowError}

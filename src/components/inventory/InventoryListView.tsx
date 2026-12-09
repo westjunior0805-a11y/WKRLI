@@ -4,9 +4,10 @@ import { ArticleCategory, InventoryScope } from '../../types';
 import { formatDate, formatFCFA } from '../../utils/formatters';
 import {
   cleanBrandName,
+  formatSlotDisplayLabel,
   getArticleBrandOffers,
-  getBrandLocation,
-  stripWarehousePrefix,
+  getBrandStockAcrossWarehouses,
+  getWarehouseBrandLocationSlots,
 } from '../../utils/articleHelpers';
 import {
   ClipboardCheck,
@@ -96,121 +97,90 @@ export const InventoryListView: React.FC<InventoryListViewProps> = ({ onSuccess 
     setShowNewModal(true);
   };
 
-  // Extraction cohérente des lignes prévues (alignée sur StockContext.buildBrandInventoryItemsForWarehouse)
+  // Extraction cohérente des lignes prévues (alignée 1-à-1 sur StockContext.buildBrandInventoryItemsForWarehouse)
   const previewRowsForWarehouse = useMemo(() => {
     if (!selectedWarehouseForNew) return [];
-    const targetWh = warehouses.find((w) => w.id === selectedWarehouseForNew);
-    const activeArticles = articles.filter((a) => a.status === 'active');
+    const activeArticles = articles.filter((a) => a.status !== 'archived');
     const rows: Array<{
       articleId: string;
       brand: string;
       location: string;
+      packaging?: string;
       category: ArticleCategory;
       qty: number;
     }> = [];
 
     for (const art of activeArticles) {
-      const stockRecord = stocks.find(
-        (s) => s.articleId === art.id && s.warehouseId === selectedWarehouseForNew
-      );
+      const artStocks = stocks.filter((s) => s.articleId === art.id);
+      const stockRecord = artStocks.find((s) => s.warehouseId === selectedWarehouseForNew);
       const offers = getArticleBrandOffers(art);
-      const brandMap = new Map<string, { brand: string; qty: number; location: string }>();
+      const brandSet = new Map<string, string>();
 
-      const normLoc = (rawLoc?: string) => {
-        const cleaned = stripWarehousePrefix(rawLoc, warehouses, targetWh?.name);
-        return cleaned || 'Non renseigné';
-      };
-
-      const upsertRow = (rawBrand: string, qty: number, loc?: string) => {
-        const cleaned = cleanBrandName(rawBrand);
-        const key = cleaned.toLowerCase();
-        const existing = brandMap.get(key);
-        const resolvedLoc = normLoc(loc || stockRecord?.shelfLocation || art.defaultLocation);
-        if (existing) {
-          existing.qty = Math.max(existing.qty, qty);
-          if (existing.location === 'Non renseigné' && resolvedLoc !== 'Non renseigné') {
-            existing.location = resolvedLoc;
-          }
-        } else {
-          brandMap.set(key, { brand: cleaned, qty, location: resolvedLoc });
-        }
-      };
-
-      // 1. Offres catalogue
       for (const offer of offers) {
-        const offerBrand = cleanBrandName(offer.brand);
-        let qty = 0;
-        if (stockRecord?.brandBreakdown) {
-          const bkKey = Object.keys(stockRecord.brandBreakdown).find(
-            (k) => cleanBrandName(k).toLowerCase() === offerBrand.toLowerCase()
-          );
-          if (bkKey !== undefined) {
-            qty = Math.max(0, Number(stockRecord.brandBreakdown[bkKey]) || 0);
-          }
-        }
-        const loc =
-          getBrandLocation(stocks, art, offerBrand, selectedWarehouseForNew, warehouses) ||
-          offer.location ||
-          stockRecord?.shelfLocation ||
-          art.defaultLocation;
-        upsertRow(offerBrand, qty, loc);
+        const cleanB = cleanBrandName(offer.brand);
+        const normB = cleanB.toLowerCase();
+        if (!brandSet.has(normB)) brandSet.set(normB, cleanB);
       }
 
-      // 2. Marques présentes dans brandBreakdown
       if (stockRecord?.brandBreakdown) {
         for (const [rawBrand, rawQty] of Object.entries(stockRecord.brandBreakdown)) {
-          const bName = cleanBrandName(rawBrand);
-          const qty = Math.max(0, Number(rawQty) || 0);
-          const loc =
-            getBrandLocation(stocks, art, bName, selectedWarehouseForNew, warehouses) ||
-            stockRecord.shelfLocation ||
-            art.defaultLocation;
-          upsertRow(bName, qty, loc);
+          const cleanB = cleanBrandName(rawBrand);
+          const bQty = Math.max(0, Number(rawQty) || 0);
+          if (!cleanB && bQty <= 0) continue;
+          const normB = cleanB.toLowerCase();
+          if (!brandSet.has(normB)) brandSet.set(normB, cleanB);
         }
       }
 
-      // 3. Marques présentes dans brandLocations
       if (stockRecord?.brandLocations) {
-        for (const [rawBrand, rawLoc] of Object.entries(stockRecord.brandLocations)) {
-          const bName = cleanBrandName(rawBrand);
-          if (!bName) continue;
-          upsertRow(bName, 0, rawLoc);
+        for (const rawBrand of Object.keys(stockRecord.brandLocations)) {
+          const cleanB = cleanBrandName(rawBrand);
+          if (!cleanB) continue;
+          const normB = cleanB.toLowerCase();
+          if (!brandSet.has(normB)) brandSet.set(normB, cleanB);
+        }
+      }
+
+      if (stockRecord?.locationSlots) {
+        for (const sl of stockRecord.locationSlots) {
+          const cleanB = cleanBrandName(sl.brand);
+          const normB = cleanB.toLowerCase();
+          if (!brandSet.has(normB)) brandSet.set(normB, cleanB);
         }
       }
 
       // Supprimer l'entrée fantôme "" uniquement si son stock est 0 et qu'au moins une vraie marque existe
-      if (brandMap.size > 1 && brandMap.has('') && (brandMap.get('')?.qty || 0) <= 0) {
-        brandMap.delete('');
+      if (brandSet.size > 1 && brandSet.has('')) {
+        const unbrandedWhQty = getBrandStockAcrossWarehouses(
+          artStocks,
+          art,
+          '',
+          selectedWarehouseForNew
+        );
+        if (unbrandedWhQty <= 0) {
+          brandSet.delete('');
+        }
       }
 
-      // Fallback si aucune offre ni breakdown
-      if (brandMap.size === 0) {
-        const fallbackBrand = cleanBrandName(art.brand);
-        const fallbackQty = Math.max(0, Number(stockRecord?.quantity) || 0);
-        const fallbackLoc = normLoc(stockRecord?.shelfLocation || art.defaultLocation);
-        brandMap.set(fallbackBrand.toLowerCase(), {
-          brand: fallbackBrand,
-          qty: fallbackQty,
-          location: fallbackLoc,
-        });
-      } else if (
-        brandMap.size === 1 &&
-        stockRecord &&
-        stockRecord.quantity > 0 &&
-        (!stockRecord.brandBreakdown || Object.keys(stockRecord.brandBreakdown).length === 0)
-      ) {
-        const single = Array.from(brandMap.values())[0];
-        if (single.qty === 0) single.qty = stockRecord.quantity;
-      }
-
-      for (const entry of brandMap.values()) {
-        rows.push({
-          articleId: art.id,
-          brand: entry.brand,
-          location: entry.location,
-          category: art.category,
-          qty: entry.qty,
-        });
+      for (const brandName of brandSet.values()) {
+        const brandSlots = getWarehouseBrandLocationSlots(
+          stockRecord,
+          art,
+          brandName,
+          selectedWarehouseForNew,
+          warehouses,
+          artStocks
+        );
+        for (const slot of brandSlots) {
+          rows.push({
+            articleId: art.id,
+            brand: brandName,
+            location: formatSlotDisplayLabel(slot),
+            packaging: slot.packaging || undefined,
+            category: art.category,
+            qty: Math.max(0, Math.floor(Number(slot.quantity) || 0)),
+          });
+        }
       }
     }
 

@@ -192,6 +192,9 @@ export const MovementHistoryView: React.FC = () => {
           mvt.userName,
           mvt.notes,
           mvt.quantity,
+          mvt.brand,
+          mvt.packaging,
+          mvt.locationLabel,
           srcWh ? `${srcWh.name} ${srcWh.code} ${srcWh.location}` : '',
           tgtWh ? `${tgtWh.name} ${tgtWh.code} ${tgtWh.location}` : '',
         ];
@@ -669,9 +672,11 @@ export const MovementHistoryView: React.FC = () => {
                         <span className="text-[11px] text-slate-500 truncate block">
                           {art?.designation || ''}
                         </span>
-                        {art?.brand && (
-                          <span className="text-[10px] text-slate-400 font-medium">
-                            {art.brand}
+                        {(mvt.brand || art?.brand || mvt.locationLabel) && (
+                          <span className="text-[10px] text-slate-400 font-medium block truncate">
+                            {[mvt.brand || art?.brand, mvt.locationLabel]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </span>
                         )}
                       </td>
@@ -793,9 +798,11 @@ export const MovementHistoryView: React.FC = () => {
                       <p className="text-xs text-slate-600 line-clamp-1">
                         {art?.designation || mvt.reason}
                       </p>
-                      {art?.brand && (
-                        <span className="text-[10px] text-slate-400 font-medium">
-                          Marque : {art.brand}
+                      {(mvt.brand || art?.brand || mvt.locationLabel) && (
+                        <span className="text-[10px] text-slate-400 font-medium block truncate">
+                          {[mvt.brand || art?.brand, mvt.locationLabel]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </span>
                       )}
                     </div>
@@ -884,6 +891,14 @@ export const MovementHistoryView: React.FC = () => {
                   {getArticleById(selectedMovementDetail.articleId)?.unit}
                 </span>
               </div>
+              {(selectedMovementDetail.locationLabel || selectedMovementDetail.packaging) && (
+                <div className="flex justify-between py-1 border-b border-slate-100 gap-4">
+                  <span className="text-slate-500 shrink-0">Emplacement / Cond.</span>
+                  <span className="font-mono font-semibold text-amber-800 text-right">
+                    {selectedMovementDetail.locationLabel || selectedMovementDetail.packaging}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">N° Document justificatif</span>
                 <span className="font-mono font-semibold text-slate-900">

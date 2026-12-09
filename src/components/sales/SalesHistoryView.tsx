@@ -104,6 +104,9 @@ export const SalesHistoryView: React.FC = () => {
     catalogUnitPrice: number;
     discountAmount: number;
     sourceWarehouseId: string;
+    sourceLocationSlotId?: string;
+    sourceLocation?: string;
+    sourcePackaging?: string;
   }
   const [saleToEdit, setSaleToEdit] = useState<Sale | null>(null);
   const [editDate, setEditDate] = useState('');
@@ -344,6 +347,9 @@ export const SalesHistoryView: React.FC = () => {
       catalogUnitPrice: Math.max(0, Number(it.catalogUnitPrice) || Number(it.unitPrice) || 0),
       discountAmount: Math.max(0, Number(it.discountAmount) || 0),
       sourceWarehouseId: it.sourceWarehouseId || sale.warehouseId || warehouses[0]?.id || '',
+      sourceLocationSlotId: it.sourceLocationSlotId,
+      sourceLocation: it.sourceLocation,
+      sourcePackaging: it.sourcePackaging,
     }));
     setEditItems(mappedLines);
     const activeLinesNet = mappedLines.reduce(
@@ -487,6 +493,9 @@ export const SalesHistoryView: React.FC = () => {
         catalogUnitPrice: it.catalogUnitPrice,
         discountAmount: it.discountAmount,
         sourceWarehouseId: it.sourceWarehouseId || editWarehouseId || saleToEdit.warehouseId,
+        sourceLocationSlotId: it.sourceLocationSlotId,
+        sourceLocation: it.sourceLocation,
+        sourcePackaging: it.sourcePackaging,
       })),
     });
 
@@ -542,6 +551,9 @@ export const SalesHistoryView: React.FC = () => {
       reason: 'DEFECTIVE' | 'WRONG_ITEM' | 'CUSTOMER_RETRACTION' | 'OTHER';
       reasonDetail?: string;
       warehouseId?: string;
+      sourceLocationSlotId?: string;
+      sourceLocation?: string;
+      sourcePackaging?: string;
     }[] = [];
 
     Object.entries(returnItemSelections).forEach(([idxKey, val]) => {
@@ -557,6 +569,9 @@ export const SalesHistoryView: React.FC = () => {
           reason: val.reason,
           reasonDetail: val.detail || undefined,
           warehouseId: returnWarehouseId || saleForReturn.warehouseId,
+          sourceLocationSlotId: saleItem.sourceLocationSlotId,
+          sourceLocation: saleItem.sourceLocation,
+          sourcePackaging: saleItem.sourcePackaging,
         });
       }
     });

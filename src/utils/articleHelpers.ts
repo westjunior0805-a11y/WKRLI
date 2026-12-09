@@ -1,4 +1,4 @@
-import { Article, ArticleBrandOffer, Warehouse, WarehouseStock } from '../types';
+import { Article, ArticleBrandOffer, StockLocationSlot, Warehouse, WarehouseStock } from '../types';
 import { formatAED, formatFCFA } from './formatters';
 
 /**
@@ -538,6 +538,29 @@ export function getSingleWarehouseBrandLocation(
     return validShelves.map((shelf) => `${whName} : ${shelf}`).join(' • ');
   };
 
+  // 0. Check structured locationSlots first (multi-location / packaging aware)
+  if (st?.locationSlots && st.locationSlots.length > 0) {
+    const cleanTargetBrand = cleanBrandName(brandName).toLowerCase();
+    const matchedSlots = st.locationSlots.filter(
+      (slot) => cleanBrandName(slot.brand).toLowerCase() === cleanTargetBrand
+    );
+    if (matchedSlots.length > 0) {
+      const formattedLabels: string[] = [];
+      for (const slot of matchedSlots) {
+        const label = formatSlotDisplayLabel(slot);
+        if (label && label !== 'Non renseigné') {
+          const entry = `${whName} : ${label}`;
+          if (!formattedLabels.includes(entry)) {
+            formattedLabels.push(entry);
+          }
+        }
+      }
+      if (formattedLabels.length > 0) {
+        return formattedLabels.join(' • ');
+      }
+    }
+  }
+
   // 1. Check warehouse-specific brandLocations[brand]
   if (st?.brandLocations) {
     const matchKey = Object.keys(st.brandLocations).find(
@@ -818,3 +841,572 @@ export function getBrandInvoiceNumber(
 
   return article.invoiceNumber?.trim() || '-';
 }
+
+// ====================================================================
+// GESTION MULTI-EMPLACEMENTS & CONDITIONNEMENTS (SACHET / PAQUET / ETC.)
+// ====================================================================
+
+export const LEGACY_SLOT_PREFIX = '__legacy__';
+
+export function createLocationSlotId(): string {
+  return `slot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function isVirtualLegacySlotId(slotId?: string | null): boolean {
+  return Boolean(slotId && slotId.startsWith(LEGACY_SLOT_PREFIX));
+}
+
+export function normalizeSlotPackaging(val?: string | null): string {
+  return String(val || '').trim();
+}
+
+export function normalizeSlotLocation(
+  val?: string | null,
+  warehouses?: Warehouse[],
+  warehouseName?: string | null
+): string {
+  if (isEmptyLocationValue(val)) return '';
+  const stripped = stripWarehousePrefix(val, warehouses, warehouseName);
+  return isEmptyLocationValue(stripped) ? '' : stripped.trim();
+}
+
+/**
+ * Formats a clean human-readable label for a storage slot (e.g. "Sachet · R1-A2", "Paquet", or "R1-A2").
+ */
+export function formatSlotDisplayLabel(slot?: {
+  packaging?: string | null;
+  location?: string | null;
+}): string {
+  if (!slot) return 'Non renseigné';
+  const pkg = normalizeSlotPackaging(slot.packaging);
+  const loc = isEmptyLocationValue(slot.location) ? '' : String(slot.location).trim();
+  if (pkg && loc) return `${pkg} · ${loc}`;
+  if (pkg) return pkg;
+  if (loc) return loc;
+  return 'Non renseigné';
+}
+
+/**
+ * Returns the effective StockLocationSlot list for ONE specific (article, warehouse, brand).
+ * Backward-compatible: synthesizes a deterministic virtual single slot for legacy stock records.
+ */
+export function getWarehouseBrandLocationSlots(
+  stock: WarehouseStock | undefined,
+  article: Article,
+  brandName: string,
+  warehouseIdOrName?: string,
+  warehouses?: Warehouse[],
+  allArticleStocks?: WarehouseStock[]
+): StockLocationSlot[] {
+  const cleanBrand = cleanBrandName(brandName);
+  const normBrand = cleanBrand.toLowerCase();
+  const whObj = warehouses?.find(
+    (w) =>
+      (stock?.warehouseId && w.id === stock.warehouseId) ||
+      (warehouseIdOrName && (w.id === warehouseIdOrName || w.name === warehouseIdOrName))
+  );
+  const resolvedWarehouseId = stock?.warehouseId || whObj?.id || warehouseIdOrName || '';
+  const resolvedWarehouseName =
+    whObj?.name ||
+    (warehouseIdOrName && warehouseIdOrName !== resolvedWarehouseId ? warehouseIdOrName : undefined);
+
+  if (stock?.locationSlots && stock.locationSlots.length > 0) {
+    const matched = stock.locationSlots
+      .filter((s) => cleanBrandName(s.brand).toLowerCase() === normBrand)
+      .map((s) => ({
+        ...s,
+        brand: cleanBrand,
+        packaging: normalizeSlotPackaging(s.packaging),
+        location: normalizeSlotLocation(s.location, warehouses, resolvedWarehouseName),
+        quantity: Math.max(0, Math.floor(Number(s.quantity) || 0)),
+        invoiceNumber: s.invoiceNumber?.trim() || '',
+      }));
+    if (matched.length > 0) {
+      return matched;
+    }
+  }
+
+  // Legacy single-slot fallback
+  const qty = stock
+    ? getBrandStockAcrossWarehouses([stock], article, cleanBrand, resolvedWarehouseId)
+    : 0;
+  const rawLoc = getSingleWarehouseBrandLocation(
+    stock,
+    article,
+    cleanBrand,
+    resolvedWarehouseId,
+    warehouses,
+    allArticleStocks || (stock ? [stock] : undefined)
+  );
+  const pureLoc = normalizeSlotLocation(rawLoc, warehouses, resolvedWarehouseName);
+  const rawInv = getBrandInvoiceNumber(
+    stock ? [stock] : [],
+    article,
+    cleanBrand,
+    resolvedWarehouseId
+  );
+  const cleanInv = rawInv === '-' ? '' : rawInv;
+
+  return [
+    {
+      id: `${LEGACY_SLOT_PREFIX}${normBrand || 'unbranded'}`,
+      brand: cleanBrand,
+      packaging: '',
+      location: pureLoc,
+      quantity: Math.max(0, Math.floor(Number(qty) || 0)),
+      invoiceNumber: cleanInv,
+      updatedAt: stock?.updatedAt,
+    },
+  ];
+}
+
+/**
+ * Returns all effective StockLocationSlots across ALL brands present in a given warehouse for an article.
+ */
+export function getAllWarehouseLocationSlots(
+  stock: WarehouseStock | undefined,
+  article: Article,
+  warehouseId: string,
+  warehouses?: Warehouse[],
+  allArticleStocks?: WarehouseStock[]
+): StockLocationSlot[] {
+  const whObj = warehouses?.find((w) => w.id === warehouseId);
+  const offers = getEffectiveArticleBrandOffers(
+    article,
+    allArticleStocks || (stock ? [stock] : undefined)
+  );
+
+  const brandKeys = new Map<string, string>();
+  offers.forEach((o) => {
+    const cb = cleanBrandName(o.brand);
+    brandKeys.set(cb.toLowerCase(), cb);
+  });
+  if (stock?.locationSlots) {
+    stock.locationSlots.forEach((s) => {
+      const cb = cleanBrandName(s.brand);
+      brandKeys.set(cb.toLowerCase(), cb);
+    });
+  }
+  if (stock?.brandBreakdown) {
+    Object.keys(stock.brandBreakdown).forEach((k) => {
+      const cb = cleanBrandName(k);
+      brandKeys.set(cb.toLowerCase(), cb);
+    });
+  }
+  if (brandKeys.size === 0) {
+    const cb = cleanBrandName(article.brand);
+    brandKeys.set(cb.toLowerCase(), cb);
+  }
+
+  // If stock already has explicit locationSlots, collect them and append any brand missing from locationSlots
+  const result: StockLocationSlot[] = [];
+  const coveredBrands = new Set<string>();
+
+  if (stock?.locationSlots && stock.locationSlots.length > 0) {
+    for (const s of stock.locationSlots) {
+      const cb = cleanBrandName(s.brand);
+      coveredBrands.add(cb.toLowerCase());
+      result.push({
+        ...s,
+        brand: cb,
+        packaging: normalizeSlotPackaging(s.packaging),
+        location: normalizeSlotLocation(s.location, warehouses, whObj?.name),
+        quantity: Math.max(0, Math.floor(Number(s.quantity) || 0)),
+        invoiceNumber: s.invoiceNumber?.trim() || '',
+      });
+    }
+  }
+
+  for (const [normKey, displayBrand] of brandKeys.entries()) {
+    if (coveredBrands.has(normKey)) continue;
+    const legacySlots = getWarehouseBrandLocationSlots(
+      stock,
+      article,
+      displayBrand,
+      warehouseId,
+      warehouses,
+      allArticleStocks
+    );
+    // Only include a legacy slot if it has qty > 0, or a real location, or it's the sole brand
+    for (const ls of legacySlots) {
+      if (ls.quantity > 0 || ls.location || brandKeys.size === 1) {
+        result.push(ls);
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Returns true if the given (article, warehouse, brand) has more than 1 storage location/packaging slot.
+ */
+export function hasMultipleLocationSlots(
+  stock: WarehouseStock | undefined,
+  article: Article,
+  brandName: string,
+  warehouseId: string,
+  warehouses?: Warehouse[],
+  allArticleStocks?: WarehouseStock[]
+): boolean {
+  const slots = getWarehouseBrandLocationSlots(
+    stock,
+    article,
+    brandName,
+    warehouseId,
+    warehouses,
+    allArticleStocks
+  );
+  return slots.length > 1;
+}
+
+/**
+ * Hydrates a WarehouseStock into concrete persisted StockLocationSlot[] (converting virtual legacy IDs into stable IDs)
+ * without losing any brand's existing quantity or location.
+ */
+export function hydrateWarehouseStockSlots(
+  stock: WarehouseStock | undefined,
+  article: Article,
+  warehouseId: string,
+  warehouses?: Warehouse[],
+  allArticleStocks?: WarehouseStock[]
+): StockLocationSlot[] {
+  const rawSlots = getAllWarehouseLocationSlots(
+    stock,
+    article,
+    warehouseId,
+    warehouses,
+    allArticleStocks
+  );
+  return rawSlots.map((s) => ({
+    ...s,
+    id: isVirtualLegacySlotId(s.id) ? createLocationSlotId() : s.id,
+  }));
+}
+
+/**
+ * Reconciles all aggregate fields (`quantity`, `brandBreakdown`, `brandLocations`, `brandInvoices`, `shelfLocation`)
+ * deterministically from `slots` so every existing view, alert, report, and search remains 100% consistent.
+ */
+export function reconcileWarehouseStockFromSlots(
+  baseStock: WarehouseStock,
+  rawSlots: StockLocationSlot[],
+  warehouseName?: string | null,
+  warehouses?: Warehouse[]
+): WarehouseStock {
+  const whName =
+    warehouseName?.trim() ||
+    warehouses?.find((w) => w.id === baseStock.warehouseId)?.name ||
+    'Magasin';
+  const nowIso = new Date().toISOString();
+
+  const cleanedSlots: StockLocationSlot[] = rawSlots.map((s) => ({
+    id: s.id && !isVirtualLegacySlotId(s.id) ? s.id : createLocationSlotId(),
+    brand: cleanBrandName(s.brand),
+    packaging: normalizeSlotPackaging(s.packaging),
+    location: normalizeSlotLocation(s.location, warehouses, whName),
+    quantity: Math.max(0, Math.floor(Number(s.quantity) || 0)),
+    invoiceNumber: s.invoiceNumber?.trim() || undefined,
+    updatedAt: s.updatedAt || nowIso,
+  }));
+
+  // Group slots by normalized brand key
+  const byBrand = new Map<string, { displayBrand: string; slots: StockLocationSlot[] }>();
+  for (const slot of cleanedSlots) {
+    const norm = slot.brand.toLowerCase();
+    const entry = byBrand.get(norm);
+    if (entry) {
+      entry.slots.push(slot);
+    } else {
+      byBrand.set(norm, { displayBrand: slot.brand, slots: [slot] });
+    }
+  }
+
+  const brandBreakdown: Record<string, number> = {};
+  const brandLocations: Record<string, string> = {};
+  const brandInvoices: Record<string, string> = {};
+  const allFormattedLocs: string[] = [];
+  const allPositiveFormattedLocs: string[] = [];
+  let totalQuantity = 0;
+
+  let hasAnyMultiSlotBrand = false;
+  let hasAnyPackaging = false;
+
+  for (const { displayBrand, slots } of byBrand.values()) {
+    if (slots.length > 1) hasAnyMultiSlotBrand = true;
+    const brandQty = slots.reduce((sum, s) => sum + s.quantity, 0);
+    totalQuantity += brandQty;
+    brandBreakdown[displayBrand] = brandQty;
+
+    const brandLocLabels: string[] = [];
+    const brandInvSet = new Set<string>();
+
+    for (const s of slots) {
+      if (s.packaging) hasAnyPackaging = true;
+      const label = formatSlotDisplayLabel(s);
+      if (label && label !== 'Non renseigné') {
+        const prefixed = `${whName} : ${label}`;
+        if (!brandLocLabels.includes(prefixed)) brandLocLabels.push(prefixed);
+        if (!allFormattedLocs.includes(prefixed)) allFormattedLocs.push(prefixed);
+        if (s.quantity > 0 && !allPositiveFormattedLocs.includes(prefixed)) {
+          allPositiveFormattedLocs.push(prefixed);
+        }
+      }
+      if (s.invoiceNumber) {
+        brandInvSet.add(s.invoiceNumber);
+      }
+    }
+
+    brandLocations[displayBrand] =
+      brandLocLabels.length > 0 ? brandLocLabels.join(' • ') : 'Non renseigné';
+
+    if (brandInvSet.size > 0) {
+      brandInvoices[displayBrand] = Array.from(brandInvSet).join(', ');
+    }
+  }
+
+  const shelfSummary =
+    allPositiveFormattedLocs.length > 0
+      ? allPositiveFormattedLocs.join(' • ')
+      : allFormattedLocs.length > 0
+      ? allFormattedLocs.join(' • ')
+      : 'Non renseigné';
+
+  const shouldPersistSlots =
+    hasAnyMultiSlotBrand ||
+    hasAnyPackaging ||
+    Boolean(baseStock.locationSlots && baseStock.locationSlots.length > 0 && cleanedSlots.length > 0);
+
+  const nextStock: WarehouseStock = {
+    ...baseStock,
+    quantity: totalQuantity,
+    brandBreakdown,
+    brandLocations,
+    brandInvoices: Object.keys(brandInvoices).length > 0 ? brandInvoices : undefined,
+    shelfLocation: shelfSummary,
+    updatedAt: nowIso,
+  };
+
+  if (shouldPersistSlots && cleanedSlots.length > 0) {
+    nextStock.locationSlots = cleanedSlots.map((s) => {
+      const cleanSlot: StockLocationSlot = {
+        id: s.id,
+        brand: s.brand,
+        location: s.location,
+        quantity: s.quantity,
+        updatedAt: s.updatedAt,
+      };
+      if (s.packaging) cleanSlot.packaging = s.packaging;
+      if (s.invoiceNumber) cleanSlot.invoiceNumber = s.invoiceNumber;
+      return cleanSlot;
+    });
+  } else {
+    delete nextStock.locationSlots;
+  }
+
+  return nextStock;
+}
+
+/**
+ * Applies a stock delta (+ or -) to a specific location slot inside a WarehouseStock record,
+ * automatically hydrating legacy records when needed and reconciling all aggregate balances.
+ */
+export function applySlotStockDelta(
+  existingStock: WarehouseStock | undefined,
+  params: {
+    article: Article;
+    warehouseId: string;
+    warehouseName?: string | null;
+    warehouses?: Warehouse[];
+    allArticleStocks?: WarehouseStock[];
+    brand: string;
+    delta: number;
+    slotId?: string;
+    packaging?: string;
+    location?: string;
+    invoiceNumber?: string;
+    createNewSlot?: boolean;
+    allowNegative?: boolean;
+  }
+): {
+  nextStock: WarehouseStock;
+  affectedSlot: StockLocationSlot;
+  stockBefore: number;
+  stockAfter: number;
+  slotBefore: number;
+  slotAfter: number;
+} {
+  const {
+    article,
+    warehouseId,
+    warehouseName,
+    warehouses,
+    allArticleStocks,
+    delta,
+    slotId,
+    invoiceNumber,
+    createNewSlot,
+    allowNegative,
+  } = params;
+
+  const cleanBrand = cleanBrandName(params.brand);
+  const normBrand = cleanBrand.toLowerCase();
+  const whName =
+    warehouseName?.trim() ||
+    warehouses?.find((w) => w.id === warehouseId)?.name ||
+    'Magasin';
+
+  const cleanPkg = normalizeSlotPackaging(params.packaging);
+  const cleanLoc = normalizeSlotLocation(params.location, warehouses, whName);
+
+  const baseStock: WarehouseStock = existingStock || {
+    articleId: article.id,
+    warehouseId,
+    quantity: 0,
+    brandBreakdown: {},
+    brandLocations: {},
+    shelfLocation: 'Non renseigné',
+    updatedAt: new Date().toISOString(),
+  };
+
+  const stockBefore = Math.max(0, Math.floor(Number(baseStock.quantity) || 0));
+  const hydratedSlots = hydrateWarehouseStockSlots(
+    existingStock,
+    article,
+    warehouseId,
+    warehouses,
+    allArticleStocks
+  );
+
+  // Locate the target slot
+  let targetIdx = -1;
+
+  if (!createNewSlot) {
+    // 1. Exact ID match
+    if (slotId && !isVirtualLegacySlotId(slotId)) {
+      targetIdx = hydratedSlots.findIndex((s) => s.id === slotId);
+    }
+
+    // 2. Match by (brand, packaging, location) when provided
+    if (targetIdx === -1 && (cleanPkg || cleanLoc)) {
+      targetIdx = hydratedSlots.findIndex(
+        (s) =>
+          cleanBrandName(s.brand).toLowerCase() === normBrand &&
+          normalizeSlotPackaging(s.packaging).toLowerCase() === cleanPkg.toLowerCase() &&
+          normalizeSlotLocation(s.location, warehouses, whName).toLowerCase() ===
+            cleanLoc.toLowerCase()
+      );
+    }
+
+    // 3. Match by (brand, formatted label) when sourceLocation was saved as "Sachet · R1-A2"
+    if (targetIdx === -1 && cleanLoc) {
+      targetIdx = hydratedSlots.findIndex(
+        (s) =>
+          cleanBrandName(s.brand).toLowerCase() === normBrand &&
+          formatSlotDisplayLabel(s).toLowerCase() === cleanLoc.toLowerCase()
+      );
+    }
+
+    // 4. Fallback to single existing slot for this brand (or first slot with positive qty on deduction)
+    if (targetIdx === -1) {
+      const brandIndices: number[] = [];
+      hydratedSlots.forEach((s, idx) => {
+        if (cleanBrandName(s.brand).toLowerCase() === normBrand) {
+          brandIndices.push(idx);
+        }
+      });
+
+      if (brandIndices.length === 1) {
+        // Only reuse the single slot if we aren't explicitly adding a different location/packaging on positive entry
+        const sole = hydratedSlots[brandIndices[0]];
+        const isDifferentNewEntry =
+          delta > 0 &&
+          ((cleanPkg &&
+            normalizeSlotPackaging(sole.packaging).toLowerCase() !== cleanPkg.toLowerCase()) ||
+            (cleanLoc &&
+              sole.location &&
+              sole.location.toLowerCase() !== cleanLoc.toLowerCase()));
+        if (!isDifferentNewEntry) {
+          targetIdx = brandIndices[0];
+        }
+      } else if (brandIndices.length > 1) {
+        if (delta < 0) {
+          // Deduction fallback: pick first slot with enough stock, else largest stock
+          const withEnough = brandIndices.find(
+            (i) => hydratedSlots[i].quantity >= Math.abs(delta)
+          );
+          if (withEnough !== undefined) {
+            targetIdx = withEnough;
+          } else {
+            brandIndices.sort((a, b) => hydratedSlots[b].quantity - hydratedSlots[a].quantity);
+            targetIdx = brandIndices[0];
+          }
+        } else {
+          // Addition fallback without explicit slot: pick first slot for brand
+          targetIdx = brandIndices[0];
+        }
+      }
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  let slotBefore = 0;
+  let slotAfter = 0;
+  let affectedSlot: StockLocationSlot;
+
+  if (targetIdx >= 0) {
+    const prevSlot = hydratedSlots[targetIdx];
+    slotBefore = Math.max(0, Math.floor(Number(prevSlot.quantity) || 0));
+    const rawNext = slotBefore + Math.floor(delta);
+    slotAfter = allowNegative ? rawNext : Math.max(0, rawNext);
+
+    affectedSlot = {
+      ...prevSlot,
+      brand: cleanBrand,
+      packaging: cleanPkg || prevSlot.packaging || '',
+      location: cleanLoc || prevSlot.location || '',
+      invoiceNumber: invoiceNumber?.trim() || prevSlot.invoiceNumber,
+      quantity: Math.max(0, slotAfter),
+      updatedAt: nowIso,
+    };
+    hydratedSlots[targetIdx] = affectedSlot;
+  } else {
+    slotBefore = 0;
+    const rawNext = Math.floor(delta);
+    slotAfter = allowNegative ? rawNext : Math.max(0, rawNext);
+    affectedSlot = {
+      id: createLocationSlotId(),
+      brand: cleanBrand,
+      packaging: cleanPkg,
+      location: cleanLoc,
+      invoiceNumber: invoiceNumber?.trim() || undefined,
+      quantity: Math.max(0, slotAfter),
+      updatedAt: nowIso,
+    };
+    hydratedSlots.push(affectedSlot);
+  }
+
+  // Strip accidental zero-qty unbranded placeholder if another real brand slot has stock
+  const cleanedSlots =
+    hydratedSlots.length > 1
+      ? hydratedSlots.filter(
+          (s) =>
+            s.id === affectedSlot.id ||
+            s.quantity > 0 ||
+            Boolean(s.brand) ||
+            Boolean(s.location) ||
+            Boolean(s.packaging)
+        )
+      : hydratedSlots;
+
+  const nextStock = reconcileWarehouseStockFromSlots(baseStock, cleanedSlots, whName, warehouses);
+  return {
+    nextStock,
+    affectedSlot,
+    stockBefore,
+    stockAfter: nextStock.quantity,
+    slotBefore,
+    slotAfter,
+  };
+}
+

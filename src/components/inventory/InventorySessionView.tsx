@@ -144,7 +144,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
   const [addError, setAddError] = useState<string | null>(null);
 
   const rowKey = (item: InventoryItemCount) =>
-    `${item.articleId}__${cleanBrandName(item.brand).toLowerCase()}`;
+    `${item.articleId}__${cleanBrandName(item.brand).toLowerCase()}__${item.locationSlotId || (item.location || '').trim().toLowerCase()}`;
 
   // Enrichir les lignes avec les infos article et emplacement normalisé
   const enrichedItems = useMemo(() => {
@@ -153,6 +153,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
       const brand = cleanBrandName(item.brand);
       const rawLoc = item.location || article?.defaultLocation || '';
       const location = stripWarehousePrefix(rawLoc, warehouses, warehouse?.name) || 'Non renseigné';
+      const packaging = (item.packaging || '').trim();
       const variance =
         item.countedQty !== null && item.countedQty !== undefined
           ? item.countedQty - item.theoreticalQty
@@ -163,13 +164,14 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
         ...item,
         brand,
         location,
+        packaging,
         variance,
         varianceValue,
         mainReference: article?.mainReference || item.articleId,
         designation: article?.designation || 'Article supprimé',
         category: article?.category || ('Cabine, Carrosserie & Divers' as ArticleCategory),
         unit: article?.unit || 'Unité',
-        key: `${item.articleId}__${brand.toLowerCase()}`,
+        key: `${item.articleId}__${brand.toLowerCase()}__${item.locationSlotId || location.toLowerCase()}`,
       };
     });
   }, [session.items, getArticleById, warehouses, warehouse?.name]);
@@ -245,6 +247,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
           it.designation,
           it.brand,
           it.brandReference || '',
+          it.packaging || '',
           it.location,
           it.notes || '',
         ]
@@ -300,6 +303,8 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
       uncountedInFiltered.map((it) => ({
         articleId: it.articleId,
         brand: it.brand,
+        locationSlotId: it.locationSlotId,
+        location: it.location,
         countedQty: it.theoreticalQty,
       }))
     );
@@ -331,7 +336,8 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
         item.articleId,
         session.warehouseId,
         trimmed,
-        item.brand
+        item.brand,
+        item.locationSlotId
       );
       if (res.success) {
         onSuccess(`Emplacement mis à jour : ${trimmed}`);
@@ -349,6 +355,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
       'Référence',
       'Désignation',
       'Marque',
+      'Conditionnement',
       'Emplacement',
       'Stock théorique',
       'Quantité comptée',
@@ -363,6 +370,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
       it.mainReference,
       it.designation,
       it.brand || '-',
+      it.packaging || '-',
       it.location,
       it.theoreticalQty,
       it.countedQty === null ? '' : it.countedQty,
@@ -918,14 +926,42 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                               </div>
                             ) : (
                               <>
-                                <span>{item.location}</span>
+                                {item.packaging && (
+                                  <span className="font-semibold text-[#7A5C00] dark:text-[#FFCD11]">
+                                    {item.packaging}
+                                  </span>
+                                )}
+                                {item.packaging &&
+                                  !item.location
+                                    .toLowerCase()
+                                    .startsWith(item.packaging.toLowerCase()) && (
+                                    <span className="text-[#999999]">·</span>
+                                  )}
+                                <span>
+                                  {item.packaging &&
+                                  item.location
+                                    .toLowerCase()
+                                    .startsWith(`${item.packaging.toLowerCase()} · `)
+                                    ? item.location.slice(item.packaging.length + 3)
+                                    : item.packaging &&
+                                      item.location.toLowerCase() === item.packaging.toLowerCase()
+                                    ? ''
+                                    : item.location}
+                                </span>
                                 {canEdit && (
                                   <button
                                     type="button"
                                     onClick={() => {
                                       setEditingLocKey(key);
+                                      const rawShelf =
+                                        item.packaging &&
+                                        item.location
+                                          .toLowerCase()
+                                          .startsWith(`${item.packaging.toLowerCase()} · `)
+                                          ? item.location.slice(item.packaging.length + 3)
+                                          : item.location;
                                       setEditingLocValue(
-                                        item.location === 'Non renseigné' ? '' : item.location
+                                        rawShelf === 'Non renseigné' ? '' : rawShelf
                                       );
                                     }}
                                     className="p-0.5 text-slate-400 hover:text-[#111111] dark:hover:text-[#FFCD11] cursor-pointer"
@@ -961,7 +997,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                     item.articleId,
                                     Math.max(0, current - 1),
                                     item.notes,
-                                    item.brand
+                                    item.brand,
+                                    undefined,
+                                    item.locationSlotId,
+                                    item.location
                                   );
                                 }}
                                 className="w-8 h-8 flex items-center justify-center bg-[#F4F4F4] dark:bg-[#262626] hover:bg-[#E5E5E5] dark:hover:bg-[#333333] text-[#111111] dark:text-white border border-[#CCCCCC] dark:border-[#444444] cursor-pointer"
@@ -982,7 +1021,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                   item.articleId,
                                   val,
                                   item.notes,
-                                  item.brand
+                                  item.brand,
+                                  undefined,
+                                  item.locationSlotId,
+                                  item.location
                                 )
                               }
                             />
@@ -997,7 +1039,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                     item.articleId,
                                     current + 1,
                                     item.notes,
-                                    item.brand
+                                    item.brand,
+                                    undefined,
+                                    item.locationSlotId,
+                                    item.location
                                   );
                                 }}
                                 className="w-8 h-8 flex items-center justify-center bg-[#F4F4F4] dark:bg-[#262626] hover:bg-[#E5E5E5] dark:hover:bg-[#333333] text-[#111111] dark:text-white border border-[#CCCCCC] dark:border-[#444444] cursor-pointer"
@@ -1017,7 +1062,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                     item.articleId,
                                     item.theoreticalQty,
                                     item.notes,
-                                    item.brand
+                                    item.brand,
+                                    undefined,
+                                    item.locationSlotId,
+                                    item.location
                                   )
                                 }
                                 className={`w-8 h-8 flex items-center justify-center border transition-colors cursor-pointer ${
@@ -1080,7 +1128,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                   item.articleId,
                                   item.countedQty,
                                   nextNote,
-                                  item.brand
+                                  item.brand,
+                                  undefined,
+                                  item.locationSlotId,
+                                  item.location
                                 );
                               }
                             }}
@@ -1129,8 +1180,29 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                           {item.designation}
                         </p>
                         <div className="text-[11px] text-[#595959] dark:text-slate-400 mt-1 flex items-center gap-1">
-                          <MapPin className="w-3 h-3 text-[#7A5C00] dark:text-[#FFCD11]" />
-                          <span>{item.location}</span>
+                          <MapPin className="w-3 h-3 text-[#7A5C00] dark:text-[#FFCD11] shrink-0" />
+                          {item.packaging && (
+                            <span className="font-semibold text-[#7A5C00] dark:text-[#FFCD11]">
+                              {item.packaging}
+                            </span>
+                          )}
+                          {item.packaging &&
+                            !item.location
+                              .toLowerCase()
+                              .startsWith(item.packaging.toLowerCase()) && (
+                              <span className="text-[#999999]">·</span>
+                            )}
+                          <span>
+                            {item.packaging &&
+                            item.location
+                              .toLowerCase()
+                              .startsWith(`${item.packaging.toLowerCase()} · `)
+                              ? item.location.slice(item.packaging.length + 3)
+                              : item.packaging &&
+                                item.location.toLowerCase() === item.packaging.toLowerCase()
+                              ? ''
+                              : item.location}
+                          </span>
                         </div>
                       </div>
 
@@ -1180,7 +1252,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                 item.articleId,
                                 Math.max(0, current - 1),
                                 item.notes,
-                                item.brand
+                                item.brand,
+                                undefined,
+                                item.locationSlotId,
+                                item.location
                               );
                             }}
                             className="w-9 h-9 flex items-center justify-center bg-[#F4F4F4] dark:bg-[#262626] border border-[#CCCCCC] dark:border-[#444444] text-[#111111] dark:text-white"
@@ -1200,7 +1275,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                               item.articleId,
                               val,
                               item.notes,
-                              item.brand
+                              item.brand,
+                              undefined,
+                              item.locationSlotId,
+                              item.location
                             )
                           }
                         />
@@ -1215,7 +1293,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                 item.articleId,
                                 current + 1,
                                 item.notes,
-                                item.brand
+                                item.brand,
+                                undefined,
+                                item.locationSlotId,
+                                item.location
                               );
                             }}
                             className="w-9 h-9 flex items-center justify-center bg-[#F4F4F4] dark:bg-[#262626] border border-[#CCCCCC] dark:border-[#444444] text-[#111111] dark:text-white"
@@ -1234,7 +1315,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                 item.articleId,
                                 item.theoreticalQty,
                                 item.notes,
-                                item.brand
+                                item.brand,
+                                undefined,
+                                item.locationSlotId,
+                                item.location
                               )
                             }
                             className={`px-2.5 h-9 text-xs font-bold border ${
@@ -1262,7 +1346,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                               item.articleId,
                               item.countedQty,
                               nextNote,
-                              item.brand
+                              item.brand,
+                              undefined,
+                              item.locationSlotId,
+                              item.location
                             );
                           }
                         }}
@@ -1589,7 +1676,12 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                   <tbody className="divide-y divide-neutral-300">
                     {filteredItems.map((it) => (
                       <tr key={`p-${rowKey(it)}`}>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{it.location}</td>
+                        <td className="py-1.5 px-2 whitespace-nowrap">
+                          {it.packaging &&
+                          !it.location.toLowerCase().includes(it.packaging.toLowerCase())
+                            ? `${it.packaging} · ${it.location}`
+                            : it.location}
+                        </td>
                         <td className="py-1.5 px-2 font-mono font-bold whitespace-nowrap">
                           {it.mainReference}
                         </td>

@@ -1,9 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useStock } from '../../context/StockContext';
 import { Article } from '../../types';
 import { formatFCFA } from '../../utils/formatters';
-import { cleanBrandName, getBrandStockAcrossWarehouses } from '../../utils/articleHelpers';
-import { X, ArrowUpRight, AlertTriangle, ShieldAlert } from 'lucide-react';
+import {
+  cleanBrandName,
+  getBrandStockAcrossWarehouses,
+  getWarehouseBrandLocationSlots,
+  formatSlotDisplayLabel,
+  isVirtualLegacySlotId,
+} from '../../utils/articleHelpers';
+import { X, ArrowUpRight, AlertTriangle, ShieldAlert, MapPin } from 'lucide-react';
 import { ArticleSearchSelect } from '../common/ArticleSearchSelect';
 import { NumericInput } from '../common/NumericInput';
 
@@ -33,6 +39,7 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
   const [warehouseId, setWarehouseId] = useState('');
   const [articleId, setArticleId] = useState('');
   const [selectedBrand, setSelectedBrand] = useState<string | undefined>(undefined);
+  const [selectedSlotId, setSelectedSlotId] = useState<string>('');
   const [quantity, setQuantity] = useState<number>(1);
   const [client, setClient] = useState('');
   const [documentRef, setDocumentRef] = useState('');
@@ -53,6 +60,7 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
       const defaultArt = preselectedArticleId || '';
       setArticleId(defaultArt);
       setSelectedBrand(undefined);
+      setSelectedSlotId('');
 
       setQuantity(1);
       setClient('');
@@ -64,13 +72,42 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
     }
   }, [isOpen, preselectedArticleId, selectedWarehouseId, currentUser, warehouses, articles]);
 
+  const selectedArticle = articles.find((a) => a.id === articleId);
+  const selectedWh = warehouses.find((w) => w.id === warehouseId);
+  const articleStocks = articleId ? stocks.filter((s) => s.articleId === articleId) : [];
+  const whStock = articleStocks.find((s) => s.warehouseId === warehouseId);
+
+  const availableSlots = useMemo(() => {
+    if (!selectedArticle || !warehouseId || !whStock) return [];
+    const targetBrand =
+      selectedBrand !== undefined ? cleanBrandName(selectedBrand) : cleanBrandName(selectedArticle.brand);
+    return getWarehouseBrandLocationSlots(
+      whStock,
+      selectedArticle,
+      targetBrand,
+      selectedWh?.name,
+      warehouses
+    );
+  }, [selectedArticle, warehouseId, whStock, selectedBrand, selectedWh?.name, warehouses]);
+
+  useEffect(() => {
+    if (availableSlots.length === 1) {
+      setSelectedSlotId(availableSlots[0].id);
+    } else {
+      setSelectedSlotId('');
+    }
+  }, [articleId, warehouseId, selectedBrand, availableSlots.length]);
+
   if (!isOpen) return null;
 
-  const selectedArticle = articles.find((a) => a.id === articleId);
-  const articleStocks = articleId ? stocks.filter((s) => s.articleId === articleId) : [];
+  const selectedSlot = availableSlots.find((sl) => sl.id === selectedSlotId);
+  const requiresSlotChoice = availableSlots.length > 1;
+
   const currentStock =
     warehouseId && articleId
-      ? selectedArticle && selectedBrand !== undefined
+      ? selectedSlot
+        ? selectedSlot.quantity
+        : selectedArticle && selectedBrand !== undefined
         ? getBrandStockAcrossWarehouses(articleStocks, selectedArticle, selectedBrand, warehouseId)
         : getStockForArticleAndWarehouse(articleId, warehouseId)
       : 0;
@@ -98,6 +135,13 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
       return;
     }
 
+    if (requiresSlotChoice && !selectedSlot) {
+      setErrorMessage(
+        'Cette pièce est répartie sur plusieurs emplacements. Veuillez sélectionner l’emplacement à prélever.'
+      );
+      return;
+    }
+
     // Safety check on negative stock
     if (isNegativeRisk && (!allowNegativeOverride || currentUser.role !== 'ADMIN')) {
       setErrorMessage(
@@ -106,11 +150,17 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
       return;
     }
 
+    const cleanSlotId =
+      selectedSlot && !isVirtualLegacySlotId(selectedSlot.id) ? selectedSlot.id : undefined;
+
     const result = recordStockOut({
       articleId,
       warehouseId,
       quantity: Number(quantity),
       brand: selectedBrand,
+      locationSlotId: cleanSlotId,
+      packaging: selectedSlot?.packaging,
+      location: selectedSlot?.location,
       client: client.trim(),
       documentRef: documentRef.trim(),
       reason: reason.trim(),
@@ -199,6 +249,32 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
             helperText="Affiche toutes les marques et dépôts"
             placeholder="Tapez réf (ex: 6i2499, 1R-0716), désignation, marque..."
           />
+
+          {/* Multi-location slot selector (mandatory when > 1 slot exists) */}
+          {selectedArticle && requiresSlotChoice && (
+            <div className="p-3 bg-amber-50/70 border border-amber-300 rounded-lg space-y-2">
+              <label className="block text-xs font-bold text-amber-950 uppercase flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-amber-700" />
+                Emplacement / Conditionnement à prélever *
+              </label>
+              <select
+                value={selectedSlotId}
+                onChange={(e) => {
+                  setSelectedSlotId(e.target.value);
+                  setErrorMessage('');
+                }}
+                required
+                className="w-full px-3 py-2 text-xs font-semibold border border-amber-400 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
+              >
+                <option value="">-- Choisir manuellement l’emplacement --</option>
+                {availableSlots.map((sl) => (
+                  <option key={sl.id} value={sl.id}>
+                    {formatSlotDisplayLabel(sl)} — Dispo : {sl.quantity} {selectedArticle.unit}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Stock Simulation & Warning */}
           {selectedArticle && (

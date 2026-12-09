@@ -9,6 +9,9 @@ import {
   getBrandStockAcrossWarehouses,
   getBrandLocation,
   getBrandInvoiceNumber,
+  getWarehouseBrandLocationSlots,
+  getAllWarehouseLocationSlots,
+  formatSlotDisplayLabel,
 } from '../../utils/articleHelpers';
 import {
   X,
@@ -372,7 +375,47 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
                           {brandQty} <span className="text-[10px] font-normal text-slate-400">{article.unit}</span>
                         </td>
                         <td className="py-2.5 px-3 font-mono text-slate-700">
-                          {brandLoc}
+                          {(() => {
+                            const brandSlotEntries = warehouses.flatMap((wh) => {
+                              const stWh = articleStocks.find((s) => s.warehouseId === wh.id);
+                              if (!stWh) return [];
+                              const slots = getWarehouseBrandLocationSlots(
+                                stWh,
+                                article,
+                                bo.brand,
+                                wh.name,
+                                warehouses
+                              );
+                              return slots
+                                .filter((sl) => sl.quantity > 0 || sl.packaging || sl.location !== 'Non renseigné')
+                                .map((sl) => ({ whName: wh.name, slot: sl }));
+                            });
+                            const showSlotBreakdown =
+                              brandSlotEntries.length > 1 ||
+                              brandSlotEntries.some((e) => Boolean(e.slot.packaging));
+
+                            if (!showSlotBreakdown) {
+                              return brandLoc;
+                            }
+
+                            return (
+                              <div className="space-y-1">
+                                {brandSlotEntries.map((entry) => (
+                                  <div
+                                    key={`${entry.whName}-${entry.slot.id}`}
+                                    className="flex items-center justify-between gap-2 text-[11px] leading-tight"
+                                  >
+                                    <span className="truncate">
+                                      {formatSlotDisplayLabel(entry.slot)}
+                                    </span>
+                                    <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                                      {entry.slot.quantity}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-slate-600">
                           {brandInv}
@@ -439,26 +482,56 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
             <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-hidden">
               {warehouses.map((wh) => {
                 const whQty = getStockForArticleAndWarehouse(article.id, wh.id);
+                const stForWh = articleStocks.find((s) => s.warehouseId === wh.id);
+                const whSlots = stForWh
+                  ? getAllWarehouseLocationSlots(stForWh, article, wh.name, warehouses).filter(
+                      (sl) => sl.quantity > 0 || sl.packaging || sl.location !== 'Non renseigné'
+                    )
+                  : [];
                 return (
                   <div
                     key={wh.id}
-                    className="p-3 flex items-center justify-between hover:bg-slate-50 text-xs sm:text-sm"
+                    className="p-3 hover:bg-slate-50 text-xs sm:text-sm space-y-2"
                   >
-                    <div>
-                      <div className="font-semibold text-slate-900 flex items-center gap-2">
-                        <span>{wh.name}</span>
-                        <span className="text-xs font-mono font-normal text-slate-500">
-                          ({wh.code})
-                        </span>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-semibold text-slate-900 flex items-center gap-2">
+                          <span>{wh.name}</span>
+                          <span className="text-xs font-mono font-normal text-slate-500">
+                            ({wh.code})
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5">{wh.location}</div>
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5">{wh.location}</div>
+                      <div className="text-right">
+                        <span className="font-mono font-bold text-base text-slate-900 tabular-nums">
+                          {whQty}
+                        </span>
+                        <span className="text-xs text-slate-500 ml-1">{article.unit}</span>
+                      </div>
                     </div>
-                    <div className="text-right">
-                      <span className="font-mono font-bold text-base text-slate-900 tabular-nums">
-                        {whQty}
-                      </span>
-                      <span className="text-xs text-slate-500 ml-1">{article.unit}</span>
-                    </div>
+
+                    {whSlots.length > 0 && (
+                      <div className="pt-1.5 border-t border-slate-100 space-y-1">
+                        {whSlots.map((sl) => (
+                          <div
+                            key={sl.id}
+                            className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-600"
+                          >
+                            <span className="truncate">
+                              <strong className="text-slate-800">
+                                {cleanBrandName(sl.brand) || 'Sans marque'}
+                              </strong>
+                              {' · '}
+                              {formatSlotDisplayLabel(sl)}
+                            </span>
+                            <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                              {sl.quantity} {article.unit}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })}

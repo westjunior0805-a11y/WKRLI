@@ -55,6 +55,8 @@ import {
   getBrandStockAcrossWarehouses,
   getBrandLocation,
   getBrandInvoiceNumber,
+  getWarehouseBrandLocationSlots,
+  formatSlotDisplayLabel,
 } from '../../utils/articleHelpers';
 import { extractMissingPriceRows, hasMissingSalePrice } from '../../utils/pricingHelpers';
 
@@ -1106,12 +1108,64 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                                   </span>
                                 </div>
 
-                                <div className="flex items-center gap-1 text-[11px] font-mono text-slate-700 truncate">
-                                  <MapPin className="w-3 h-3 text-amber-600 shrink-0" />
-                                  <span className="truncate" title={loc}>
-                                    {loc}
-                                  </span>
-                                </div>
+                                {(() => {
+                                  const scopedWhs = whFilter
+                                    ? warehouses.filter((w) => w.id === whFilter)
+                                    : warehouses;
+                                  const slotRows = scopedWhs.flatMap((wh) => {
+                                    const stWh = articleStocks.find((s) => s.warehouseId === wh.id);
+                                    if (!stWh) return [];
+                                    return getWarehouseBrandLocationSlots(
+                                      stWh,
+                                      art,
+                                      offer.brand,
+                                      wh.name,
+                                      warehouses
+                                    )
+                                      .filter(
+                                        (sl) =>
+                                          sl.quantity > 0 ||
+                                          sl.packaging ||
+                                          sl.location !== 'Non renseigné'
+                                      )
+                                      .map((sl) => ({ whId: wh.id, slot: sl }));
+                                  });
+                                  const showBreakdown =
+                                    slotRows.length > 1 ||
+                                    slotRows.some((r) => Boolean(r.slot.packaging));
+
+                                  if (!showBreakdown) {
+                                    return (
+                                      <div className="flex items-center gap-1 text-[11px] font-mono text-slate-700 truncate">
+                                        <MapPin className="w-3 h-3 text-amber-600 shrink-0" />
+                                        <span className="truncate" title={loc}>
+                                          {loc}
+                                        </span>
+                                      </div>
+                                    );
+                                  }
+
+                                  return (
+                                    <div className="space-y-0.5 text-[11px] font-mono text-slate-700">
+                                      {slotRows.map((r) => (
+                                        <div
+                                          key={`${r.whId}-${r.slot.id}`}
+                                          className="flex items-center justify-between gap-2"
+                                        >
+                                          <span className="flex items-center gap-1 truncate">
+                                            <MapPin className="w-3 h-3 text-amber-600 shrink-0" />
+                                            <span className="truncate">
+                                              {formatSlotDisplayLabel(r.slot)}
+                                            </span>
+                                          </span>
+                                          <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                                            {r.slot.quantity}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  );
+                                })()}
 
                                 <div className="flex items-center justify-between pt-1 border-t border-slate-200/60 text-[10px] font-mono text-slate-500">
                                   <span>PA: {formatAED(offer.purchasePrice)}</span>
@@ -1490,17 +1544,71 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                               whFilter,
                               warehouses
                             );
+                            const scopedWhs = whFilter
+                              ? warehouses.filter((w) => w.id === whFilter)
+                              : warehouses;
+                            const slotRows = scopedWhs.flatMap((wh) => {
+                              const stWh = articleStocks.find((s) => s.warehouseId === wh.id);
+                              if (!stWh) return [];
+                              return getWarehouseBrandLocationSlots(
+                                stWh,
+                                art,
+                                offer.brand,
+                                wh.name,
+                                warehouses
+                              )
+                                .filter(
+                                  (sl) =>
+                                    sl.quantity > 0 ||
+                                    sl.packaging ||
+                                    sl.location !== 'Non renseigné'
+                                )
+                                .map((sl) => ({ whId: wh.id, slot: sl }));
+                            });
+                            const showMulti =
+                              slotRows.length > 1 ||
+                              slotRows.some((r) => Boolean(r.slot.packaging));
+
+                            if (!showMulti) {
+                              return (
+                                <div
+                                  key={`${art.id}-loc-${idx}`}
+                                  className="h-6 flex items-center"
+                                >
+                                  <span
+                                    className="px-1.5 py-0.5 bg-slate-50 border border-slate-200 rounded text-slate-700 truncate max-w-full"
+                                    title={loc}
+                                  >
+                                    {loc}
+                                  </span>
+                                </div>
+                              );
+                            }
+
                             return (
                               <div
                                 key={`${art.id}-loc-${idx}`}
-                                className="h-6 flex items-center"
+                                className="space-y-0.5 py-0.5"
+                                title={slotRows
+                                  .map(
+                                    (r) =>
+                                      `${formatSlotDisplayLabel(r.slot)} (${r.slot.quantity} ${art.unit})`
+                                  )
+                                  .join(' | ')}
                               >
-                                <span
-                                  className="px-1.5 py-0.5 bg-slate-50 border border-slate-200 rounded text-slate-700 truncate max-w-full"
-                                  title={loc}
-                                >
-                                  {loc}
-                                </span>
+                                {slotRows.map((r) => (
+                                  <div
+                                    key={`${r.whId}-${r.slot.id}`}
+                                    className="flex items-center justify-between gap-1 text-[10px] leading-tight text-slate-700"
+                                  >
+                                    <span className="truncate">
+                                      {formatSlotDisplayLabel(r.slot)}
+                                    </span>
+                                    <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                                      {r.slot.quantity}
+                                    </span>
+                                  </div>
+                                ))}
                               </div>
                             );
                           })}
