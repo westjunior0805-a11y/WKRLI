@@ -27,6 +27,7 @@ export const StockIntegrityModal: React.FC<StockIntegrityModalProps> = ({
     runStockIntegrityAudit,
     repairStructuralStockIntegrity,
     applyStockAuditCorrections,
+    anchorLedgerToCurrentStock,
     toggleStockFreeze,
     currentPermissions,
   } = useStock();
@@ -81,6 +82,46 @@ export const StockIntegrityModal: React.FC<StockIntegrityModalProps> = ({
       });
     } else {
       setFeedback({ type: 'error', text: res.error || 'Échec du réalignement.' });
+    }
+  };
+
+  const handleConfirmSingleCurrentStock = (issue: StockIntegrityIssue) => {
+    const res = anchorLedgerToCurrentStock([
+      {
+        articleId: issue.articleId,
+        warehouseId: issue.warehouseId,
+        note: `Validation stock réel (${issue.warehouseName}) : ${issue.currentQty} conservé (ancien solde journal : ${issue.expectedQty})`,
+      },
+    ]);
+    setRefreshTick((t) => t + 1);
+    if (res.success) {
+      setFeedback({
+        type: 'success',
+        text: `${issue.articleRef} (${issue.warehouseName}) : stock actuel (${issue.currentQty}) confirmé comme référence dans le journal.`,
+      });
+    } else {
+      setFeedback({ type: 'error', text: res.error || 'Échec de la confirmation.' });
+    }
+  };
+
+  const handleConfirmAllLedgerDrifts = () => {
+    const ledgerIssues = report.issues.filter((i) => i.type === 'LEDGER_DRIFT');
+    if (ledgerIssues.length === 0) return;
+    const res = anchorLedgerToCurrentStock(
+      ledgerIssues.map((i) => ({
+        articleId: i.articleId,
+        warehouseId: i.warehouseId,
+        note: `Point de départ fiable (${i.warehouseName}) : stock actuel ${i.currentQty} confirmé`,
+      }))
+    );
+    setRefreshTick((t) => t + 1);
+    if (res.success) {
+      setFeedback({
+        type: 'success',
+        text: `${res.anchoredCount} fiche(s) ancrée(s) sur le stock actuel comme référence de départ fiable.`,
+      });
+    } else {
+      setFeedback({ type: 'error', text: res.error || 'Échec de la validation groupée.' });
     }
   };
 
@@ -248,16 +289,29 @@ export const StockIntegrityModal: React.FC<StockIntegrityModalProps> = ({
               ))}
             </div>
 
-            {report.structuralIssuesCount > 0 && currentPermissions.canManageStockMovements && (
-              <button
-                type="button"
-                onClick={handleRepairAllStructural}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#262626]"
-              >
-                <Wrench className="h-3.5 w-3.5" />
-                Réparer toute la structure ({report.structuralIssuesCount})
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {report.structuralIssuesCount > 0 && currentPermissions.canManageStockMovements && (
+                <button
+                  type="button"
+                  onClick={handleRepairAllStructural}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#262626]"
+                >
+                  <Wrench className="h-3.5 w-3.5" />
+                  Réparer toute la structure ({report.structuralIssuesCount})
+                </button>
+              )}
+              {report.ledgerDriftCount > 0 && currentPermissions.canManageStockMovements && (
+                <button
+                  type="button"
+                  onClick={handleConfirmAllLedgerDrifts}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                  title="Confirme que les quantités actuellement affichées en stock sont exactes et crée un point de contrôle dans le journal"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Valider le stock actuel comme référence ({report.ledgerDriftCount})
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Issues list or Clean state */}
@@ -320,13 +374,24 @@ export const StockIntegrityModal: React.FC<StockIntegrityModalProps> = ({
                     </div>
 
                     {issue.type === 'LEDGER_DRIFT' && currentPermissions.canManageStockMovements && (
-                      <button
-                        type="button"
-                        onClick={() => handleRealignSingleDrift(issue)}
-                        className="rounded-md bg-[#111111] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#262626]"
-                      >
-                        Réaligner ({issue.expectedQty})
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmSingleCurrentStock(issue)}
+                          className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                          title="Le stock actuel est juste : ancrer le journal sur cette quantité sans modifier le stock"
+                        >
+                          Garder {issue.currentQty}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRealignSingleDrift(issue)}
+                          className="rounded-md bg-[#111111] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#262626]"
+                          title="Ajuster le stock du dépôt pour qu'il corresponde au dernier mouvement du journal"
+                        >
+                          Appliquer {issue.expectedQty}
+                        </button>
+                      </>
                     )}
 
                     {onInspectArticle && issue.type !== 'INVALID_OR_ORPHAN' && (

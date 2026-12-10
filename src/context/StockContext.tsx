@@ -84,6 +84,7 @@ import {
   cleanBrandName,
   isPlaceholderBrand,
   UNBRANDED_MAP_KEY,
+  toBrandMapKey,
   applySlotStockDelta,
   createLocationSlotId,
   formatSlotDisplayLabel,
@@ -144,6 +145,7 @@ import {
   deleteReplenishmentQueueItemFromFirebase,
   deleteMultipleReplenishmentQueueItemsFromFirebase,
   commitAtomicStockOperationToFirebase,
+  isStockKeyInFlight,
   subscribeToStockSyncErrors,
   notifyStockSyncError,
   StockSyncErrorEvent,
@@ -524,6 +526,9 @@ interface StockContextType {
   ) => { success: boolean; updatedCount: number; error?: string };
   runStockIntegrityAudit: () => StockIntegrityReport;
   repairStructuralStockIntegrity: () => { fixedCount: number; removedOrphans: number };
+  anchorLedgerToCurrentStock: (
+    pairs: Array<{ articleId: string; warehouseId: string; note?: string }>
+  ) => { success: boolean; anchoredCount: number; error?: string };
   stockSyncError: StockSyncErrorEvent | null;
   dismissStockSyncError: () => void;
 
@@ -1725,6 +1730,13 @@ const applyRemoteStocks = (
     return remoteClean.length > 0 ? mergeStocks(localStocks, remoteClean) : localStocks;
   }
 
+  const localMap = new Map<string, WarehouseStock>();
+  localStocks.forEach((s) => {
+    if (s && s.articleId && s.warehouseId) {
+      localMap.set(`${s.articleId}_${s.warehouseId}`, s);
+    }
+  });
+
   const reconciledRemote = remoteClean
     .filter((s) => s && s.articleId && s.warehouseId && !isLegacyDemoRecord(s, 'stocks'))
     .map(reconcileWarehouseStock);
@@ -1733,17 +1745,30 @@ const applyRemoteStocks = (
     return localStocks.length === 0 ? localStocks : [];
   }
 
-  if (reconciledRemote.length === localStocks.length) {
-    const localMap = new Map<string, WarehouseStock>();
-    localStocks.forEach((s) => {
-      if (s && s.articleId && s.warehouseId) {
-        localMap.set(`${s.articleId}_${s.warehouseId}`, s);
-      }
-    });
+  // Protect any stock record currently inside an in-flight atomic Firestore transaction
+  // so an earlier snapshot tick NEVER flickers/reverts an optimistic local stock update.
+  const remoteMap = new Map<string, WarehouseStock>();
+  for (const r of reconciledRemote) {
+    const key = `${r.articleId}_${r.warehouseId}`;
+    const localRec = localMap.get(key);
+    if (localRec && isStockKeyInFlight(r.articleId, r.warehouseId)) {
+      remoteMap.set(key, localRec);
+    } else {
+      remoteMap.set(key, r);
+    }
+  }
+  for (const [key, localRec] of localMap.entries()) {
+    if (!remoteMap.has(key) && isStockKeyInFlight(localRec.articleId, localRec.warehouseId)) {
+      remoteMap.set(key, localRec);
+    }
+  }
+
+  const mergedList = Array.from(remoteMap.values());
+  if (mergedList.length === localStocks.length) {
     let allIdentical = true;
-    const next = reconciledRemote.map((r) => {
+    const next = mergedList.map((r) => {
       const local = localMap.get(`${r.articleId}_${r.warehouseId}`);
-      if (local && JSON.stringify(local) === JSON.stringify(r)) {
+      if (local && (local === r || JSON.stringify(local) === JSON.stringify(r))) {
         return local;
       }
       allIdentical = false;
@@ -1753,7 +1778,7 @@ const applyRemoteStocks = (
     return next;
   }
 
-  return reconciledRemote;
+  return mergedList;
 };
 
 const SESSION_ACTIVE_KEY = 'equipstock_v3_session_active';
@@ -2648,9 +2673,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (changed) {
       setStocks(nextStocks);
       safeSetLocalStorage('stocks', nextStocks);
-      if (touchedStocks.length > 0) {
-        saveMultipleStocksToFirebase(touchedStocks).catch(console.warn);
-      }
+      // Do NOT auto-push background shelf cleanup to Firebase on mount, as a stale device cache
+      // must never overwrite live multi-device stock quantities in Firestore.
     }
   }, [warehouses.length]);
 
@@ -3154,7 +3178,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [stocks, warehouses]);
 
-  // Automatic one-time self-healing for any legacy stocks with duplicate entries or quantity/brandBreakdown mismatch
+  // Local-only structural normalization for legacy duplicate/unreconciled stock entries.
+  // CRITICAL: Never auto-stamp `updatedAt: nowIso` or blindly push to Firebase inside a render effect,
+  // because an offline/stale device opening the app would overwrite newer Cloud sales from other devices.
+  // Cloud structural repair is executed exclusively via the explicit `repairStructuralStockIntegrity` action.
   const lastHealedStockSigRef = useRef<string>('');
   useEffect(() => {
     if (stocks.length === 0) return;
@@ -3174,24 +3201,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (lastHealedStockSigRef.current === sig) return;
     lastHealedStockSigRef.current = sig;
 
-    const nowIso = new Date().toISOString();
-    const prevMap = new Map(stocks.map((s) => [`${s.articleId}__${s.warehouseId}`, s]));
-    const changedRecords: WarehouseStock[] = [];
-    const healedStocks = deduped.map((s) => {
-      const prev = prevMap.get(`${s.articleId}__${s.warehouseId}`);
-      if (prev !== s) {
-        const stamped = { ...s, updatedAt: nowIso };
-        changedRecords.push(stamped);
-        return stamped;
-      }
-      return s;
-    });
-
-    setStocks(healedStocks);
-    safeSetLocalStorage('stocks', healedStocks);
-    if (changedRecords.length > 0) {
-      saveMultipleStocksToFirebase(changedRecords).catch(console.warn);
-    }
+    setStocks(deduped);
+    safeSetLocalStorage('stocks', deduped);
   }, [stocks]);
 
   // Stock Getters (O(1) lookups)
@@ -7165,55 +7176,56 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       notes: params.notes?.trim(),
     };
 
-    let stockAfterIn: WarehouseStock | undefined;
-    setStocks((prev) => {
-      const existingRec = prev.find(
-        (s) => s.articleId === params.articleId && s.warehouseId === params.warehouseId
-      );
-      const useSlotMode =
-        Boolean(existingRec?.locationSlots && existingRec.locationSlots.length > 0) ||
-        Boolean(params.locationSlotId && !isVirtualLegacySlotId(params.locationSlotId)) ||
-        Boolean(cleanPkg) ||
-        Boolean(params.createNewSlot);
+    // Compute next stock synchronously BEFORE setStocks so fallbackStockSnapshot is always populated
+    const baseStocksForIn = deduplicateStocksList(stocks);
+    const existingRecForIn = baseStocksForIn.find(
+      (s) => s.articleId === params.articleId && s.warehouseId === params.warehouseId
+    );
+    const useSlotMode =
+      Boolean(existingRecForIn?.locationSlots && existingRecForIn.locationSlots.length > 0) ||
+      Boolean(params.locationSlotId && !isVirtualLegacySlotId(params.locationSlotId)) ||
+      Boolean(cleanPkg) ||
+      Boolean(params.createNewSlot);
 
-      let next = applyStockDelta(
-        prev,
-        params.articleId,
-        params.warehouseId,
-        params.quantity,
-        targetBrand,
-        useSlotMode
-          ? {
-              slotId: params.locationSlotId,
-              packaging: cleanPkg,
-              location: cleanPureLoc,
-              invoiceNumber: params.documentRef.trim(),
-              createNewSlot: params.createNewSlot,
-            }
-          : undefined
-      );
-      if (!useSlotMode && formattedInLoc) {
-        next = next.map((s) => {
-          if (s.articleId === params.articleId && s.warehouseId === params.warehouseId) {
-            const nextBrandLocs = { ...(s.brandLocations || {}) };
-            const bKey =
-              Object.keys(nextBrandLocs).find(
-                (k) => k.toLowerCase().trim() === targetBrand.toLowerCase().trim()
-              ) || targetBrand;
-            nextBrandLocs[bKey] = formattedInLoc;
-            return {
-              ...s,
-              shelfLocation: formattedInLoc,
-              brandLocations: nextBrandLocs,
-            };
+    let nextStocksAfterIn = applyStockDelta(
+      baseStocksForIn,
+      params.articleId,
+      params.warehouseId,
+      params.quantity,
+      targetBrand,
+      useSlotMode
+        ? {
+            slotId: params.locationSlotId,
+            packaging: cleanPkg,
+            location: cleanPureLoc,
+            invoiceNumber: params.documentRef.trim(),
+            createNewSlot: params.createNewSlot,
           }
-          return s;
-        });
-      }
-      safeSetLocalStorage('stocks', next);
-      stockAfterIn = next.find((s) => s.articleId === params.articleId && s.warehouseId === params.warehouseId);
-      return next;
-    });
+        : undefined
+    );
+    if (!useSlotMode && formattedInLoc) {
+      nextStocksAfterIn = nextStocksAfterIn.map((s) => {
+        if (s.articleId === params.articleId && s.warehouseId === params.warehouseId) {
+          const nextBrandLocs = { ...(s.brandLocations || {}) };
+          const bKey =
+            Object.keys(nextBrandLocs).find(
+              (k) => cleanBrandName(k).toLowerCase() === targetBrand.toLowerCase().trim()
+            ) || toBrandMapKey(targetBrand);
+          nextBrandLocs[bKey] = formattedInLoc;
+          return {
+            ...s,
+            shelfLocation: formattedInLoc,
+            brandLocations: nextBrandLocs,
+          };
+        }
+        return s;
+      });
+    }
+    const stockAfterIn = nextStocksAfterIn.find(
+      (s) => s.articleId === params.articleId && s.warehouseId === params.warehouseId
+    );
+    setStocks(nextStocksAfterIn);
+    safeSetLocalStorage('stocks', nextStocksAfterIn);
 
     // Register new brand in article.brandOffers if it didn't exist yet on this reference
     setArticles((prevArticles) => {
@@ -7404,25 +7416,25 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       notes: params.notes?.trim(),
     };
 
-    let stockAfterOut: WarehouseStock | undefined;
-    setStocks((prev) => {
-      const next = applyStockDelta(
-        prev,
-        params.articleId,
-        params.warehouseId,
-        -params.quantity,
-        cleanOutBrand,
-        {
-          slotId: params.locationSlotId,
-          packaging: params.packaging,
-          location: params.location,
-          allowNegative: params.allowNegativeOverride,
-        }
-      );
-      safeSetLocalStorage('stocks', next);
-      stockAfterOut = next.find((s) => s.articleId === params.articleId && s.warehouseId === params.warehouseId);
-      return next;
-    });
+    // Compute next stock synchronously BEFORE setStocks so fallbackStockSnapshot is always populated
+    const nextStocksAfterOut = applyStockDelta(
+      deduplicateStocksList(stocks),
+      params.articleId,
+      params.warehouseId,
+      -params.quantity,
+      cleanOutBrand,
+      {
+        slotId: params.locationSlotId,
+        packaging: params.packaging,
+        location: params.location,
+        allowNegative: params.allowNegativeOverride,
+      }
+    );
+    const stockAfterOut = nextStocksAfterOut.find(
+      (s) => s.articleId === params.articleId && s.warehouseId === params.warehouseId
+    );
+    setStocks(nextStocksAfterOut);
+    safeSetLocalStorage('stocks', nextStocksAfterOut);
     setMovements((prev) => {
       const nextMvts = [newMovement, ...prev];
       safeSetLocalStorage('movements', nextMvts);
@@ -7606,83 +7618,84 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         (sourceStockRecord?.locationSlots && sourceStockRecord.locationSlots.length > 0)
     );
 
+    // Compute next stocks and transferStockDeltas SYNCHRONOUSLY before setStocks
+    // (React 18+ defers state updater callbacks, which previously sent empty stockDeltas: [] to Firestore!)
+    const baseTransferStocks = deduplicateStocksList(stocks);
     const transferStockDeltas: StockDeltaOp[] = [];
-    setStocks((prev) => {
-      const prevSource = prev.find(
-        (s) => s.articleId === params.articleId && s.warehouseId === params.sourceWarehouseId
+    const prevSource = baseTransferStocks.find(
+      (s) => s.articleId === params.articleId && s.warehouseId === params.sourceWarehouseId
+    );
+    let nextTransferStocks: WarehouseStock[];
+
+    if (useTargetedSlotTransfer && (hasExplicitBrand || resolvedSourceSlot)) {
+      const bName = hasExplicitBrand ? requestedBrand! : effectiveSourceBrand;
+      let next = applyStockDelta(
+        baseTransferStocks,
+        params.articleId,
+        params.sourceWarehouseId,
+        -params.quantity,
+        bName,
+        {
+          slotId: params.sourceLocationSlotId || resolvedSourceSlot?.id,
+          packaging: resolvedSourceSlot?.packaging,
+          location: resolvedSourceSlot?.location,
+        }
+      );
+      next = applyStockDelta(
+        next,
+        params.articleId,
+        params.targetWarehouseId,
+        params.quantity,
+        bName,
+        {
+          slotId: params.createNewTargetSlot ? undefined : params.targetLocationSlotId,
+          packaging: resolvedTargetPackaging,
+          location: formattedTargetLocation,
+          createNewSlot: params.createNewTargetSlot,
+        }
       );
 
-      if (useTargetedSlotTransfer && (hasExplicitBrand || resolvedSourceSlot)) {
-        const bName = hasExplicitBrand ? requestedBrand! : effectiveSourceBrand;
-        let next = applyStockDelta(
-          prev,
-          params.articleId,
-          params.sourceWarehouseId,
-          -params.quantity,
-          bName,
-          {
-            slotId: params.sourceLocationSlotId || resolvedSourceSlot?.id,
-            packaging: resolvedSourceSlot?.packaging,
-            location: resolvedSourceSlot?.location,
-          }
-        );
-        next = applyStockDelta(
-          next,
-          params.articleId,
-          params.targetWarehouseId,
-          params.quantity,
-          bName,
-          {
-            slotId: params.createNewTargetSlot ? undefined : params.targetLocationSlotId,
-            packaging: resolvedTargetPackaging,
-            location: formattedTargetLocation,
-            createNewSlot: params.createNewTargetSlot,
-          }
-        );
+      next = next.map((s) => {
+        if (
+          s.articleId === params.articleId &&
+          (s.warehouseId === params.sourceWarehouseId || s.warehouseId === params.targetWarehouseId)
+        ) {
+          return { ...s, lastInventoryDate: nowIso };
+        }
+        return s;
+      });
 
-        next = next.map((s) => {
-          if (
-            s.articleId === params.articleId &&
-            (s.warehouseId === params.sourceWarehouseId || s.warehouseId === params.targetWarehouseId)
-          ) {
-            return { ...s, lastInventoryDate: nowIso };
-          }
-          return s;
-        });
-
-        safeSetLocalStorage('stocks', next);
-        const nextSrc = next.find(
-          (s) => s.articleId === params.articleId && s.warehouseId === params.sourceWarehouseId
-        );
-        const nextTgt = next.find(
-          (s) => s.articleId === params.articleId && s.warehouseId === params.targetWarehouseId
-        );
-        transferStockDeltas.push(
-          {
-            articleId: params.articleId,
-            warehouseId: params.sourceWarehouseId,
-            delta: -params.quantity,
-            brand: bName,
-            slotId: params.sourceLocationSlotId || resolvedSourceSlot?.id,
-            packaging: resolvedSourceSlot?.packaging,
-            location: resolvedSourceSlot?.location,
-            fallbackStockSnapshot: nextSrc,
-          },
-          {
-            articleId: params.articleId,
-            warehouseId: params.targetWarehouseId,
-            delta: params.quantity,
-            brand: bName,
-            slotId: params.createNewTargetSlot ? undefined : params.targetLocationSlotId,
-            packaging: resolvedTargetPackaging,
-            location: formattedTargetLocation,
-            createNewSlot: params.createNewTargetSlot,
-            fallbackStockSnapshot: nextTgt,
-          }
-        );
-        return next;
-      }
-
+      const nextSrc = next.find(
+        (s) => s.articleId === params.articleId && s.warehouseId === params.sourceWarehouseId
+      );
+      const nextTgt = next.find(
+        (s) => s.articleId === params.articleId && s.warehouseId === params.targetWarehouseId
+      );
+      transferStockDeltas.push(
+        {
+          articleId: params.articleId,
+          warehouseId: params.sourceWarehouseId,
+          delta: -params.quantity,
+          brand: bName,
+          slotId: params.sourceLocationSlotId || resolvedSourceSlot?.id,
+          packaging: resolvedSourceSlot?.packaging,
+          location: resolvedSourceSlot?.location,
+          fallbackStockSnapshot: nextSrc,
+        },
+        {
+          articleId: params.articleId,
+          warehouseId: params.targetWarehouseId,
+          delta: params.quantity,
+          brand: bName,
+          slotId: params.createNewTargetSlot ? undefined : params.targetLocationSlotId,
+          packaging: resolvedTargetPackaging,
+          location: formattedTargetLocation,
+          createNewSlot: params.createNewTargetSlot,
+          fallbackStockSnapshot: nextTgt,
+        }
+      );
+      nextTransferStocks = next;
+    } else {
       // Compute exact per-brand quantities to deduct from source and add to target
       const transferredByBrand: Record<string, number> = {};
       const defaultBrandName = hasExplicitBrand
@@ -7709,23 +7722,25 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (remainingToDeduct > 0) {
           for (const k of Object.keys(prevSource.brandBreakdown)) {
             if (remainingToDeduct <= 0) break;
-            const alreadyTaken = transferredByBrand[k] || 0;
+            const cleanK = cleanBrandName(k);
+            const alreadyTaken = transferredByBrand[cleanK] || 0;
             const avail = Math.max(0, (Number(prevSource.brandBreakdown[k]) || 0) - alreadyTaken);
             if (avail > 0) {
               const take = Math.min(avail, remainingToDeduct);
-              transferredByBrand[k] = alreadyTaken + take;
+              transferredByBrand[cleanK] = alreadyTaken + take;
               remainingToDeduct -= take;
             }
           }
         }
         if (remainingToDeduct > 0) {
-          transferredByBrand[defaultBrandName] = (transferredByBrand[defaultBrandName] || 0) + remainingToDeduct;
+          transferredByBrand[defaultBrandName] =
+            (transferredByBrand[defaultBrandName] || 0) + remainingToDeduct;
         }
       } else {
         transferredByBrand[defaultBrandName] = params.quantity;
       }
 
-      let next = [...prev];
+      let next = [...baseTransferStocks];
       // 1. Deduct each brand quantity from source warehouse
       for (const [bName, bQty] of Object.entries(transferredByBrand)) {
         if (bQty > 0) {
@@ -7750,8 +7765,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             for (const bName of Object.keys(transferredByBrand)) {
               const existingKey =
                 Object.keys(nextBrandLocs).find(
-                  (k) => k.toLowerCase().trim() === bName.toLowerCase().trim()
-                ) || bName;
+                  (k) => cleanBrandName(k).toLowerCase() === cleanBrandName(bName).toLowerCase()
+                ) || toBrandMapKey(bName);
               nextBrandLocs[existingKey] = formattedTargetLocation;
             }
           }
@@ -7781,7 +7796,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return s;
       });
 
-      safeSetLocalStorage('stocks', next);
       const nextSrc = next.find(
         (s) => s.articleId === params.articleId && s.warehouseId === params.sourceWarehouseId
       );
@@ -7811,8 +7825,11 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           );
         }
       }
-      return next;
-    });
+      nextTransferStocks = next;
+    }
+
+    setStocks(nextTransferStocks);
+    safeSetLocalStorage('stocks', nextTransferStocks);
 
     setMovements((prev) => {
       const nextMvts = [newMovement, ...prev];
@@ -8922,6 +8939,78 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { fixedCount, removedOrphans: orphanKeys.length };
   }, [articles, warehouses, stocks]);
 
+  // Anchors the movement ledger to the verified current stock quantity (0 physical change)
+  // so legacy pre-hardening ledger drifts can be cleanly baselined without overwriting real shelf quantities.
+  const anchorLedgerToCurrentStock = useCallback(
+    (
+      pairs: Array<{ articleId: string; warehouseId: string; note?: string }>
+    ): { success: boolean; anchoredCount: number; error?: string } => {
+      if (!pairs || pairs.length === 0) {
+        return { success: false, anchoredCount: 0, error: 'Aucun élément sélectionné.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const docRef = `REF-${nowIso.slice(0, 10).replace(/-/g, '')}-${String(Date.now()).slice(-4)}`;
+      const seen = new Set<string>();
+      const checkpointMovements: StockMovement[] = [];
+      const dedupedStocks = deduplicateStocksList(stocks);
+
+      for (const p of pairs) {
+        if (!p.articleId || !p.warehouseId) continue;
+        const key = `${p.articleId}__${p.warehouseId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const art = articles.find((a) => a.id === p.articleId);
+        const wh = warehouses.find((w) => w.id === p.warehouseId);
+        if (!art || !wh) continue;
+
+        const rec = dedupedStocks.find(
+          (s) => s.articleId === p.articleId && s.warehouseId === p.warehouseId
+        );
+        const curQty = rec ? Math.max(0, Math.round(Number(rec.quantity) || 0)) : 0;
+
+        checkpointMovements.push({
+          id: generateMovementId(),
+          date: nowIso,
+          type: 'AJUSTEMENT',
+          articleId: art.id,
+          quantity: 0,
+          targetWarehouseId: wh.id,
+          userId: currentUser.id,
+          userName: currentUser.name,
+          documentRef: docRef,
+          reason: p.note?.trim() || `Confirmation stock de référence (${wh.name}) : ${curQty} ${art.unit}`,
+          thirdParty: 'Point de contrôle Intégrité Stock',
+          unitPrice: art.purchasePrice,
+          totalPrice: 0,
+          stockBefore: curQty,
+          stockAfter: curQty,
+          notes: `Stock actuel (${curQty} ${art.unit}) confirmé comme référence fiable par ${currentUser.name}`,
+        });
+      }
+
+      if (checkpointMovements.length === 0) {
+        return { success: false, anchoredCount: 0, error: 'Aucune référence valide à confirmer.' };
+      }
+
+      setMovements((prev) => {
+        const nextMvts = [...checkpointMovements, ...prev];
+        safeSetLocalStorage('movements', nextMvts);
+        return nextMvts;
+      });
+
+      commitAtomicStockOperationToFirebase({
+        operationLabel: `Confirmation référence stock (${checkpointMovements.length} réf.)`,
+        movements: checkpointMovements,
+        warehouses,
+      }).catch(console.warn);
+
+      return { success: true, anchoredCount: checkpointMovements.length };
+    },
+    [articles, warehouses, stocks, currentUser]
+  );
+
   // Article Management
   const createArticle = (articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>) => {
     const targetRef = articleData.mainReference.toLowerCase().trim();
@@ -9736,15 +9825,16 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
       }
     } else {
+      const targetMapKey = toBrandMapKey(targetBrand);
       const newStockRecord: WarehouseStock = {
         articleId: existing.id,
         warehouseId: targetWh.id,
         quantity: cleanQty,
-        brandBreakdown: { [targetBrand]: cleanQty },
+        brandBreakdown: { [targetMapKey]: cleanQty },
         shelfLocation: cleanLocation,
-        brandLocations: { [targetBrand]: cleanLocation },
+        brandLocations: { [targetMapKey]: cleanLocation },
         ...(cleanInvoice
-          ? { invoiceNumber: cleanInvoice, brandInvoices: { [targetBrand]: cleanInvoice } }
+          ? { invoiceNumber: cleanInvoice, brandInvoices: { [targetMapKey]: cleanInvoice } }
           : {}),
         lastInventoryDate: nowIso,
         updatedAt: nowIso,
@@ -10529,16 +10619,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updatedAt: nowIso,
     };
 
-    // Persist stocks & article atomically
-    setStocks(nextStocks);
-    safeSetLocalStorage('stocks', nextStocks);
-    saveMultipleStocksToFirebase(affectedStocks).catch(console.warn);
-
-    const nextArticles = articles.map((a) => (a.id === existing.id ? updatedArticle : a));
-    setArticles(nextArticles);
-    safeSetLocalStorage('articles', nextArticles);
-    saveArticleToFirebase(updatedArticle).catch(console.warn);
-
     // 4. Record adjustment movements for each warehouse whose total changed
     const newMovements: StockMovement[] = [];
     for (const whId of touchedWhIds) {
@@ -10571,12 +10651,29 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    // Persist stocks, article & adjustment movements ATOMICALLY in a single Firestore transaction
+    setStocks(nextStocks);
+    safeSetLocalStorage('stocks', nextStocks);
+
+    const nextArticles = articles.map((a) => (a.id === existing.id ? updatedArticle : a));
+    setArticles(nextArticles);
+    safeSetLocalStorage('articles', nextArticles);
+
     if (newMovements.length > 0) {
-      const nextMovements = [...newMovements, ...movements];
-      setMovements(nextMovements);
-      safeSetLocalStorage('movements', nextMovements);
-      newMovements.forEach((m) => saveMovementToFirebase(m).catch(console.warn));
+      setMovements((prev) => {
+        const nextMvts = [...newMovements, ...prev];
+        safeSetLocalStorage('movements', nextMvts);
+        return nextMvts;
+      });
     }
+
+    commitAtomicStockOperationToFirebase({
+      operationLabel: `Mise à jour fiche stock ${existing.mainReference}`,
+      stockReplacements: affectedStocks,
+      movements: newMovements,
+      article: updatedArticle,
+      warehouses: effectiveWarehouses,
+    }).catch(console.warn);
 
     const totalPieceQty = affectedStocks.reduce(
       (sum, st) => sum + Math.max(0, Number(st.quantity) || 0),
@@ -12893,16 +12990,29 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             nextBrandLocations[locKey] = item.location;
           }
         } else {
+          const existingUnbrandedKey = Object.keys(nextBrandBreakdown).find(
+            (k) => !cleanBrandName(k)
+          );
           liveBrandBefore =
             Object.keys(nextBrandBreakdown).length > 0
-              ? Math.max(0, Number(nextBrandBreakdown['']) || 0)
+              ? Math.max(
+                  0,
+                  Number(
+                    existingUnbrandedKey !== undefined
+                      ? nextBrandBreakdown[existingUnbrandedKey]
+                      : 0
+                  ) || 0
+                )
               : liveWhTotalBefore;
           directUnbrandedQty = countedVal;
           if (hasNamedBrands || countedVal > 0 || Object.keys(nextBrandBreakdown).length > 0) {
-            nextBrandBreakdown[''] = countedVal;
+            if (existingUnbrandedKey !== undefined && existingUnbrandedKey !== UNBRANDED_MAP_KEY) {
+              delete nextBrandBreakdown[existingUnbrandedKey];
+            }
+            nextBrandBreakdown[UNBRANDED_MAP_KEY] = countedVal;
           }
           if (item.location && item.location !== 'Non renseigné') {
-            nextBrandLocations[''] = item.location;
+            nextBrandLocations[UNBRANDED_MAP_KEY] = item.location;
             updatedShelfLocation = item.location;
           }
         }
@@ -13120,7 +13230,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const matchKey =
           Object.keys(nextBrandLocations).find(
             (k) => cleanBrandName(k).toLowerCase() === targetBrand.toLowerCase()
-          ) ?? targetBrand;
+          ) ?? toBrandMapKey(targetBrand);
         nextBrandLocations[matchKey] = cleanLoc;
         updatedStocks[stockIdx] = {
           ...existingStock,
@@ -13138,7 +13248,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         warehouseId,
         quantity: 0,
         shelfLocation: cleanLoc,
-        brandLocations: { [targetBrand]: cleanLoc },
+        brandLocations: { [toBrandMapKey(targetBrand)]: cleanLoc },
       });
     }
 
@@ -13353,34 +13463,33 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const createdArticle = artRes.article;
 
-    // Directly initialize warehouse stock location without relying on stale `articles` closure
+    // Directly initialize warehouse stock location synchronously without side effects inside React updater
     if (cleanLoc !== 'Non renseigné') {
       const nextStock: WarehouseStock = {
         articleId: createdArticle.id,
         warehouseId: session.warehouseId,
         quantity: 0,
         shelfLocation: cleanLoc,
-        brandLocations: targetBrand ? { [targetBrand]: cleanLoc } : undefined,
+        brandLocations: targetBrand ? { [toBrandMapKey(targetBrand)]: cleanLoc } : undefined,
         updatedAt: nowIso,
       };
-      setStocks((prev) => {
-        const exists = prev.some(
-          (st) => st.articleId === createdArticle.id && st.warehouseId === session.warehouseId
-        );
-        const updated = exists
-          ? prev.map((st) =>
-              st.articleId === createdArticle.id && st.warehouseId === session.warehouseId
-                ? { ...st, shelfLocation: cleanLoc, brandLocations: nextStock.brandLocations, updatedAt: nowIso }
-                : st
-            )
-          : [...prev, nextStock];
-        safeSetLocalStorage('stocks', updated);
-        const savedRec = updated.find(
-          (st) => st.articleId === createdArticle.id && st.warehouseId === session.warehouseId
-        );
-        if (savedRec) saveStockToFirebase(savedRec).catch(console.warn);
-        return updated;
-      });
+      const baseInvStocks = deduplicateStocksList(stocks);
+      const exists = baseInvStocks.some(
+        (st) => st.articleId === createdArticle.id && st.warehouseId === session.warehouseId
+      );
+      const updatedInvStocks = exists
+        ? baseInvStocks.map((st) =>
+            st.articleId === createdArticle.id && st.warehouseId === session.warehouseId
+              ? { ...st, shelfLocation: cleanLoc, brandLocations: nextStock.brandLocations, updatedAt: nowIso }
+              : st
+          )
+        : [...baseInvStocks, nextStock];
+      setStocks(updatedInvStocks);
+      safeSetLocalStorage('stocks', updatedInvStocks);
+      const savedRec = updatedInvStocks.find(
+        (st) => st.articleId === createdArticle.id && st.warehouseId === session.warehouseId
+      );
+      if (savedRec) saveStockToFirebase(savedRec).catch(console.warn);
     }
 
     const newItem: InventoryItemCount = {
@@ -15436,6 +15545,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         applyStockAuditCorrections,
         runStockIntegrityAudit,
         repairStructuralStockIntegrity,
+        anchorLedgerToCurrentStock,
         stockSyncError,
         dismissStockSyncError,
         createArticle,

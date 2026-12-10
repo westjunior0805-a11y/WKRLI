@@ -621,8 +621,11 @@ export function auditStockIntegrity(params: {
   }
 
   // 5. Latest Movement stockAfter vs current WarehouseStock quantity check
-  // Group latest movement per (articleId, warehouseId) where stockAfter is explicitly tracked
-  const latestMvtByPair = new Map<string, { mvt: StockMovement; ts: number }>();
+  // Group latest movement per (articleId, warehouseId) where stockAfter is explicitly tracked.
+  // When multiple movements share the exact same timestamp (e.g., 2 lines of the same article
+  // in one sale or multi-brand inventory validation), follow the stockBefore -> stockAfter chain
+  // (or take the last entry in that batch) so we always compare against the FINAL balance.
+  const latestGroupByPair = new Map<string, { ts: number; list: StockMovement[] }>();
 
   for (const m of movements) {
     if (!m || !m.articleId || m.stockAfter === undefined || m.stockAfter === null) continue;
@@ -642,10 +645,34 @@ export function auditStockIntegrity(params: {
     if (!whId || !warehouseMap.has(whId)) continue;
 
     const pairKey = `${m.articleId}__${whId}`;
-    const existing = latestMvtByPair.get(pairKey);
+    const existing = latestGroupByPair.get(pairKey);
     if (!existing || ts > existing.ts) {
-      latestMvtByPair.set(pairKey, { mvt: m, ts });
+      latestGroupByPair.set(pairKey, { ts, list: [m] });
+    } else if (ts === existing.ts) {
+      existing.list.push(m);
     }
+  }
+
+  const latestMvtByPair = new Map<string, { mvt: StockMovement; ts: number }>();
+  for (const [pairKey, group] of latestGroupByPair.entries()) {
+    if (group.list.length === 1) {
+      latestMvtByPair.set(pairKey, { mvt: group.list[0], ts: group.ts });
+      continue;
+    }
+    // Same-timestamp batch: find the terminal movement whose stockAfter is NOT used as another movement's stockBefore
+    const beforeSet = new Set(
+      group.list
+        .filter((x) => x.stockBefore !== undefined && x.stockBefore !== null)
+        .map((x) => Math.round(Number(x.stockBefore)))
+    );
+    const terminals = group.list.filter(
+      (x) => !beforeSet.has(Math.round(Number(x.stockAfter)))
+    );
+    // In StockContext, batch movements are prepended in creation order `[m1, m2, ...prev]`,
+    // so the final movement in the batch is the last element (`list[list.length - 1]`).
+    const chosen =
+      terminals.length > 0 ? terminals[terminals.length - 1] : group.list[group.list.length - 1];
+    latestMvtByPair.set(pairKey, { mvt: chosen, ts: group.ts });
   }
 
   for (const [pairKey, { mvt, ts }] of latestMvtByPair.entries()) {
