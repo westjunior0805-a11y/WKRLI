@@ -151,12 +151,7 @@ import {
   StockSyncErrorEvent,
   SnapshotSyncMeta,
 } from '../services/firebaseSync';
-import {
-  StockDeltaOp,
-  StockIntegrityReport,
-  auditStockIntegrity,
-  reconcileStockRecordStrict,
-} from '../utils/stockIntegrity';
+import { StockDeltaOp } from '../utils/stockIntegrity';
 import { idbSetItem, idbGetItem, idbGetAllItems, idbRemoveItem } from '../utils/indexedDbStorage';
 import {
   onAuthChanged,
@@ -524,11 +519,6 @@ interface StockContextType {
       scope?: 'GLOBAL' | 'WAREHOUSE';
     }>
   ) => { success: boolean; updatedCount: number; error?: string };
-  runStockIntegrityAudit: () => StockIntegrityReport;
-  repairStructuralStockIntegrity: () => { fixedCount: number; removedOrphans: number };
-  anchorLedgerToCurrentStock: (
-    pairs: Array<{ articleId: string; warehouseId: string; note?: string }>
-  ) => { success: boolean; anchoredCount: number; error?: string };
   stockSyncError: StockSyncErrorEvent | null;
   dismissStockSyncError: () => void;
 
@@ -2333,31 +2323,23 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [persistPendingSalesLocal]
   );
 
-  const [isStockFrozen, setIsStockFrozenState] = useState<boolean>(() => {
-    return localStorage.getItem('equipstock_stock_frozen') === 'true';
-  });
+  // Mode simplifié : le gel du stock est désactivé pour garantir que chaque vente déduit toujours le stock physique.
+  const isStockFrozen = false;
 
-  const setIsStockFrozen = useCallback((frozen: boolean) => {
-    setIsStockFrozenState(frozen);
+  const setIsStockFrozen = useCallback((_frozen: boolean) => {
     try {
-      localStorage.setItem('equipstock_stock_frozen', String(frozen));
+      localStorage.removeItem('equipstock_stock_frozen');
     } catch {
       // Ignore storage error
     }
-    saveSharedSettingsToFirebase({ isStockFrozen: frozen }).catch(console.warn);
   }, []);
 
   const toggleStockFreeze = useCallback(() => {
-    setIsStockFrozenState((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('equipstock_stock_frozen', String(next));
-      } catch {
-        // Ignore storage error
-      }
-      saveSharedSettingsToFirebase({ isStockFrozen: next }).catch(console.warn);
-      return next;
-    });
+    try {
+      localStorage.removeItem('equipstock_stock_frozen');
+    } catch {
+      // Ignore storage error
+    }
   }, []);
 
   // Debounced persistence to localStorage to prevent main-thread JSON.stringify freezes on large datasets
@@ -2758,12 +2740,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               return next;
             });
           }
-          if (typeof remoteInfo.isStockFrozen === 'boolean') {
-            setIsStockFrozenState(remoteInfo.isStockFrozen);
-            try {
-              localStorage.setItem('equipstock_stock_frozen', String(remoteInfo.isStockFrozen));
-            } catch {}
-          }
           if (typeof remoteInfo.boutiqueWarehouseId === 'string' && remoteInfo.boutiqueWarehouseId) {
             setBoutiqueWarehouseIdRaw(remoteInfo.boutiqueWarehouseId);
             try {
@@ -2993,13 +2969,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }
             return prev;
           });
-        }
-
-        if (typeof remoteInfo.isStockFrozen === 'boolean') {
-          setIsStockFrozenState(remoteInfo.isStockFrozen);
-          try {
-            localStorage.setItem('equipstock_stock_frozen', String(remoteInfo.isStockFrozen));
-          } catch {}
         }
 
         if (typeof remoteInfo.boutiqueWarehouseId === 'string' && remoteInfo.boutiqueWarehouseId) {
@@ -8872,155 +8841,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     return { success: true, updatedCount };
   };
-
-  // Real-Time Stock Integrity Audit & Structural Repair
-  const runStockIntegrityAudit = useCallback((): StockIntegrityReport => {
-    return auditStockIntegrity({
-      articles,
-      warehouses,
-      stocks,
-      movements,
-      sales,
-      isStockFrozen,
-    });
-  }, [articles, warehouses, stocks, movements, sales, isStockFrozen]);
-
-  const repairStructuralStockIntegrity = useCallback((): {
-    fixedCount: number;
-    removedOrphans: number;
-  } => {
-    const activeWhIds = new Set(warehouses.map((w) => w.id));
-    const activeArtIds = new Set(articles.map((a) => a.id));
-    const nowIso = new Date().toISOString();
-
-    const orphanKeys: Array<{ articleId: string; warehouseId: string }> = [];
-    const keptRaw: WarehouseStock[] = [];
-    for (const s of stocks) {
-      if (!s || !s.articleId || !s.warehouseId) continue;
-      if (!activeWhIds.has(s.warehouseId) || !activeArtIds.has(s.articleId)) {
-        orphanKeys.push({ articleId: s.articleId, warehouseId: s.warehouseId });
-        continue;
-      }
-      keptRaw.push(s);
-    }
-
-    const dedupedMap = new Map<string, WarehouseStock>();
-    let fixedCount = 0;
-    const changedRecords: WarehouseStock[] = [];
-
-    for (const raw of keptRaw) {
-      const key = `${raw.articleId}__${raw.warehouseId}`;
-      const existing = dedupedMap.get(key);
-      if (!existing) {
-        const clean = reconcileStockRecordStrict(raw);
-        if (clean !== raw) {
-          const stamped = { ...clean, updatedAt: nowIso };
-          dedupedMap.set(key, stamped);
-          changedRecords.push(stamped);
-          fixedCount += 1;
-        } else {
-          dedupedMap.set(key, raw);
-        }
-      } else {
-        fixedCount += 1;
-        const prevTs = new Date(existing.updatedAt || existing.lastInventoryDate || 0).getTime();
-        const curTs = new Date(raw.updatedAt || raw.lastInventoryDate || 0).getTime();
-        if (curTs >= prevTs) {
-          const clean = reconcileStockRecordStrict(raw);
-          const stamped = { ...clean, updatedAt: nowIso };
-          dedupedMap.set(key, stamped);
-          changedRecords.push(stamped);
-        }
-      }
-    }
-
-    const finalStocks = Array.from(dedupedMap.values());
-    if (fixedCount > 0 || orphanKeys.length > 0) {
-      setStocks(finalStocks);
-      safeSetLocalStorage('stocks', finalStocks);
-      commitAtomicStockOperationToFirebase({
-        operationLabel: `Réparation intégrité stock (${fixedCount} corrigés, ${orphanKeys.length} orphelins)`,
-        stockReplacements: changedRecords,
-        deleteStockKeys: orphanKeys,
-        warehouses,
-      }).catch(console.warn);
-    }
-
-    return { fixedCount, removedOrphans: orphanKeys.length };
-  }, [articles, warehouses, stocks]);
-
-  // Anchors the movement ledger to the verified current stock quantity (0 physical change)
-  // so legacy pre-hardening ledger drifts can be cleanly baselined without overwriting real shelf quantities.
-  const anchorLedgerToCurrentStock = useCallback(
-    (
-      pairs: Array<{ articleId: string; warehouseId: string; note?: string }>
-    ): { success: boolean; anchoredCount: number; error?: string } => {
-      if (!pairs || pairs.length === 0) {
-        return { success: false, anchoredCount: 0, error: 'Aucun élément sélectionné.' };
-      }
-
-      const nowIso = new Date().toISOString();
-      const docRef = `REF-${nowIso.slice(0, 10).replace(/-/g, '')}-${String(Date.now()).slice(-4)}`;
-      const seen = new Set<string>();
-      const checkpointMovements: StockMovement[] = [];
-      const dedupedStocks = deduplicateStocksList(stocks);
-
-      for (const p of pairs) {
-        if (!p.articleId || !p.warehouseId) continue;
-        const key = `${p.articleId}__${p.warehouseId}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-
-        const art = articles.find((a) => a.id === p.articleId);
-        const wh = warehouses.find((w) => w.id === p.warehouseId);
-        if (!art || !wh) continue;
-
-        const rec = dedupedStocks.find(
-          (s) => s.articleId === p.articleId && s.warehouseId === p.warehouseId
-        );
-        const curQty = rec ? Math.max(0, Math.round(Number(rec.quantity) || 0)) : 0;
-
-        checkpointMovements.push({
-          id: generateMovementId(),
-          date: nowIso,
-          type: 'AJUSTEMENT',
-          articleId: art.id,
-          quantity: 0,
-          targetWarehouseId: wh.id,
-          userId: currentUser.id,
-          userName: currentUser.name,
-          documentRef: docRef,
-          reason: p.note?.trim() || `Confirmation stock de référence (${wh.name}) : ${curQty} ${art.unit}`,
-          thirdParty: 'Point de contrôle Intégrité Stock',
-          unitPrice: art.purchasePrice,
-          totalPrice: 0,
-          stockBefore: curQty,
-          stockAfter: curQty,
-          stockScope: 'WAREHOUSE',
-          notes: `Stock actuel (${curQty} ${art.unit}) confirmé comme référence fiable par ${currentUser.name}`,
-        });
-      }
-
-      if (checkpointMovements.length === 0) {
-        return { success: false, anchoredCount: 0, error: 'Aucune référence valide à confirmer.' };
-      }
-
-      setMovements((prev) => {
-        const nextMvts = [...checkpointMovements, ...prev];
-        safeSetLocalStorage('movements', nextMvts);
-        return nextMvts;
-      });
-
-      commitAtomicStockOperationToFirebase({
-        operationLabel: `Confirmation référence stock (${checkpointMovements.length} réf.)`,
-        movements: checkpointMovements,
-        warehouses,
-      }).catch(console.warn);
-
-      return { success: true, anchoredCount: checkpointMovements.length };
-    },
-    [articles, warehouses, stocks, currentUser]
-  );
 
   // Article Management
   const createArticle = (articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>) => {
@@ -15563,9 +15383,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deletePendingSale,
         auditStockDiscrepancies,
         applyStockAuditCorrections,
-        runStockIntegrityAudit,
-        repairStructuralStockIntegrity,
-        anchorLedgerToCurrentStock,
         stockSyncError,
         dismissStockSyncError,
         createArticle,
