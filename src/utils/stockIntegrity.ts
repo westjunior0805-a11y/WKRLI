@@ -664,13 +664,10 @@ export function auditStockIntegrity(params: {
 
     if (currentQty === expectedFromMvt) continue;
 
-    // Ignore legacy pre-hardening sale movements that logged global article total as stockAfter
+    // Ignore legacy movements (sales, returns, edits, audits) that logged the article's global
+    // multi-warehouse total as `stockAfter` when that global total already matches live stock.
     const globalTotal = totalQtyByArticle.get(mvt.articleId) || 0;
-    if (
-      mvt.type === 'SORTIE' &&
-      (mvt.reason || '').startsWith('Vente pièces') &&
-      expectedFromMvt === globalTotal
-    ) {
+    if (globalTotal !== currentQty && expectedFromMvt === globalTotal) {
       continue;
     }
 

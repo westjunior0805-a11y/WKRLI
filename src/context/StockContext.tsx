@@ -519,6 +519,7 @@ interface StockContextType {
       targetQty: number;
       warehouseId?: string;
       reason?: string;
+      scope?: 'GLOBAL' | 'WAREHOUSE';
     }>
   ) => { success: boolean; updatedCount: number; error?: string };
   runStockIntegrityAudit: () => StockIntegrityReport;
@@ -8606,6 +8607,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       targetQty: number;
       warehouseId?: string;
       reason?: string;
+      scope?: 'GLOBAL' | 'WAREHOUSE';
     }>
   ): { success: boolean; updatedCount: number; error?: string } => {
     if (!corrections || corrections.length === 0) {
@@ -8622,33 +8624,148 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const docRef = `CORR-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(Date.now()).slice(-4)}`;
     let updatedCount = 0;
 
+    const zeroWarehouseRecord = (articleId: string, whId: string) => {
+      nextStocks = nextStocks.map((rec) => {
+        if (rec.articleId !== articleId || rec.warehouseId !== whId) return rec;
+        const zeroedSlots = rec.locationSlots
+          ? rec.locationSlots.map((sl) => ({ ...sl, quantity: 0, updatedAt: nowIso }))
+          : undefined;
+        const zeroedBd = rec.brandBreakdown
+          ? Object.fromEntries(Object.keys(rec.brandBreakdown).map((k) => [k, 0]))
+          : undefined;
+        return reconcileWarehouseStock({
+          ...rec,
+          quantity: 0,
+          ...(zeroedSlots ? { locationSlots: zeroedSlots } : {}),
+          ...(zeroedBd ? { brandBreakdown: zeroedBd } : {}),
+          updatedAt: nowIso,
+          lastInventoryDate: nowIso,
+        });
+      });
+    };
+
+    const deductFromSingleWarehouse = (
+      art: Article,
+      whId: string,
+      cutAmount: number
+    ) => {
+      if (cutAmount <= 0) return;
+      const beforeRec = nextStocks.find(
+        (s) => s.articleId === art.id && s.warehouseId === whId
+      );
+      const beforeQty = beforeRec ? Math.max(0, Number(beforeRec.quantity) || 0) : 0;
+      const desiredQty = Math.max(0, beforeQty - cutAmount);
+      if (desiredQty === 0) {
+        zeroWarehouseRecord(art.id, whId);
+        return;
+      }
+      nextStocks = applyStockDelta(nextStocks, art.id, whId, -cutAmount, art.brand);
+      // If multi-slot deduction hit 0 on one slot and left excess on sibling slots, drain remaining excess
+      const afterRec = nextStocks.find(
+        (s) => s.articleId === art.id && s.warehouseId === whId
+      );
+      if (
+        afterRec &&
+        afterRec.locationSlots &&
+        afterRec.locationSlots.length > 0 &&
+        afterRec.quantity > desiredQty
+      ) {
+        let excess = afterRec.quantity - desiredQty;
+        const drainedSlots = afterRec.locationSlots.map((sl) => {
+          if (excess <= 0 || sl.quantity <= 0) return sl;
+          const take = Math.min(sl.quantity, excess);
+          excess -= take;
+          return { ...sl, quantity: sl.quantity - take, updatedAt: nowIso };
+        });
+        const whObj = warehouses.find((w) => w.id === whId);
+        const reconciled = reconcileWarehouseStockFromSlots(
+          afterRec,
+          drainedSlots,
+          whObj?.name,
+          warehouses
+        );
+        nextStocks = nextStocks.map((r) =>
+          r.articleId === art.id && r.warehouseId === whId ? reconciled : r
+        );
+      }
+    };
+
     for (const corr of corrections) {
       const art = articles.find((a) => a.id === corr.articleId);
       if (!art) continue;
-      const targetTotal = Math.max(0, Math.floor(Number(corr.targetQty) || 0));
+      const targetQty = Math.max(0, Math.floor(Number(corr.targetQty) || 0));
 
+      // Strict single-warehouse realignment (used by StockIntegrityModal)
+      if (corr.scope === 'WAREHOUSE' && corr.warehouseId) {
+        const whId = corr.warehouseId;
+        const existingWhRec = nextStocks.find(
+          (s) => s.articleId === art.id && s.warehouseId === whId
+        );
+        const beforeWhQty = existingWhRec
+          ? Math.max(0, Math.round(Number(existingWhRec.quantity) || 0))
+          : 0;
+        if (beforeWhQty === targetQty) continue;
+
+        const diff = targetQty - beforeWhQty;
+        if (targetQty === 0) {
+          zeroWarehouseRecord(art.id, whId);
+        } else if (diff < 0) {
+          deductFromSingleWarehouse(art, whId, Math.abs(diff));
+        } else {
+          nextStocks = applyStockDelta(nextStocks, art.id, whId, diff, art.brand);
+        }
+        touchedPairs.add(`${art.id}__${whId}`);
+
+        newMovements.push({
+          id: generateMovementId(),
+          date: nowIso,
+          type: 'AJUSTEMENT',
+          articleId: art.id,
+          quantity: Math.abs(diff),
+          ...(diff >= 0 ? { targetWarehouseId: whId } : { sourceWarehouseId: whId }),
+          userId: currentUser.id,
+          userName: currentUser.name,
+          documentRef: docRef,
+          reason: corr.reason?.trim() || 'Réalignement intégrité stock dépôt',
+          thirdParty: 'Audit & Régularisation Stock',
+          unitPrice: art.purchasePrice,
+          totalPrice: Math.abs(diff) * art.purchasePrice,
+          stockBefore: beforeWhQty,
+          stockAfter: targetQty,
+          notes: `Stock dépôt réaligné de ${beforeWhQty} ➔ ${targetQty} ${art.unit}`,
+        });
+        updatedCount += 1;
+        continue;
+      }
+
+      // Global article realignment across warehouses (used by MovementHistoryView)
       const artStocks = nextStocks.filter(
         (s) => s.articleId === art.id && (activeWhIds.size === 0 || activeWhIds.has(s.warehouseId))
       );
       const beforeTotal = artStocks.reduce((sum, s) => sum + Math.max(0, Number(s.quantity) || 0), 0);
-      if (beforeTotal === targetTotal) continue;
+      if (beforeTotal === targetQty) continue;
 
-      const diff = targetTotal - beforeTotal;
+      const diff = targetQty - beforeTotal;
       const preferredWhId =
         corr.warehouseId ||
         artStocks.find((s) => (Number(s.quantity) || 0) > 0)?.warehouseId ||
         defaultWhId;
+      const beforePreferredWhRec = nextStocks.find(
+        (s) => s.articleId === art.id && s.warehouseId === preferredWhId
+      );
+      const beforePreferredWhQty = beforePreferredWhRec
+        ? Math.max(0, Math.round(Number(beforePreferredWhRec.quantity) || 0))
+        : 0;
 
-      if (targetTotal === 0) {
+      if (targetQty === 0) {
         // Zero out all warehouses cleanly so the part is strictly in RUPTURE across all depots
         for (const st of artStocks) {
-          if ((Number(st.quantity) || 0) > 0 || (st.brandBreakdown && Object.values(st.brandBreakdown).some((v) => v > 0))) {
-            nextStocks = applyStockDelta(nextStocks, art.id, st.warehouseId, -Math.max(0, Number(st.quantity) || 0), art.brand);
-            nextStocks = nextStocks.map((rec) =>
-              rec.articleId === art.id && rec.warehouseId === st.warehouseId
-                ? reconcileWarehouseStock({ ...rec, quantity: 0, updatedAt: nowIso, lastInventoryDate: nowIso })
-                : rec
-            );
+          if (
+            (Number(st.quantity) || 0) > 0 ||
+            (st.brandBreakdown && Object.values(st.brandBreakdown).some((v) => v > 0)) ||
+            (st.locationSlots && st.locationSlots.some((sl) => (Number(sl.quantity) || 0) > 0))
+          ) {
+            zeroWarehouseRecord(art.id, st.warehouseId);
             touchedPairs.add(`${art.id}__${st.warehouseId}`);
           }
         }
@@ -8664,7 +8781,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const avail = rec ? Math.max(0, Number(rec.quantity) || 0) : 0;
           if (avail > 0) {
             const cutHere = Math.min(avail, toCut);
-            nextStocks = applyStockDelta(nextStocks, art.id, whId, -cutHere, art.brand);
+            deductFromSingleWarehouse(art, whId, cutHere);
             touchedPairs.add(`${art.id}__${whId}`);
             toCut -= cutHere;
           }
@@ -8674,6 +8791,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         nextStocks = applyStockDelta(nextStocks, art.id, preferredWhId, diff, art.brand);
         touchedPairs.add(`${art.id}__${preferredWhId}`);
       }
+
+      const afterPreferredWhRec = nextStocks.find(
+        (s) => s.articleId === art.id && s.warehouseId === preferredWhId
+      );
+      const afterPreferredWhQty = afterPreferredWhRec
+        ? Math.max(0, Math.round(Number(afterPreferredWhRec.quantity) || 0))
+        : 0;
 
       newMovements.push({
         id: generateMovementId(),
@@ -8689,9 +8813,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         thirdParty: 'Audit & Régularisation Stock',
         unitPrice: art.purchasePrice,
         totalPrice: Math.abs(diff) * art.purchasePrice,
-        stockBefore: beforeTotal,
-        stockAfter: targetTotal,
-        notes: `Stock réaligné de ${beforeTotal} ➔ ${targetTotal} ${art.unit}`,
+        stockBefore: beforePreferredWhQty,
+        stockAfter: afterPreferredWhQty,
+        notes: `Stock réaligné de ${beforeTotal} ➔ ${targetQty} ${art.unit}`,
       });
       updatedCount += 1;
     }
