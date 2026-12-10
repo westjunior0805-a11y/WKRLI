@@ -7,6 +7,7 @@ import {
   WarehouseStock,
 } from '../types';
 import {
+  UNBRANDED_MAP_KEY,
   cleanBrandName,
   createLocationSlotId,
   formatSlotDisplayLabel,
@@ -14,6 +15,7 @@ import {
   normalizeSlotLocation,
   normalizeSlotPackaging,
   reconcileWarehouseStockFromSlots,
+  toBrandMapKey,
 } from './articleHelpers';
 
 export interface StockDeltaOp {
@@ -44,8 +46,9 @@ export function reconcileStockRecordStrict(st: WarehouseStock): WarehouseStock {
     let slotSum = 0;
     const cleanSlots: StockLocationSlot[] = st.locationSlots.map((sl) => {
       const cb = cleanBrandName(sl.brand);
+      const bk = toBrandMapKey(cb);
       const q = Math.max(0, Math.floor(Number(sl.quantity) || 0));
-      slotBrandTotals[cb] = (slotBrandTotals[cb] || 0) + q;
+      slotBrandTotals[bk] = (slotBrandTotals[bk] || 0) + q;
       slotSum += q;
       return {
         ...sl,
@@ -108,10 +111,10 @@ export function reconcileStockRecordStrict(st: WarehouseStock): WarehouseStock {
   }
   if (namedMap.size > 0) {
     if (hadPlaceholderKey && placeholderQty > 0) {
-      nextBd[''] = placeholderQty;
+      nextBd[UNBRANDED_MAP_KEY] = placeholderQty;
     }
   } else if (hadPlaceholderKey) {
-    nextBd[''] = placeholderQty;
+    nextBd[UNBRANDED_MAP_KEY] = placeholderQty;
   }
 
   const finalKeys = Object.keys(nextBd);
@@ -121,9 +124,9 @@ export function reconcileStockRecordStrict(st: WarehouseStock): WarehouseStock {
     for (const k of finalKeys) nextBd[k] = 0;
   } else if (bdSum > cleanQty) {
     let excess = bdSum - cleanQty;
-    if (Object.prototype.hasOwnProperty.call(nextBd, '') && nextBd[''] > 0) {
-      const cut = Math.min(nextBd[''], excess);
-      nextBd[''] -= cut;
+    if (Object.prototype.hasOwnProperty.call(nextBd, UNBRANDED_MAP_KEY) && nextBd[UNBRANDED_MAP_KEY] > 0) {
+      const cut = Math.min(nextBd[UNBRANDED_MAP_KEY], excess);
+      nextBd[UNBRANDED_MAP_KEY] -= cut;
       excess -= cut;
     }
     if (excess > 0) {
@@ -140,12 +143,12 @@ export function reconcileStockRecordStrict(st: WarehouseStock): WarehouseStock {
     }
   } else if (bdSum < cleanQty) {
     const diff = cleanQty - bdSum;
-    if (Object.prototype.hasOwnProperty.call(nextBd, '')) {
-      nextBd[''] = (nextBd[''] || 0) + diff;
+    if (Object.prototype.hasOwnProperty.call(nextBd, UNBRANDED_MAP_KEY)) {
+      nextBd[UNBRANDED_MAP_KEY] = (nextBd[UNBRANDED_MAP_KEY] || 0) + diff;
     } else if (finalKeys.length > 0) {
       nextBd[finalKeys[0]] = (nextBd[finalKeys[0]] || 0) + diff;
     } else {
-      nextBd[''] = diff;
+      nextBd[UNBRANDED_MAP_KEY] = diff;
     }
   }
 
@@ -333,10 +336,15 @@ export function applyStockDeltaToServerRecord(
   }
 
   // Non-slot record
+  const brandMapKey = toBrandMapKey(cleanBrand);
   if (base) {
     const prevQty = Math.max(0, Math.round(Number(base.quantity) || 0));
     const newQty = Math.max(0, prevQty + delta);
-    const nextBreakdown: Record<string, number> = { ...(base.brandBreakdown || {}) };
+    const nextBreakdown: Record<string, number> = {};
+    for (const [k, v] of Object.entries(base.brandBreakdown || {})) {
+      const safeK = toBrandMapKey(k);
+      nextBreakdown[safeK] = (nextBreakdown[safeK] || 0) + Math.max(0, Number(v) || 0);
+    }
     const existingKeys = Object.keys(nextBreakdown);
     const currentBdSum = existingKeys.reduce(
       (acc, k) => acc + Math.max(0, Number(nextBreakdown[k]) || 0),
@@ -345,7 +353,7 @@ export function applyStockDeltaToServerRecord(
 
     if (currentBdSum < prevQty) {
       const matchKey =
-        existingKeys.find((k) => cleanBrandName(k).toLowerCase() === normBrand) || cleanBrand;
+        existingKeys.find((k) => cleanBrandName(k).toLowerCase() === normBrand) || brandMapKey;
       nextBreakdown[matchKey] =
         Math.max(0, Number(nextBreakdown[matchKey]) || 0) + (prevQty - currentBdSum);
     }
@@ -353,7 +361,7 @@ export function applyStockDeltaToServerRecord(
     if (delta > 0) {
       const bKey =
         Object.keys(nextBreakdown).find((k) => cleanBrandName(k).toLowerCase() === normBrand) ||
-        cleanBrand;
+        brandMapKey;
       nextBreakdown[bKey] = Math.max(0, Number(nextBreakdown[bKey]) || 0) + delta;
     } else if (delta < 0) {
       let toDeduct = Math.min(prevQty, Math.abs(delta));
@@ -384,12 +392,15 @@ export function applyStockDeltaToServerRecord(
       }
     }
 
-    const nextBrandLocs = { ...(base.brandLocations || {}) };
+    const nextBrandLocs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(base.brandLocations || {})) {
+      if (v) nextBrandLocs[toBrandMapKey(k)] = v;
+    }
     let nextShelfLoc = base.shelfLocation || 'Non renseigné';
     if (op.shelfLocationOverride) {
       const bLocKey =
         Object.keys(nextBrandLocs).find((k) => cleanBrandName(k).toLowerCase() === normBrand) ||
-        cleanBrand;
+        brandMapKey;
       nextBrandLocs[bLocKey] = op.shelfLocationOverride;
       nextShelfLoc = op.shelfLocationOverride;
     }
@@ -411,9 +422,9 @@ export function applyStockDeltaToServerRecord(
     articleId: op.articleId,
     warehouseId: op.warehouseId,
     quantity: initialQty,
-    brandBreakdown: { [cleanBrand]: initialQty },
+    brandBreakdown: { [brandMapKey]: initialQty },
     shelfLocation: shelfLoc,
-    ...(op.shelfLocationOverride ? { brandLocations: { [cleanBrand]: shelfLoc } } : {}),
+    ...(op.shelfLocationOverride ? { brandLocations: { [brandMapKey]: shelfLoc } } : {}),
     lastInventoryDate: nowIso,
     updatedAt: nowIso,
   };
@@ -620,6 +631,7 @@ export function auditStockIntegrity(params: {
 
   for (const m of movements) {
     if (!m || !m.articleId || m.stockAfter === undefined || m.stockAfter === null) continue;
+    if (m.stockScope === 'GLOBAL') continue;
     const ts = new Date(m.date).getTime() || 0;
     if (!ts) continue;
 
@@ -658,32 +670,46 @@ export function auditStockIntegrity(params: {
 
     if (currentQty === expectedFromMvt) continue;
 
-    // Ignore legacy pre-hardening sale movements that logged global article total as stockAfter
+    // Never confuse a single warehouse's stock (e.g. Magasin = 6) with a legacy movement
+    // that recorded the GLOBAL multi-warehouse total (e.g. 22 across all depots) before `stockScope: 'WAREHOUSE'`.
     const globalTotal = totalQtyByArticle.get(mvt.articleId) || 0;
-    if (
-      mvt.type === 'SORTIE' &&
-      (mvt.reason || '').startsWith('Vente pièces') &&
-      expectedFromMvt === globalTotal
-    ) {
-      continue;
-    }
-
-    // Check if there was a later transfer INTO this warehouse (since transfers log source stockAfter, not target)
-    let hasLaterInboundTransfer = false;
-    for (const other of movements) {
-      if (
-        other.articleId === mvt.articleId &&
-        other.type === 'TRANSFERT' &&
-        other.targetWarehouseId === whId
-      ) {
-        const otherTs = new Date(other.date).getTime() || 0;
-        if (otherTs >= ts) {
-          hasLaterInboundTransfer = true;
-          break;
+    const otherWarehousesQty = Math.max(0, globalTotal - currentQty);
+    if (mvt.stockScope !== 'WAREHOUSE') {
+      if (expectedFromMvt === globalTotal) {
+        continue;
+      }
+      if (otherWarehousesQty > 0 && expectedFromMvt > currentQty) {
+        const mvtQty = Math.max(0, Math.round(Number(mvt.quantity) || 0));
+        const legacyLooksGlobal =
+          expectedFromMvt === currentQty + otherWarehousesQty ||
+          (mvt.stockBefore !== undefined &&
+            Math.round(Number(mvt.stockBefore) || 0) > currentQty + mvtQty);
+        if (legacyLooksGlobal) {
+          continue;
         }
       }
     }
-    if (hasLaterInboundTransfer) continue;
+
+    // Check if there was a later transfer INTO this warehouse (since transfers log source stockAfter, not target)
+    // or any later movement affecting this warehouse without stockAfter
+    let hasLaterUncoveredMvt = false;
+    for (const other of movements) {
+      if (other.articleId !== mvt.articleId || other.id === mvt.id) continue;
+      const otherTs = new Date(other.date).getTime() || 0;
+      if (otherTs < ts) continue;
+      if (other.type === 'TRANSFERT' && other.targetWarehouseId === whId) {
+        hasLaterUncoveredMvt = true;
+        break;
+      }
+      if (
+        (other.sourceWarehouseId === whId || other.targetWarehouseId === whId) &&
+        (other.stockAfter === undefined || other.stockAfter === null || other.stockScope === 'GLOBAL')
+      ) {
+        hasLaterUncoveredMvt = true;
+        break;
+      }
+    }
+    if (hasLaterUncoveredMvt) continue;
 
     issues.push({
       id: `ledger_${pairKey}`,

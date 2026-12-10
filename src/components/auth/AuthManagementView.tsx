@@ -31,6 +31,9 @@ import {
   RotateCcw,
   CheckCircle2,
   Sliders,
+  Download,
+  RefreshCw,
+  HardDrive,
 } from 'lucide-react';
 import { TablePagination, SortableTh, usePagination } from '../common/TablePagination';
 import { RowActionsMenu } from '../common/RowActionsMenu';
@@ -164,11 +167,20 @@ export const PERMISSION_CATEGORIES: Array<{
   { id: 'ADMIN', title: '4. Administration & Sécurité' },
 ];
 
-export const AuthManagementView: React.FC = () => {
+interface AuthManagementViewProps {
+  onWipeData?: () => void;
+}
+
+export const AuthManagementView: React.FC<AuthManagementViewProps> = ({ onWipeData }) => {
   const {
     currentUser,
+    currentPermissions,
     users,
     warehouses,
+    articles,
+    sales,
+    customers,
+    movements,
     addUser,
     updateUser,
     deleteUser,
@@ -176,10 +188,19 @@ export const AuthManagementView: React.FC = () => {
     companyInfo,
     updateCompanyInfo,
     resetCompanyInfo,
+    exportDatabaseJson,
+    restoreDatabaseJson,
+    refreshFromCloud,
   } = useStock();
 
-  // Tabs: 'company' | 'directory' | 'matrix'
-  const [activeTab, setActiveTab] = useState<'company' | 'directory' | 'matrix'>('directory');
+  // Tabs: 'company' | 'directory' | 'matrix' | 'backup'
+  const [activeTab, setActiveTab] = useState<'company' | 'directory' | 'matrix' | 'backup'>('directory');
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const canManageBackup = currentPermissions.canManageDatabase || currentUser.role === 'ADMIN';
 
   // Search, Filter & Sort for User Directory
   const [searchQuery, setSearchQuery] = useState('');
@@ -587,8 +608,23 @@ export const AuthManagementView: React.FC = () => {
             }`}
           >
             <Sliders className="w-4 h-4" />
-            <span>Autorisations Utilisateur</span>
+            <span>Autorisations</span>
           </button>
+
+          {canManageBackup && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('backup')}
+              className={`px-3.5 py-2 text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer ${
+                activeTab === 'backup'
+                  ? 'bg-slate-900 text-amber-400 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <HardDrive className="w-4 h-4" />
+              <span>Sauvegarde &amp; Cloud</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1368,6 +1404,191 @@ export const AuthManagementView: React.FC = () => {
               })}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 4: SAUVEGARDE & CLOUD (SIMPLE & ESSENTIEL)                       */}
+      {/* ==================================================================== */}
+      {activeTab === 'backup' && canManageBackup && (
+        <div className="space-y-6">
+          {backupFeedback && (
+            <div
+              className={`p-4 border text-xs sm:text-sm flex items-center justify-between gap-3 ${
+                backupFeedback.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-semibold">
+                {backupFeedback.type === 'error' ? (
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
+                <span>{backupFeedback.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBackupFeedback(null)}
+                className="p-1 hover:opacity-70 cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Synthèse volumétrie */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 p-4">
+              <div className="text-xs text-slate-500">Références pièces</div>
+              <div className="text-2xl font-mono font-bold tabular-nums text-slate-900 mt-1">
+                {articles.length.toLocaleString('fr-FR')}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 p-4">
+              <div className="text-xs text-slate-500">Ventes enregistrées</div>
+              <div className="text-2xl font-mono font-bold tabular-nums text-slate-900 mt-1">
+                {sales.length.toLocaleString('fr-FR')}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 p-4">
+              <div className="text-xs text-slate-500">Mouvements stock</div>
+              <div className="text-2xl font-mono font-bold tabular-nums text-slate-900 mt-1">
+                {movements.length.toLocaleString('fr-FR')}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 p-4">
+              <div className="text-xs text-slate-500">Clients &amp; Magasins</div>
+              <div className="text-2xl font-mono font-bold tabular-nums text-slate-900 mt-1">
+                {customers.length} · {warehouses.length}
+              </div>
+            </div>
+          </div>
+
+          {/* Actions essentielles */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* 1. Actualiser Cloud */}
+            <div className="bg-white border border-slate-200 p-5 flex flex-col justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Synchronisation Cloud</h3>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Recharge immédiatement l’état le plus récent des stocks, ventes et clients depuis le serveur Cloud.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSyncingCloud}
+                onClick={async () => {
+                  setIsSyncingCloud(true);
+                  setBackupFeedback(null);
+                  try {
+                    const res = await refreshFromCloud();
+                    setBackupFeedback({
+                      type: res.success ? 'success' : 'error',
+                      message: res.message,
+                    });
+                  } catch {
+                    setBackupFeedback({
+                      type: 'error',
+                      message: 'Impossible de joindre le Cloud pour le moment.',
+                    });
+                  } finally {
+                    setIsSyncingCloud(false);
+                  }
+                }}
+                className="w-full py-2.5 px-4 bg-[#111111] hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                <span>{isSyncingCloud ? 'Synchronisation...' : 'Actualiser depuis le Cloud'}</span>
+              </button>
+            </div>
+
+            {/* 2. Exporter JSON */}
+            <div className="bg-white border border-slate-200 p-5 flex flex-col justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Exporter une sauvegarde</h3>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Télécharge une copie complète (JSON) de vos pièces, stocks, clients, ventes et paramètres sur cet ordinateur.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  exportDatabaseJson();
+                  setBackupFeedback({
+                    type: 'success',
+                    message: 'Sauvegarde JSON téléchargée avec succès.',
+                  });
+                }}
+                className="w-full py-2.5 px-4 bg-[#FFCD11] hover:bg-[#E5B700] text-[#111111] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Télécharger la sauvegarde</span>
+              </button>
+            </div>
+
+            {/* 3. Restaurer JSON */}
+            <div className="bg-white border border-slate-200 p-5 flex flex-col justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Restaurer un fichier JSON</h3>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Importe et fusionne un fichier de sauvegarde JSON précédemment exporté (sans écraser les nouvelles données).
+                </p>
+              </div>
+              <label className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-300 text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer">
+                <Upload className="w-4 h-4" />
+                <span>Choisir un fichier JSON</span>
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      try {
+                        const parsed = JSON.parse(String(reader.result || '{}'));
+                        const res = restoreDatabaseJson(parsed, 'MERGE', { syncToCloud: true });
+                        setBackupFeedback({
+                          type: res.success ? 'success' : 'error',
+                          message: res.message,
+                        });
+                      } catch {
+                        setBackupFeedback({
+                          type: 'error',
+                          message: 'Le fichier sélectionné n’est pas une sauvegarde JSON valide.',
+                        });
+                      }
+                    };
+                    reader.readAsText(file);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          {onWipeData && (
+            <div className="bg-white border border-rose-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-bold text-rose-900">Réinitialisation locale (Zone sensible)</h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Purge le cache local de cet appareil pour repartir à zéro (pensez à télécharger une sauvegarde avant).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onWipeData}
+                className="px-4 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Table rase locale</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

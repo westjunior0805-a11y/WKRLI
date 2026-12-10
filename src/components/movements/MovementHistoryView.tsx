@@ -83,31 +83,34 @@ export const MovementHistoryView: React.FC = () => {
     );
   }, [discrepancies, auditSearch]);
 
+  const getDiscrepancyKey = (d: StockAuditDiscrepancy) => `${d.articleId}__${d.targetWarehouseId}`;
+
   const openAuditModal = () => {
     setAuditFeedback(null);
     setAuditSearch('');
     const nextOverrides: Record<string, number> = {};
     const nextSelected = new Set<string>();
     discrepancies.forEach((d) => {
-      nextSelected.add(d.articleId);
-      nextOverrides[d.articleId] = d.expectedStock;
+      const k = getDiscrepancyKey(d);
+      nextSelected.add(k);
+      nextOverrides[k] = d.expectedStock;
     });
     setSelectedAuditIds(nextSelected);
     setAuditTargetOverrides(nextOverrides);
     setIsAuditModalOpen(true);
   };
 
-  const toggleAuditSelection = (articleId: string) => {
+  const toggleAuditSelection = (key: string) => {
     setSelectedAuditIds((prev) => {
       const next = new Set(prev);
-      if (next.has(articleId)) next.delete(articleId);
-      else next.add(articleId);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
 
   const toggleSelectAllAudit = () => {
-    const visibleIds = filteredDiscrepancies.map((d) => d.articleId);
+    const visibleIds = filteredDiscrepancies.map(getDiscrepancyKey);
     const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedAuditIds.has(id));
     setSelectedAuditIds((prev) => {
       const next = new Set(prev);
@@ -122,20 +125,20 @@ export const MovementHistoryView: React.FC = () => {
 
   const handleApplyAuditCorrections = () => {
     const payload = discrepancies
-      .filter((d) => selectedAuditIds.has(d.articleId))
-      .map((d) => ({
-        articleId: d.articleId,
-        targetQty:
-          auditTargetOverrides[d.articleId] !== undefined
-            ? Math.max(0, Math.floor(auditTargetOverrides[d.articleId]))
-            : d.expectedStock,
-        warehouseId: d.targetWarehouseId,
-        reason: `Correction écart stock (${d.currentStock} ➔ ${
-          auditTargetOverrides[d.articleId] !== undefined
-            ? Math.max(0, Math.floor(auditTargetOverrides[d.articleId]))
-            : d.expectedStock
-        })`,
-      }));
+      .filter((d) => selectedAuditIds.has(getDiscrepancyKey(d)))
+      .map((d) => {
+        const k = getDiscrepancyKey(d);
+        const targetVal =
+          auditTargetOverrides[k] !== undefined
+            ? Math.max(0, Math.floor(auditTargetOverrides[k]))
+            : d.expectedStock;
+        return {
+          articleId: d.articleId,
+          targetQty: targetVal,
+          warehouseId: d.targetWarehouseId,
+          reason: `Correction écart stock ${d.targetWarehouseName ? `(${d.targetWarehouseName}) ` : ''}(${d.currentStock} ➔ ${targetVal})`,
+        };
+      });
 
     const result = applyStockAuditCorrections(payload);
     if (result.success) {
@@ -1043,7 +1046,7 @@ export const MovementHistoryView: React.FC = () => {
                                 type="checkbox"
                                 checked={
                                   filteredDiscrepancies.length > 0 &&
-                                  filteredDiscrepancies.every((d) => selectedAuditIds.has(d.articleId))
+                                  filteredDiscrepancies.every((d) => selectedAuditIds.has(getDiscrepancyKey(d)))
                                 }
                                 onChange={toggleSelectAllAudit}
                                 className="rounded border-slate-300 accent-[#111111] cursor-pointer"
@@ -1059,16 +1062,17 @@ export const MovementHistoryView: React.FC = () => {
                         </thead>
                         <tbody className="divide-y divide-[#E0E0E0]">
                           {filteredDiscrepancies.map((d) => {
-                            const isChecked = selectedAuditIds.has(d.articleId);
+                            const rowKey = getDiscrepancyKey(d);
+                            const isChecked = selectedAuditIds.has(rowKey);
                             const targetVal =
-                              auditTargetOverrides[d.articleId] !== undefined
-                                ? auditTargetOverrides[d.articleId]
+                              auditTargetOverrides[rowKey] !== undefined
+                                ? auditTargetOverrides[rowKey]
                                 : d.expectedStock;
                             const effectiveDiff = targetVal - d.currentStock;
 
                             return (
                               <tr
-                                key={d.articleId}
+                                key={rowKey}
                                 className={`transition-colors ${
                                   isChecked ? 'bg-[#FFF9DF]/40' : 'bg-white hover:bg-[#F4F4F4]/50'
                                 }`}
@@ -1077,13 +1081,18 @@ export const MovementHistoryView: React.FC = () => {
                                   <input
                                     type="checkbox"
                                     checked={isChecked}
-                                    onChange={() => toggleAuditSelection(d.articleId)}
+                                    onChange={() => toggleAuditSelection(rowKey)}
                                     className="rounded border-slate-300 accent-[#111111] cursor-pointer"
                                   />
                                 </td>
                                 <td className="py-2.5 px-3">
                                   <div className="font-mono font-bold text-[#111111]">
                                     {d.mainReference}
+                                    {d.targetWarehouseName && (
+                                      <span className="ml-1.5 font-sans text-[10px] font-semibold text-[#595959]">
+                                        · {d.targetWarehouseName}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-[11px] text-[#595959] truncate max-w-[220px]">
                                     {d.designation}
@@ -1105,7 +1114,7 @@ export const MovementHistoryView: React.FC = () => {
                                       onChange={(val) =>
                                         setAuditTargetOverrides((prev) => ({
                                           ...prev,
-                                          [d.articleId]: Math.max(0, Math.floor(val)),
+                                          [rowKey]: Math.max(0, Math.floor(val)),
                                         }))
                                       }
                                       className="w-16 px-2 py-1 text-right font-mono font-bold text-[#111111] bg-white border border-[#E0E0E0] rounded focus:outline-none focus:border-[#111111] tabular-nums"

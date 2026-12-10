@@ -50,12 +50,10 @@ import {
   Clock,
   ChevronDown,
   ClipboardList,
-  ShieldCheck,
 } from 'lucide-react';
 import { WarehouseFormModal } from './WarehouseFormModal';
 import { BinLabelsPrintModal } from './BinLabelsPrintModal';
 import { BulkLocationModal } from './BulkLocationModal';
-import { StockIntegrityModal } from './StockIntegrityModal';
 import { ArticleDetailModal } from '../catalog/ArticleDetailModal';
 import { ArticleFormModal } from '../catalog/ArticleFormModal';
 import { QuickStockEditModal } from '../catalog/QuickStockEditModal';
@@ -100,6 +98,7 @@ interface WarehouseListViewProps {
   onNavigateToStock?: () => void;
   onOpenPurchaseOrder?: (articleId?: string, brand?: string) => void;
   onNavigateToPurchaseOrder?: (orderId: string) => void;
+  openCreateArticleTrigger?: number;
   openImportTrigger?: number;
   exportStockTrigger?: number;
 }
@@ -112,6 +111,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
   onNavigateToStock,
   onOpenPurchaseOrder,
   onNavigateToPurchaseOrder,
+  openCreateArticleTrigger = 0,
   openImportTrigger = 0,
   exportStockTrigger = 0,
 }) => {
@@ -131,11 +131,11 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     createWarehouse,
     updateWarehouse,
     deleteWarehouse,
+    createArticle,
     updateArticle,
     deleteArticle,
     removeZeroStockBrand,
     purgeAllZeroStockBrands,
-    runStockIntegrityAudit,
     currentUser,
     currentPermissions,
     getStockForArticleAndWarehouse,
@@ -150,6 +150,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
   const [editingWarehouse, setEditingWarehouse] = useState<Warehouse | null>(null);
   const [selectedArticleDetail, setSelectedArticleDetail] = useState<Article | null>(null);
   const [editingArticleFromStock, setEditingArticleFromStock] = useState<Article | null>(null);
+  const [isCreatingArticle, setIsCreatingArticle] = useState(false);
   const [quickEditTarget, setQuickEditTarget] = useState<{
     article: Article;
     brand?: string;
@@ -189,20 +190,10 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     null
   );
   const [isPurgeBrandsConfirmOpen, setIsPurgeBrandsConfirmOpen] = useState(false);
-  const [isIntegrityModalOpen, setIsIntegrityModalOpen] = useState(false);
   const [deleteFeedback, setDeleteFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
-
-  const stockIntegritySummary = useMemo(() => {
-    const report = runStockIntegrityAudit();
-    return {
-      totalIssues: report.issues.length,
-      criticalCount: report.criticalCount,
-      isFrozen: report.isStockFrozen,
-    };
-  }, [runStockIntegrityAudit]);
 
   const canDeleteZeroStockBrand =
     currentPermissions.canManageCatalog || currentPermissions.canManageStockMovements;
@@ -1188,6 +1179,13 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
   };
 
   useEffect(() => {
+    if (openCreateArticleTrigger > 0) {
+      setEditingArticleFromStock(null);
+      setIsCreatingArticle(true);
+    }
+  }, [openCreateArticleTrigger]);
+
+  useEffect(() => {
     if (openImportTrigger > 0) {
       setIsStockImportOpen(true);
     }
@@ -1671,31 +1669,6 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                   </button>
                 );
               })()}
-
-              <button
-                type="button"
-                onClick={() => setIsIntegrityModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 font-bold text-xs border transition-colors cursor-pointer whitespace-nowrap ${
-                  stockIntegritySummary.criticalCount > 0
-                    ? 'bg-red-50 hover:bg-red-100 text-red-800 border-red-300'
-                    : stockIntegritySummary.totalIssues > 0 || stockIntegritySummary.isFrozen
-                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
-                    : 'bg-white hover:bg-slate-50 text-emerald-700 border-slate-200'
-                }`}
-                title="Vérifier la cohérence du stock (totaux, emplacements, marques et journal des mouvements)"
-              >
-                {stockIntegritySummary.totalIssues > 0 || stockIntegritySummary.isFrozen ? (
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                ) : (
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  Intégrité
-                  {stockIntegritySummary.totalIssues > 0
-                    ? ` (${stockIntegritySummary.totalIssues})`
-                    : ''}
-                </span>
-              </button>
 
               {zeroStockBrandsSummary.brandCount > 0 && canPurgeZeroStockBrands && (
                 <button
@@ -3154,10 +3127,13 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
       />
 
       <ArticleFormModal
-        isOpen={!!editingArticleFromStock}
+        isOpen={isCreatingArticle || !!editingArticleFromStock}
         articleToEdit={editingArticleFromStock}
         catalogOnlyMode={true}
-        onClose={() => setEditingArticleFromStock(null)}
+        onClose={() => {
+          setIsCreatingArticle(false);
+          setEditingArticleFromStock(null);
+        }}
         onSubmit={(payload) => {
           if (editingArticleFromStock) {
             const res = updateArticle(editingArticleFromStock.id, payload);
@@ -3168,7 +3144,17 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
               type: 'success',
               message: `La fiche produit "${payload.mainReference}" a été mise à jour.`,
             });
+          } else {
+            const res = createArticle(payload);
+            if (!res.success) {
+              return res;
+            }
+            setDeleteFeedback({
+              type: 'success',
+              message: `La nouvelle pièce "${payload.mainReference}" a été créée dans Stock & Catalogue.`,
+            });
           }
+          setIsCreatingArticle(false);
           setEditingArticleFromStock(null);
           return { success: true };
         }}
@@ -3335,16 +3321,6 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
         onClose={() => setIsBulkLocationOpen(false)}
         onApply={handleBulkAssignLocation}
       />
-
-      {isIntegrityModalOpen && (
-        <StockIntegrityModal
-          onClose={() => setIsIntegrityModalOpen(false)}
-          onInspectArticle={(articleId) => {
-            const art = articles.find((a) => a.id === articleId);
-            if (art) setSelectedArticleDetail(art);
-          }}
-        />
-      )}
 
       <ConfirmModal
         isOpen={!!brandToDelete}
