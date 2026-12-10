@@ -154,18 +154,6 @@ export function cleanBrandName(val: string | undefined | null): string {
 }
 
 /**
- * Firestore forbids empty string ("") field names inside map objects.
- * Use this canonical non-empty key for unbranded entries inside brandBreakdown / brandLocations / brandInvoices.
- * Since `isPlaceholderBrand('Sans marque') === true`, `cleanBrandName('Sans marque')` returns `''`,
- * keeping 100% compatibility across all read/display/matching helpers.
- */
-export const UNBRANDED_MAP_KEY = 'Sans marque';
-
-export function toBrandMapKey(val: string | undefined | null): string {
-  return cleanBrandName(val) || UNBRANDED_MAP_KEY;
-}
-
-/**
  * Returns all brand offers associated with an article.
  * Guaranteed to return at least one offer (the default brand if none specified),
  * while stripping duplicate or stale placeholder offers when real brands exist.
@@ -575,13 +563,10 @@ export function getSingleWarehouseBrandLocation(
 
   // 1. Check warehouse-specific brandLocations[brand]
   if (st?.brandLocations) {
-    const cleanTarget = cleanBrandName(brandName).toLowerCase();
     const matchKey = Object.keys(st.brandLocations).find(
-      (k) =>
-        k.toLowerCase().trim() === normBrand ||
-        cleanBrandName(k).toLowerCase() === cleanTarget
+      (k) => k.toLowerCase().trim() === normBrand
     );
-    if (matchKey !== undefined) {
+    if (matchKey) {
       const resolved = extractValidShelfForThisWh(st.brandLocations[matchKey]);
       if (resolved) return resolved;
     }
@@ -834,13 +819,10 @@ export function getBrandInvoiceNumber(
 
   for (const st of relevantStocks) {
     if (st.brandInvoices) {
-      const cleanTarget = cleanBrandName(brandName).toLowerCase();
       const matchKey = Object.keys(st.brandInvoices).find(
-        (k) =>
-          k.toLowerCase().trim() === normBrand ||
-          cleanBrandName(k).toLowerCase() === cleanTarget
+        (k) => k.toLowerCase().trim() === normBrand
       );
-      if (matchKey !== undefined && st.brandInvoices[matchKey]?.trim()) {
+      if (matchKey && st.brandInvoices[matchKey]?.trim()) {
         st.brandInvoices[matchKey]
           .split(/\s*\|\s*|\s*;\s*|\s*,\s*/)
           .map((s) => s.trim())
@@ -1154,8 +1136,7 @@ export function reconcileWarehouseStockFromSlots(
     if (slots.length > 1) hasAnyMultiSlotBrand = true;
     const brandQty = slots.reduce((sum, s) => sum + s.quantity, 0);
     totalQuantity += brandQty;
-    const mapKey = displayBrand || UNBRANDED_MAP_KEY;
-    brandBreakdown[mapKey] = brandQty;
+    brandBreakdown[displayBrand] = brandQty;
 
     const brandLocLabels: string[] = [];
     const brandInvSet = new Set<string>();
@@ -1176,11 +1157,11 @@ export function reconcileWarehouseStockFromSlots(
       }
     }
 
-    brandLocations[mapKey] =
+    brandLocations[displayBrand] =
       brandLocLabels.length > 0 ? brandLocLabels.join(' • ') : 'Non renseigné';
 
     if (brandInvSet.size > 0) {
-      brandInvoices[mapKey] = Array.from(brandInvSet).join(', ');
+      brandInvoices[displayBrand] = Array.from(brandInvSet).join(', ');
     }
   }
 

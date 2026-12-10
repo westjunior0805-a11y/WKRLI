@@ -12,7 +12,6 @@ import {
   StockDeltaOp,
   applyStockDeltaToServerRecord,
 } from '../utils/stockIntegrity';
-import { UNBRANDED_MAP_KEY } from '../utils/articleHelpers';
 import {
   db,
   testFirestoreConnection,
@@ -68,49 +67,18 @@ export interface FirebaseSyncStats {
 }
 
 /**
- * Recursively strips undefined values and sanitizes illegal empty map keys ("")
- * before writing any document to Firestore.
- * For stock brand maps (`brandBreakdown`, `brandLocations`, `brandInvoices`),
- * empty keys are deterministically mapped to `UNBRANDED_MAP_KEY` ("Sans marque")
- * so unbranded stock records never fail Firestore validation.
+ * Recursively strips undefined values from objects/arrays before writing to Firestore.
  */
-export function cleanForFirestore<T>(data: T, parentKey?: string): T {
+export function cleanForFirestore<T>(data: T): T {
   if (data === null || data === undefined) return data;
   if (Array.isArray(data)) {
-    return data.map((item) => cleanForFirestore(item, parentKey)) as unknown as T;
+    return data.map((item) => cleanForFirestore(item)) as unknown as T;
   }
   if (typeof data === 'object' && !(data instanceof Date)) {
     const cleaned: Record<string, any> = {};
-    const isBrandMap =
-      parentKey === 'brandBreakdown' ||
-      parentKey === 'brandLocations' ||
-      parentKey === 'brandInvoices';
-
-    for (const [rawKey, value] of Object.entries(data as Record<string, any>)) {
-      if (value === undefined) continue;
-      const trimmedKey = rawKey.trim();
-      let safeKey = rawKey;
-      if (!trimmedKey) {
-        if (!isBrandMap) {
-          // Firestore strictly rejects empty document field names ("")
-          continue;
-        }
-        safeKey = UNBRANDED_MAP_KEY;
-      }
-
-      const cleanedVal = cleanForFirestore(value, safeKey);
-      if (
-        isBrandMap &&
-        safeKey === UNBRANDED_MAP_KEY &&
-        Object.prototype.hasOwnProperty.call(cleaned, safeKey)
-      ) {
-        if (parentKey === 'brandBreakdown') {
-          cleaned[safeKey] = (Number(cleaned[safeKey]) || 0) + (Number(cleanedVal) || 0);
-        } else if (!cleaned[safeKey] && cleanedVal) {
-          cleaned[safeKey] = cleanedVal;
-        }
-      } else {
-        cleaned[safeKey] = cleanedVal;
+    for (const [key, value] of Object.entries(data as Record<string, any>)) {
+      if (value !== undefined) {
+        cleaned[key] = cleanForFirestore(value);
       }
     }
     return cleaned as T;
@@ -308,34 +276,6 @@ export interface StockSyncErrorEvent {
 const stockSyncErrorListeners = new Set<(evt: StockSyncErrorEvent | null) => void>();
 let lastStockSyncError: StockSyncErrorEvent | null = null;
 
-// Tracks `(articleId_warehouseId)` keys currently inside an in-flight Firestore transaction
-// so intermediate remote snapshots never revert an optimistic local stock update before the tx commits.
-const inFlightStockKeyCounts = new Map<string, number>();
-
-export function isStockKeyInFlight(articleId: string, warehouseId: string): boolean {
-  return (inFlightStockKeyCounts.get(`${articleId}_${warehouseId}`) || 0) > 0;
-}
-
-function markStockKeysInFlight(keys: string[]): () => void {
-  const unique = Array.from(new Set(keys.filter(Boolean)));
-  for (const k of unique) {
-    inFlightStockKeyCounts.set(k, (inFlightStockKeyCounts.get(k) || 0) + 1);
-  }
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    for (const k of unique) {
-      const next = (inFlightStockKeyCounts.get(k) || 1) - 1;
-      if (next <= 0) {
-        inFlightStockKeyCounts.delete(k);
-      } else {
-        inFlightStockKeyCounts.set(k, next);
-      }
-    }
-  };
-}
-
 export function notifyStockSyncError(evt: StockSyncErrorEvent | null): void {
   lastStockSyncError = evt;
   stockSyncErrorListeners.forEach((cb) => {
@@ -474,18 +414,6 @@ export async function commitAtomicStockOperationToFirebase(
     return { ok: true, usedTransaction: false };
   }
 
-  const touchedStockKeys: string[] = [
-    ...Array.from(deltasByKey.keys()),
-    ...replacements
-      .filter((r) => r?.articleId && r?.warehouseId)
-      .map((r) => `${r.articleId}_${r.warehouseId}`),
-    ...deleteStockKeys
-      .filter((k) => k?.articleId && k?.warehouseId)
-      .map((k) => `${k.articleId}_${k.warehouseId}`),
-  ];
-  const releaseInFlight = markStockKeysInFlight(touchedStockKeys);
-
-  try {
   // Path A: Single atomic Firestore runTransaction (all normal sales, entries, exits, transfers, returns, edits)
   if (totalWriteOps <= 450) {
     try {
@@ -501,17 +429,8 @@ export async function commitAtomicStockOperationToFirebase(
 
         // PHASE 2: COMPUTE NEW STOCK DOCUMENTS FROM LIVE SERVER STATE
         const computedStockWrites: Array<{ rawKey: string; record: WarehouseStock }> = [];
-        const serverQtyTransitions = new Map<string, { before: number; after: number }>();
         for (const [rawKey, bucket] of readEntries) {
-          const initialServerRec = serverStocksMap.get(rawKey);
-          const beforeServerQty = initialServerRec
-            ? Math.max(0, Math.round(Number(initialServerRec.quantity) || 0))
-            : Math.max(
-                0,
-                Math.round(Number(bucket.ops[0]?.fallbackStockSnapshot?.quantity) || 0) -
-                  bucket.ops.reduce((sum, o) => sum + (Number(o.delta) || 0), 0)
-              );
-          let currentRec = initialServerRec;
+          let currentRec = serverStocksMap.get(rawKey);
           const whObj = payload.warehouses?.find((w) => w.id === bucket.warehouseId);
           for (const op of bucket.ops) {
             currentRec = applyStockDeltaToServerRecord(currentRec, op, {
@@ -521,22 +440,6 @@ export async function commitAtomicStockOperationToFirebase(
           }
           if (currentRec) {
             computedStockWrites.push({ rawKey, record: currentRec });
-            serverQtyTransitions.set(rawKey, {
-              before: Math.max(0, beforeServerQty),
-              after: Math.max(0, Math.round(Number(currentRec.quantity) || 0)),
-            });
-          }
-        }
-
-        // Keep replacement stock final quantities available too
-        for (const rep of replacements) {
-          if (!rep?.articleId || !rep?.warehouseId) continue;
-          const rawKey = `${rep.articleId}_${rep.warehouseId}`;
-          if (!serverQtyTransitions.has(rawKey)) {
-            serverQtyTransitions.set(rawKey, {
-              before: Math.max(0, Math.round(Number(rep.quantity) || 0)),
-              after: Math.max(0, Math.round(Number(rep.quantity) || 0)),
-            });
           }
         }
 
@@ -554,42 +457,9 @@ export async function commitAtomicStockOperationToFirebase(
           const rawKey = `${delKey.articleId}_${delKey.warehouseId}`;
           tx.delete(doc(db!, 'stocks', makeSafeDocId(rawKey)));
         }
-
-        // Stamp movements with exact live server stockBefore / stockAfter when deltas were computed on server
-        // so concurrent multi-device transactions NEVER leave a stockAfter drift in the movement ledger.
-        const runningByKey = new Map<string, number>();
-        for (const [k, tr] of serverQtyTransitions.entries()) {
-          runningByKey.set(k, tr.before);
-        }
         for (const mvt of movements) {
           if (!mvt?.id) continue;
-          let finalizedMvt = mvt;
-          const mvtWhId =
-            mvt.type === 'ENTREE' || mvt.type === 'AJUSTEMENT'
-              ? mvt.targetWarehouseId || mvt.sourceWarehouseId
-              : mvt.sourceWarehouseId;
-          if (mvtWhId && mvt.articleId) {
-            const pairKey = `${mvt.articleId}_${mvtWhId}`;
-            const transition = serverQtyTransitions.get(pairKey);
-            if (transition && deltasByKey.has(pairKey)) {
-              const curBefore = runningByKey.get(pairKey) ?? transition.before;
-              const signedStep =
-                mvt.type === 'ENTREE'
-                  ? Math.abs(Number(mvt.quantity) || 0)
-                  : mvt.type === 'SORTIE' || mvt.type === 'TRANSFERT'
-                  ? -Math.abs(Number(mvt.quantity) || 0)
-                  : (Number(mvt.stockAfter) || 0) - (Number(mvt.stockBefore) || 0);
-              const curAfter = Math.max(0, curBefore + signedStep);
-              runningByKey.set(pairKey, curAfter);
-              finalizedMvt = {
-                ...mvt,
-                stockBefore: curBefore,
-                stockAfter: curAfter,
-                stockScope: 'WAREHOUSE',
-              };
-            }
-          }
-          tx.set(doc(db!, 'movements', makeSafeDocId(mvt.id)), cleanForFirestore(finalizedMvt) as any);
+          tx.set(doc(db!, 'movements', makeSafeDocId(mvt.id)), cleanForFirestore(mvt) as any);
         }
         if (payload.sale?.id) {
           tx.set(doc(db!, 'sales', makeSafeDocId(payload.sale.id)), cleanForFirestore(payload.sale) as any);
@@ -674,7 +544,6 @@ export async function commitAtomicStockOperationToFirebase(
           isOfflineFallback: false,
           timestamp: new Date().toISOString(),
         });
-        return { ok: false, usedTransaction: false, error: info.error };
       }
     }
   }
@@ -761,9 +630,6 @@ export async function commitAtomicStockOperationToFirebase(
       timestamp: new Date().toISOString(),
     });
     return { ok: false, usedTransaction: false, error: info.error };
-  }
-  } finally {
-    releaseInFlight();
   }
 }
 
