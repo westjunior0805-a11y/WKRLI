@@ -12,6 +12,7 @@ import {
   StockDeltaOp,
   applyStockDeltaToServerRecord,
 } from '../utils/stockIntegrity';
+import { UNBRANDED_MAP_KEY } from '../utils/articleHelpers';
 import {
   db,
   testFirestoreConnection,
@@ -67,18 +68,49 @@ export interface FirebaseSyncStats {
 }
 
 /**
- * Recursively strips undefined values from objects/arrays before writing to Firestore.
+ * Recursively strips undefined values and sanitizes illegal empty map keys ("")
+ * before writing any document to Firestore.
+ * For stock brand maps (`brandBreakdown`, `brandLocations`, `brandInvoices`),
+ * empty keys are deterministically mapped to `UNBRANDED_MAP_KEY` ("Sans marque")
+ * so unbranded stock records never fail Firestore validation.
  */
-export function cleanForFirestore<T>(data: T): T {
+export function cleanForFirestore<T>(data: T, parentKey?: string): T {
   if (data === null || data === undefined) return data;
   if (Array.isArray(data)) {
-    return data.map((item) => cleanForFirestore(item)) as unknown as T;
+    return data.map((item) => cleanForFirestore(item, parentKey)) as unknown as T;
   }
   if (typeof data === 'object' && !(data instanceof Date)) {
     const cleaned: Record<string, any> = {};
-    for (const [key, value] of Object.entries(data as Record<string, any>)) {
-      if (value !== undefined) {
-        cleaned[key] = cleanForFirestore(value);
+    const isBrandMap =
+      parentKey === 'brandBreakdown' ||
+      parentKey === 'brandLocations' ||
+      parentKey === 'brandInvoices';
+
+    for (const [rawKey, value] of Object.entries(data as Record<string, any>)) {
+      if (value === undefined) continue;
+      const trimmedKey = rawKey.trim();
+      let safeKey = rawKey;
+      if (!trimmedKey) {
+        if (!isBrandMap) {
+          // Firestore strictly rejects empty document field names ("")
+          continue;
+        }
+        safeKey = UNBRANDED_MAP_KEY;
+      }
+
+      const cleanedVal = cleanForFirestore(value, safeKey);
+      if (
+        isBrandMap &&
+        safeKey === UNBRANDED_MAP_KEY &&
+        Object.prototype.hasOwnProperty.call(cleaned, safeKey)
+      ) {
+        if (parentKey === 'brandBreakdown') {
+          cleaned[safeKey] = (Number(cleaned[safeKey]) || 0) + (Number(cleanedVal) || 0);
+        } else if (!cleaned[safeKey] && cleanedVal) {
+          cleaned[safeKey] = cleanedVal;
+        }
+      } else {
+        cleaned[safeKey] = cleanedVal;
       }
     }
     return cleaned as T;
@@ -544,6 +576,7 @@ export async function commitAtomicStockOperationToFirebase(
           isOfflineFallback: false,
           timestamp: new Date().toISOString(),
         });
+        return { ok: false, usedTransaction: false, error: info.error };
       }
     }
   }

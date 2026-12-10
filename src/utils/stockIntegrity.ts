@@ -7,6 +7,7 @@ import {
   WarehouseStock,
 } from '../types';
 import {
+  UNBRANDED_MAP_KEY,
   cleanBrandName,
   createLocationSlotId,
   formatSlotDisplayLabel,
@@ -14,6 +15,7 @@ import {
   normalizeSlotLocation,
   normalizeSlotPackaging,
   reconcileWarehouseStockFromSlots,
+  toBrandMapKey,
 } from './articleHelpers';
 
 export interface StockDeltaOp {
@@ -44,8 +46,9 @@ export function reconcileStockRecordStrict(st: WarehouseStock): WarehouseStock {
     let slotSum = 0;
     const cleanSlots: StockLocationSlot[] = st.locationSlots.map((sl) => {
       const cb = cleanBrandName(sl.brand);
+      const mapKey = cb || UNBRANDED_MAP_KEY;
       const q = Math.max(0, Math.floor(Number(sl.quantity) || 0));
-      slotBrandTotals[cb] = (slotBrandTotals[cb] || 0) + q;
+      slotBrandTotals[mapKey] = (slotBrandTotals[mapKey] || 0) + q;
       slotSum += q;
       return {
         ...sl,
@@ -108,10 +111,10 @@ export function reconcileStockRecordStrict(st: WarehouseStock): WarehouseStock {
   }
   if (namedMap.size > 0) {
     if (hadPlaceholderKey && placeholderQty > 0) {
-      nextBd[''] = placeholderQty;
+      nextBd[UNBRANDED_MAP_KEY] = placeholderQty;
     }
   } else if (hadPlaceholderKey) {
-    nextBd[''] = placeholderQty;
+    nextBd[UNBRANDED_MAP_KEY] = placeholderQty;
   }
 
   const finalKeys = Object.keys(nextBd);
@@ -121,9 +124,9 @@ export function reconcileStockRecordStrict(st: WarehouseStock): WarehouseStock {
     for (const k of finalKeys) nextBd[k] = 0;
   } else if (bdSum > cleanQty) {
     let excess = bdSum - cleanQty;
-    if (Object.prototype.hasOwnProperty.call(nextBd, '') && nextBd[''] > 0) {
-      const cut = Math.min(nextBd[''], excess);
-      nextBd[''] -= cut;
+    if (Object.prototype.hasOwnProperty.call(nextBd, UNBRANDED_MAP_KEY) && nextBd[UNBRANDED_MAP_KEY] > 0) {
+      const cut = Math.min(nextBd[UNBRANDED_MAP_KEY], excess);
+      nextBd[UNBRANDED_MAP_KEY] -= cut;
       excess -= cut;
     }
     if (excess > 0) {
@@ -140,12 +143,12 @@ export function reconcileStockRecordStrict(st: WarehouseStock): WarehouseStock {
     }
   } else if (bdSum < cleanQty) {
     const diff = cleanQty - bdSum;
-    if (Object.prototype.hasOwnProperty.call(nextBd, '')) {
-      nextBd[''] = (nextBd[''] || 0) + diff;
+    if (Object.prototype.hasOwnProperty.call(nextBd, UNBRANDED_MAP_KEY)) {
+      nextBd[UNBRANDED_MAP_KEY] = (nextBd[UNBRANDED_MAP_KEY] || 0) + diff;
     } else if (finalKeys.length > 0) {
       nextBd[finalKeys[0]] = (nextBd[finalKeys[0]] || 0) + diff;
     } else {
-      nextBd[''] = diff;
+      nextBd[UNBRANDED_MAP_KEY] = diff;
     }
   }
 
@@ -343,9 +346,11 @@ export function applyStockDeltaToServerRecord(
       0
     );
 
+    const brandMapKey = toBrandMapKey(cleanBrand);
+
     if (currentBdSum < prevQty) {
       const matchKey =
-        existingKeys.find((k) => cleanBrandName(k).toLowerCase() === normBrand) || cleanBrand;
+        existingKeys.find((k) => cleanBrandName(k).toLowerCase() === normBrand) || brandMapKey;
       nextBreakdown[matchKey] =
         Math.max(0, Number(nextBreakdown[matchKey]) || 0) + (prevQty - currentBdSum);
     }
@@ -353,7 +358,7 @@ export function applyStockDeltaToServerRecord(
     if (delta > 0) {
       const bKey =
         Object.keys(nextBreakdown).find((k) => cleanBrandName(k).toLowerCase() === normBrand) ||
-        cleanBrand;
+        brandMapKey;
       nextBreakdown[bKey] = Math.max(0, Number(nextBreakdown[bKey]) || 0) + delta;
     } else if (delta < 0) {
       let toDeduct = Math.min(prevQty, Math.abs(delta));
@@ -389,7 +394,7 @@ export function applyStockDeltaToServerRecord(
     if (op.shelfLocationOverride) {
       const bLocKey =
         Object.keys(nextBrandLocs).find((k) => cleanBrandName(k).toLowerCase() === normBrand) ||
-        cleanBrand;
+        brandMapKey;
       nextBrandLocs[bLocKey] = op.shelfLocationOverride;
       nextShelfLoc = op.shelfLocationOverride;
     }
@@ -407,13 +412,14 @@ export function applyStockDeltaToServerRecord(
 
   const initialQty = Math.max(0, delta);
   const shelfLoc = op.shelfLocationOverride || 'Non renseigné';
+  const brandMapKey = toBrandMapKey(cleanBrand);
   return {
     articleId: op.articleId,
     warehouseId: op.warehouseId,
     quantity: initialQty,
-    brandBreakdown: { [cleanBrand]: initialQty },
+    brandBreakdown: { [brandMapKey]: initialQty },
     shelfLocation: shelfLoc,
-    ...(op.shelfLocationOverride ? { brandLocations: { [cleanBrand]: shelfLoc } } : {}),
+    ...(op.shelfLocationOverride ? { brandLocations: { [brandMapKey]: shelfLoc } } : {}),
     lastInventoryDate: nowIso,
     updatedAt: nowIso,
   };

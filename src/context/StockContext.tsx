@@ -83,6 +83,7 @@ import {
   getBrandLocation,
   cleanBrandName,
   isPlaceholderBrand,
+  UNBRANDED_MAP_KEY,
   applySlotStockDelta,
   createLocationSlotId,
   formatSlotDisplayLabel,
@@ -1459,8 +1460,9 @@ const reconcileWarehouseStock = (st: WarehouseStock): WarehouseStock => {
     let slotSum = 0;
     for (const sl of st.locationSlots) {
       const cb = cleanBrandName(sl.brand);
+      const mapKey = cb || UNBRANDED_MAP_KEY;
       const q = Math.max(0, Math.floor(Number(sl.quantity) || 0));
-      slotBrandTotals[cb] = (slotBrandTotals[cb] || 0) + q;
+      slotBrandTotals[mapKey] = (slotBrandTotals[mapKey] || 0) + q;
       slotSum += q;
     }
     const existingBd = st.brandBreakdown || {};
@@ -1499,7 +1501,7 @@ const reconcileWarehouseStock = (st: WarehouseStock): WarehouseStock => {
     if (!cleanKey) {
       hadPlaceholderKey = true;
       placeholderQty += val;
-      if (rawKey !== '') hadDuplicateOrDirtyKey = true;
+      if (rawKey !== UNBRANDED_MAP_KEY) hadDuplicateOrDirtyKey = true;
     } else {
       const norm = cleanKey.toLowerCase();
       const existing = namedMap.get(norm);
@@ -1523,10 +1525,10 @@ const reconcileWarehouseStock = (st: WarehouseStock): WarehouseStock => {
   if (namedMap.size > 0) {
     if (hadPlaceholderKey && placeholderQty > 0) {
       // Preserve explicit unbranded stock alongside named brands (never attribute it to a named brand)
-      nextBd[''] = placeholderQty;
+      nextBd[UNBRANDED_MAP_KEY] = placeholderQty;
     }
   } else if (hadPlaceholderKey) {
-    nextBd[''] = placeholderQty;
+    nextBd[UNBRANDED_MAP_KEY] = placeholderQty;
   }
 
   const finalKeys = Object.keys(nextBd);
@@ -1539,9 +1541,12 @@ const reconcileWarehouseStock = (st: WarehouseStock): WarehouseStock => {
     // CRITICAL: Never inflate quantity above cleanQty (prevents resurrected/phantom stock after sales).
     // Trim excess from brandBreakdown so sum(nextBd) === cleanQty strictly.
     let excess = bdSum - cleanQty;
-    if (Object.prototype.hasOwnProperty.call(nextBd, '') && nextBd[''] > 0) {
-      const cut = Math.min(nextBd[''], excess);
-      nextBd[''] -= cut;
+    if (
+      Object.prototype.hasOwnProperty.call(nextBd, UNBRANDED_MAP_KEY) &&
+      nextBd[UNBRANDED_MAP_KEY] > 0
+    ) {
+      const cut = Math.min(nextBd[UNBRANDED_MAP_KEY], excess);
+      nextBd[UNBRANDED_MAP_KEY] -= cut;
       excess -= cut;
     }
     if (excess > 0) {
@@ -1560,12 +1565,12 @@ const reconcileWarehouseStock = (st: WarehouseStock): WarehouseStock => {
   } else if (bdSum < cleanQty) {
     // Distribute missing breakdown remainder to unbranded bucket if present, otherwise first existing key
     const diff = cleanQty - bdSum;
-    if (Object.prototype.hasOwnProperty.call(nextBd, '')) {
-      nextBd[''] = (nextBd[''] || 0) + diff;
+    if (Object.prototype.hasOwnProperty.call(nextBd, UNBRANDED_MAP_KEY)) {
+      nextBd[UNBRANDED_MAP_KEY] = (nextBd[UNBRANDED_MAP_KEY] || 0) + diff;
     } else if (finalKeys.length > 0) {
       nextBd[finalKeys[0]] = (nextBd[finalKeys[0]] || 0) + diff;
     } else {
-      nextBd[''] = diff;
+      nextBd[UNBRANDED_MAP_KEY] = diff;
     }
     bdSum = cleanQty;
   }
