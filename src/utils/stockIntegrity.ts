@@ -453,6 +453,7 @@ export interface StockIntegrityIssue {
   title: string;
   details: string;
   autoFixable: boolean;
+  scope?: 'WAREHOUSE' | 'GLOBAL';
   lastMovementDate?: string;
   lastMovementRef?: string;
 }
@@ -675,6 +676,19 @@ export function auditStockIntegrity(params: {
     latestMvtByPair.set(pairKey, { mvt: chosen, ts: group.ts });
   }
 
+  // Track latest movement timestamp across ALL warehouses per article,
+  // plus whether an article spans multiple warehouses.
+  const latestMovementTsByArticle = new Map<string, number>();
+  for (const m of movements) {
+    if (!m || !m.articleId) continue;
+    const ts = new Date(m.date).getTime() || 0;
+    if (ts > (latestMovementTsByArticle.get(m.articleId) || 0)) {
+      latestMovementTsByArticle.set(m.articleId, ts);
+    }
+  }
+
+  const emittedGlobalDriftArticles = new Set<string>();
+
   for (const [pairKey, { mvt, ts }] of latestMvtByPair.entries()) {
     const st = latestStockByPair.get(pairKey);
     const art = articleMap.get(mvt.articleId);
@@ -691,11 +705,58 @@ export function auditStockIntegrity(params: {
 
     if (currentQty === expectedFromMvt) continue;
 
-    // Ignore legacy movements (sales, returns, edits, audits) that logged the article's global
-    // multi-warehouse total as `stockAfter` when that global total already matches live stock.
     const globalTotal = totalQtyByArticle.get(mvt.articleId) || 0;
-    if (globalTotal !== currentQty && expectedFromMvt === globalTotal) {
-      continue;
+    const isMultiWarehouseArticle = globalTotal !== currentQty;
+    const isExplicitWarehouseScope = mvt.stockScope === 'WAREHOUSE';
+
+    // Legacy movements created before `stockScope: 'WAREHOUSE'` existed (especially sales `Vente...`,
+    // cancellations, and older audit corrections) historically stored the article's GLOBAL multi-warehouse
+    // total in `mvt.stockAfter` instead of the single warehouse's balance.
+    // We MUST NEVER compare a legacy global total (e.g. 22 across all depots) against a single depot (e.g. Magasin = 6).
+    if (!isExplicitWarehouseScope && isMultiWarehouseArticle) {
+      // 1. If the legacy movement's stockAfter already matches the live global total -> completely consistent!
+      if (expectedFromMvt === globalTotal) {
+        continue;
+      }
+
+      const reasonLower = (mvt.reason || '').toLowerCase();
+      const isLegacyGlobalMovement =
+        mvt.stockScope === 'GLOBAL' ||
+        (mvt.type === 'SORTIE' &&
+          (reasonLower.includes('vente') || (mvt.documentRef || '').toUpperCase().startsWith('VTE-'))) ||
+        mvt.thirdParty === 'Audit & Régularisation Stock';
+
+      if (isLegacyGlobalMovement) {
+        // 2. If another movement occurred later on ANY warehouse of this article, this old global snapshot is superseded.
+        const latestAnyTs = latestMovementTsByArticle.get(mvt.articleId) || 0;
+        if (latestAnyTs > ts) {
+          continue;
+        }
+        // 3. Only if it is genuinely the latest movement across ALL depots AND globalTotal differs,
+        // report it clearly as a GLOBAL (all depots) drift — never attributed to a single warehouse.
+        if (emittedGlobalDriftArticles.has(mvt.articleId)) continue;
+        emittedGlobalDriftArticles.add(mvt.articleId);
+        issues.push({
+          id: `ledger_global_${mvt.articleId}`,
+          type: 'LEDGER_DRIFT',
+          severity: 'WARNING',
+          scope: 'GLOBAL',
+          articleId: mvt.articleId,
+          articleRef: art.mainReference,
+          articleDesignation: art.designation,
+          warehouseId: whId,
+          warehouseName: 'Tous dépôts (global)',
+          currentQty: globalTotal,
+          expectedQty: expectedFromMvt,
+          diff: globalTotal - expectedFromMvt,
+          title: 'Écart entre stock total multi-dépôts et ancien mouvement global',
+          details: `Stock total tous dépôts : ${globalTotal} (dont ${currentQty} dans ${wh.name}) • Ancien mouvement global (${mvt.documentRef}, ${mvt.type}) indiquait ${expectedFromMvt}.`,
+          autoFixable: false,
+          lastMovementDate: mvt.date,
+          lastMovementRef: mvt.documentRef,
+        });
+        continue;
+      }
     }
 
     // Check if there was a later transfer INTO this warehouse (since transfers log source stockAfter, not target)
@@ -719,6 +780,7 @@ export function auditStockIntegrity(params: {
       id: `ledger_${pairKey}`,
       type: 'LEDGER_DRIFT',
       severity: 'WARNING',
+      scope: 'WAREHOUSE',
       articleId: mvt.articleId,
       articleRef: art.mainReference,
       articleDesignation: art.designation,
@@ -727,8 +789,8 @@ export function auditStockIntegrity(params: {
       currentQty,
       expectedQty: expectedFromMvt,
       diff: currentQty - expectedFromMvt,
-      title: 'Écart entre stock actuel et dernier mouvement enregistré',
-      details: `Stock actuel : ${currentQty} • Dernier mouvement (${mvt.documentRef}, ${mvt.type}) indiquait ${expectedFromMvt}. Possible écrasement multi-poste ou modification non tracée.`,
+      title: 'Écart entre stock dépôt et dernier mouvement enregistré',
+      details: `Stock actuel (${wh.name}) : ${currentQty} • Dernier mouvement (${mvt.documentRef}, ${mvt.type}) indiquait ${expectedFromMvt}.`,
       autoFixable: false,
       lastMovementDate: mvt.date,
       lastMovementRef: mvt.documentRef,

@@ -70,7 +70,7 @@ export const StockIntegrityModal: React.FC<StockIntegrityModalProps> = ({
         articleId: issue.articleId,
         warehouseId: issue.warehouseId,
         targetQty: issue.expectedQty,
-        scope: 'WAREHOUSE',
+        scope: issue.scope || 'WAREHOUSE',
         reason: `Réalignement intégrité (${issue.lastMovementRef || 'Journal'}) : ${issue.currentQty} ➔ ${issue.expectedQty}`,
       },
     ]);

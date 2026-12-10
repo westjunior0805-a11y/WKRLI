@@ -585,6 +585,7 @@ export async function commitAtomicStockOperationToFirebase(
                 ...mvt,
                 stockBefore: curBefore,
                 stockAfter: curAfter,
+                stockScope: 'WAREHOUSE',
               };
             }
           }

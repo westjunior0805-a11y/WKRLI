@@ -5263,6 +5263,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           totalPrice: it.totalLine,
           stockBefore: whBefore,
           stockAfter: whAfter,
+          stockScope: 'WAREHOUSE',
           notes: `Réf commande / vente ${saleId}`,
         });
       });
@@ -5474,6 +5475,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           totalPrice: item.totalLine,
           stockBefore: currentQty,
           stockAfter: currentQty + unreturnedQty,
+          stockScope: 'WAREHOUSE',
           notes: `Régularisation annulation par ${currentUser.name}`,
         });
       });
@@ -6215,6 +6217,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             totalPrice: Math.abs(entry.delta) * entry.unitCost,
             stockBefore: beforeQty,
             stockAfter: afterQty,
+            stockScope: 'WAREHOUSE',
           });
         }
 
@@ -6857,6 +6860,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         totalPrice: lineRefund,
         stockBefore: currentQty,
         stockAfter: isDefective ? currentQty : currentQty + returnQty,
+        stockScope: 'WAREHOUSE',
         brand: saleItem.brand || undefined,
         packaging: targetPackaging || undefined,
         locationLabel: targetLocation || undefined,
@@ -7166,6 +7170,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       totalPrice: unitPrice * params.quantity,
       stockBefore: currentQty,
       stockAfter: newQty,
+      stockScope: 'WAREHOUSE',
       brand: targetBrand || undefined,
       packaging: cleanPkg || undefined,
       locationLabel: slotLabel !== 'Non renseigné' ? slotLabel : undefined,
@@ -7409,6 +7414,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       totalPrice: unitPrice * params.quantity,
       stockBefore: currentQty,
       stockAfter: newQty,
+      stockScope: 'WAREHOUSE',
       brand: cleanOutBrand || undefined,
       packaging: targetSlot?.packaging || params.packaging || undefined,
       locationLabel: resolvedSlotLabel !== 'Non renseigné' ? resolvedSlotLabel : undefined,
@@ -7602,6 +7608,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       totalPrice: article.purchasePrice * params.quantity,
       stockBefore: sourceQty,
       stockAfter: newSourceQty,
+      stockScope: 'WAREHOUSE',
       brand: requestedBrand || undefined,
       packaging: resolvedTargetPackaging || resolvedSourceSlot?.packaging || undefined,
       locationLabel: combinedLocationLabel,
@@ -8159,6 +8166,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         totalPrice: article.purchasePrice * qty,
         stockBefore: sourceQty,
         stockAfter: newSourceQty,
+        stockScope: 'WAREHOUSE',
         notes: params.notes?.trim(),
       });
       totalUnits += qty;
@@ -8749,6 +8757,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           totalPrice: Math.abs(diff) * art.purchasePrice,
           stockBefore: beforeWhQty,
           stockAfter: targetQty,
+          stockScope: 'WAREHOUSE',
           notes: `Stock dépôt réaligné de ${beforeWhQty} ➔ ${targetQty} ${art.unit}`,
         });
         updatedCount += 1;
@@ -8832,6 +8841,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         totalPrice: Math.abs(diff) * art.purchasePrice,
         stockBefore: beforePreferredWhQty,
         stockAfter: afterPreferredWhQty,
+        stockScope: 'WAREHOUSE',
         notes: `Stock réaligné de ${beforeTotal} ➔ ${targetQty} ${art.unit}`,
       });
       updatedCount += 1;
@@ -8986,6 +8996,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           totalPrice: 0,
           stockBefore: curQty,
           stockAfter: curQty,
+          stockScope: 'WAREHOUSE',
           notes: `Stock actuel (${curQty} ${art.unit}) confirmé comme référence fiable par ${currentUser.name}`,
         });
       }
@@ -9862,6 +9873,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         totalPrice: Math.abs(quickDiff) * (cleanPurchasePrice || existing.purchasePrice),
         stockBefore: prevQtyInTargetWh,
         stockAfter: newTotalWhQty,
+        stockScope: 'WAREHOUSE',
         notes: `Ajustement direct fiche article par ${currentUser.name}`,
       });
       setMovements((prev) => {
@@ -10017,6 +10029,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         totalPrice: Math.abs(qtyDelta) * cleanPurchasePrice,
         stockBefore: prevQtyInTargetWh,
         stockAfter: newTotalWhQty,
+        stockScope: 'WAREHOUSE',
       };
       const nextMovements = [mvt, ...movements];
       setMovements(nextMovements);
@@ -10647,6 +10660,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           totalPrice: Math.abs(qtyDelta) * updatedArticle.purchasePrice,
           stockBefore: prevQty,
           stockAfter: nextQty,
+          stockScope: 'WAREHOUSE',
         });
       }
     }
@@ -11918,6 +11932,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     totalPrice: activeArticle.purchasePrice * Math.abs(newTotalQty - currentStockQty),
                     stockBefore: currentStockQty,
                     stockAfter: newTotalQty,
+                    stockScope: 'WAREHOUSE',
                     notes: `Mise à jour du stock dans ${whObj.name} pour ${activeArticle.mainReference} (${brandSummary}) : ancien stock ${currentStockQty} ➔ nouveau stock ${newTotalQty}`,
                   };
 
@@ -11975,6 +11990,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     totalPrice: activeArticle.purchasePrice * totalQtyInThisWh,
                     stockBefore: 0,
                     stockAfter: totalQtyInThisWh,
+                    stockScope: 'WAREHOUSE',
                     notes: `Importation stock de ${totalQtyInThisWh} unité(s) pour la référence ${activeArticle.mainReference} (${brandSummary}) dans ${whObj.name}`,
                   };
 
@@ -12037,6 +12053,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               totalPrice: activeArticle.purchasePrice * totalQtyInThisWh,
               stockBefore: 0,
               stockAfter: totalQtyInThisWh,
+              stockScope: 'WAREHOUSE',
               notes: `Création initiale de ${totalQtyInThisWh} unité(s) (${brandSummary})${bestInvoiceNumber ? ` — Facture: ${bestInvoiceNumber}` : ''} pour la référence ${activeArticle.mainReference} dans le magasin ${whObj.name}`,
             };
 
@@ -12892,6 +12909,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               totalPrice: Math.abs(liveDelta * item.unitCost),
               stockBefore: beforeTotalHere,
               stockAfter: runningWhTotal,
+              stockScope: 'WAREHOUSE',
               brand: itemBrand || undefined,
               packaging: item.packaging || undefined,
               locationLabel: item.location || undefined,
@@ -13040,6 +13058,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             totalPrice: Math.abs(liveDelta * item.unitCost),
             stockBefore: beforeTotalHere,
             stockAfter: runningWhTotal,
+            stockScope: 'WAREHOUSE',
             notes:
               (item.location && item.location !== 'Non renseigné'
                 ? `[Empl: ${item.location}] `
@@ -13931,6 +13950,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           totalPrice: item.purchasePrice * qtyNow,
           stockBefore: currentQtyInWh,
           stockAfter: newQtyInWh,
+          stockScope: 'WAREHOUSE',
           notes: params.notes?.trim(),
         };
         newMovements.push(newMvt);
