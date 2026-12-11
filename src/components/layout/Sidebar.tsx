@@ -1,14 +1,17 @@
 import React from 'react';
 import {
   LayoutDashboard,
+  Boxes,
   Truck,
   Receipt,
   Users,
   TrendingUp,
-  Settings,
+  ShieldCheck,
+  LogOut,
   Download,
   X,
   Layers,
+  Database,
 } from 'lucide-react';
 import { useStock } from '../../context/StockContext';
 
@@ -80,81 +83,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
       o.status === 'PARTIALLY_RECEIVED'
   ).length;
 
-  // Navigation simplifiée en 2 pôles clairs (Quotidien & Gestion)
+  // Architecture modulaire simplifiée en 4 pôles métiers filtrée selon les autorisations de l'opérateur
   const rawNavGroups: NavGroup[] = [
     {
-      title: 'Quotidien',
+      title: 'Pilotage',
       items: [
         {
           id: 'mod_dashboard',
           defaultView: 'dashboard',
           matchViews: ['dashboard'],
           label: 'Tableau de bord',
-          subLabel: 'Synthèse du jour',
+          subLabel: 'Synthèse & indicateurs',
           icon: LayoutDashboard,
         },
-        ...(currentPermissions.canSell ||
-        currentPermissions.canManageQuotes ||
-        currentPermissions.canManageCash
-          ? [
-              {
-                id: 'mod_commercial',
-                defaultView: 'sales_history',
-                matchViews: ['sales_history', 'quotes', 'cash_register'],
-                label: 'Ventes & Caisse',
-                subLabel: 'Factures, devis & caisse',
-                icon: Receipt,
-                count:
-                  pendingQuotesCount + openSessionsCount > 0
-                    ? pendingQuotesCount + openSessionsCount
-                    : undefined,
-                countTone: (openSessionsCount > 0 ? 'emerald' : 'slate') as 'emerald' | 'slate',
-              },
-            ]
-          : []),
-        {
-          id: 'mod_logistics',
-          defaultView: 'warehouses',
-          matchViews: ['warehouses', 'movements', 'inventory', 'warehouse_management'],
-          label: 'Stock & Catalogue',
-          subLabel: 'Pièces, prix, mouvements & dépôts',
-          icon: Layers,
-          count: articles.length > 0 ? articles.length : undefined,
-          countTone: 'slate',
-        },
-        ...(currentPermissions.canManageCustomers
-          ? [
-              {
-                id: 'mod_customers',
-                defaultView: 'customers',
-                matchViews: ['customers'],
-                label: 'Clients',
-                subLabel: 'Comptes & créances',
-                icon: Users,
-                count: customersWithDebtCount > 0 ? customersWithDebtCount : undefined,
-                countTone: 'amber' as const,
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      title: 'Gestion',
-      items: [
-        ...(currentPermissions.canManagePurchases
-          ? [
-              {
-                id: 'mod_purchases',
-                defaultView: 'purchase_orders',
-                matchViews: ['purchase_orders'],
-                label: 'Achats Fournisseurs',
-                subLabel: 'Commandes & réceptions',
-                icon: Truck,
-                count: activeOrdersCount > 0 ? activeOrdersCount : undefined,
-                countTone: 'amber' as const,
-              },
-            ]
-          : []),
         ...(currentPermissions.canViewReports
           ? [
               {
@@ -169,18 +110,115 @@ export const Sidebar: React.FC<SidebarProps> = ({
               },
             ]
           : []),
+      ],
+    },
+    {
+      title: 'Commercial & Caisse',
+      items: [
+        ...(currentPermissions.canSell ||
+        currentPermissions.canManageQuotes ||
+        currentPermissions.canManageCash
+          ? [
+              {
+                id: 'mod_commercial',
+                defaultView: 'sales_history',
+                matchViews: ['sales_history', 'quotes', 'cash_register'],
+                label: 'Ventes, Devis & Caisse',
+                subLabel: 'Facturation & tiroir-caisse',
+                icon: Receipt,
+                count:
+                  pendingQuotesCount + openSessionsCount > 0
+                    ? pendingQuotesCount + openSessionsCount
+                    : undefined,
+                countTone: (openSessionsCount > 0 ? 'emerald' : 'slate') as 'emerald' | 'slate',
+              },
+            ]
+          : []),
+        ...(currentPermissions.canManageCustomers
+          ? [
+              {
+                id: 'mod_customers',
+                defaultView: 'customers',
+                matchViews: ['customers', 'customer_loyalty'],
+                label: 'Clients & Fidélité',
+                subLabel: 'Comptes, créances & relances',
+                icon: Users,
+                count: customersWithDebtCount > 0 ? customersWithDebtCount : undefined,
+                countTone: 'amber' as const,
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      title: 'Catalogue & Logistique',
+      items: [
+        {
+          id: 'mod_catalog',
+          defaultView: 'catalog',
+          matchViews: ['catalog'],
+          label: 'Catalogue',
+          subLabel: 'Références, fiches & import',
+          icon: Boxes,
+          count: articles.length > 0 ? articles.length : undefined,
+          countTone: 'slate',
+        },
+        {
+          id: 'mod_logistics',
+          defaultView: 'warehouses',
+          matchViews: [
+            'warehouses',
+            'boutique_replenishment',
+            'movements',
+            'inventory',
+            'warehouse_management',
+          ],
+          label: 'Stock & Dépôts',
+          subLabel: 'Stock, prix, import & mouvements',
+          icon: Layers,
+        },
+        ...(currentPermissions.canManagePurchases
+          ? [
+              {
+                id: 'mod_purchases',
+                defaultView: 'purchase_orders',
+                matchViews: ['purchase_orders'],
+                label: 'Achats Fournisseurs',
+                subLabel: 'Commandes & réceptions',
+                icon: Truck,
+                count: activeOrdersCount > 0 ? activeOrdersCount : undefined,
+                countTone: 'amber' as const,
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      title: 'Administration',
+      items: [
+        ...(currentPermissions.canManageDatabase
+          ? [
+              {
+                id: 'mod_database',
+                defaultView: 'database',
+                matchViews: ['database', 'architecture'],
+                label: 'Bases de Données',
+                subLabel: 'Tables, Cloud, sauvegardes & purge',
+                icon: Database,
+              },
+            ]
+          : []),
         ...(currentPermissions.canManageUsers ||
-        currentPermissions.canManageDatabase ||
         currentUser.role === 'ADMIN' ||
         currentUser.role === 'RESPONSABLE'
           ? [
               {
-                id: 'mod_settings',
+                id: 'mod_security',
                 defaultView: 'auth_management',
                 matchViews: ['auth_management'],
-                label: 'Paramètres',
-                subLabel: 'Société, accès & sauvegarde',
-                icon: Settings,
+                label: 'Entreprise & Accès',
+                subLabel: 'Société, utilisateurs & droits',
+                icon: ShieldCheck,
               },
             ]
           : []),
@@ -333,11 +371,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {!isCollapsed && (
               <button
                 type="button"
-                onClick={() => handleNavClick('warehouses')}
+                onClick={() => handleNavClick('database')}
                 className="font-mono tabular-nums truncate hover:text-[#111111] transition-colors cursor-pointer text-left font-bold text-[11px] border-0! bg-transparent! p-0!"
-                title="Ouvrir Stock & Catalogue"
+                title="Ouvrir le module Bases de Données"
               >
-                {articles.length} RÉF. EN STOCK
+                {articles.length} RÉF. EN BASE
               </button>
             )}
             <div className="flex items-center gap-1.5">

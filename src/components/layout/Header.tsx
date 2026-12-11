@@ -112,22 +112,35 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Caisse du jour';
       case 'customers':
         return 'Clients & Créances';
+      case 'customer_loyalty':
+        return 'Politique & Fidélisation';
       case 'sales_reports':
         return 'Rapports Financiers';
+      case 'catalog':
+        return 'Catalogue';
+      case 'import_catalog':
+        return 'Importation';
       case 'purchase_orders':
         return 'Achats Fournisseurs';
       case 'warehouses':
-        return 'Stock & Catalogue';
+        return 'Stock & Dépôts';
+      case 'boutique_replenishment':
+        return 'Réapprovisionnement Boutique';
       case 'warehouse_management':
-        return 'Mes Magasins';
+        return 'Magasins & Dépôts';
       case 'movements':
-        return 'Mouvements de Stock';
+        return 'Mouvements';
       case 'inventory':
         return 'Inventaire';
       case 'reports':
-        return 'Alertes de Stock';
+        return 'Alertes & Rapports';
+      case 'test_suite':
+        return 'Validation';
+      case 'database':
+      case 'architecture':
+        return 'Bases de Données';
       case 'auth_management':
-        return 'Paramètres';
+        return 'Entreprise & Accès';
       default:
         return 'Gestion de stock';
     }

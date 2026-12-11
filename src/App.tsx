@@ -3,17 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { StockProvider, useStock } from './context/StockContext';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { DashboardView } from './components/dashboard/DashboardView';
+import { ArticleCatalogView } from './components/catalog/ArticleCatalogView';
+import { ImportCatalogView } from './components/catalog/ImportCatalogView';
 import { WarehouseListView } from './components/warehouses/WarehouseListView';
+import { BoutiqueReplenishmentView } from './components/warehouses/BoutiqueReplenishmentView';
 import { MovementHistoryView } from './components/movements/MovementHistoryView';
 import { InventoryListView } from './components/inventory/InventoryListView';
 import { AlertsAndReportsView } from './components/reports/AlertsAndReportsView';
 import { AuthManagementView } from './components/auth/AuthManagementView';
+import { DatabaseArchitectureView } from './components/architecture/DatabaseArchitectureView';
 import { LoginView } from './components/auth/LoginView';
 import { NewSaleView } from './components/sales/NewSaleView';
 import { SalesHistoryView } from './components/sales/SalesHistoryView';
@@ -21,7 +25,12 @@ import { QuoteListView } from './components/quotes/QuoteListView';
 import { PurchaseOrderListView } from './components/orders/PurchaseOrderListView';
 import { CashRegisterView } from './components/cash/CashRegisterView';
 import { CustomerListView } from './components/customers/CustomerListView';
+import { CustomerLoyaltyView } from './components/customers/CustomerLoyaltyView';
 import { SalesAndCashReportsView } from './components/reports/SalesAndCashReportsView';
+import {
+  computeAllCustomersLoyalty,
+  getStaleQuotesToFollowUp,
+} from './utils/customerLoyalty';
 import { StockInModal } from './components/movements/StockInModal';
 import { StockOutModal } from './components/movements/StockOutModal';
 import { StockTransferModal, TransferPrefillPayload } from './components/movements/StockTransferModal';
@@ -40,9 +49,12 @@ import {
   Building2,
   TrendingUp,
   AlertOctagon,
+  ShoppingCart,
+  Database,
   Download,
-  X,
-  Plus,
+  Store,
+  Users,
+  Award,
 } from 'lucide-react';
 
 interface ModuleSubTab {
@@ -58,15 +70,20 @@ function AppContent() {
     isAuthenticated,
     isCheckingSession,
     articles,
+    customers,
+    sales,
+    payments,
     quotes,
     cashSessions,
     warehouses,
     getAlerts,
     getTotalStockForArticle,
+    getStockForArticleAndWarehouse,
+    boutiqueWarehouseId,
+    getBoutiqueMinThreshold,
     companyInfo,
+    loyaltyPolicy,
     currentPermissions,
-    stockSyncError,
-    dismissStockSyncError,
   } = useStock();
 
   // Control whether the login gate is explicitly opened for operator switching
@@ -114,7 +131,6 @@ function AppContent() {
   const [isWiping, setIsWiping] = useState(false);
   const [stockImportTrigger, setStockImportTrigger] = useState(0);
   const [stockExportTrigger, setStockExportTrigger] = useState(0);
-  const [stockCreateArticleTrigger, setStockCreateArticleTrigger] = useState(0);
 
   // Notifications
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -315,6 +331,17 @@ function AppContent() {
     isSidebarMobileOpen,
   ]);
 
+  const loyaltyAlertsCount = useMemo(() => {
+    if (!isAuthenticated || showAuthGate || !loyaltyPolicy?.enabled) return 0;
+    const map = computeAllCustomersLoyalty(customers, sales, payments, loyaltyPolicy);
+    let count = 0;
+    map.forEach((m) => {
+      if (m.isInactiveAlert || m.isOverCreditLimit) count += 1;
+    });
+    count += getStaleQuotesToFollowUp(quotes, loyaltyPolicy).length;
+    return count;
+  }, [isAuthenticated, showAuthGate, customers, sales, payments, quotes, loyaltyPolicy]);
+
   // Attendre la vérification rapide de la session mémorisée (IndexedDB) avant d'afficher la page de connexion
   if (isCheckingSession && !isAuthenticated) {
     return (
@@ -345,9 +372,36 @@ function AppContent() {
   const pendingQuotesCount = (quotes || []).filter(
     (q) => q.status === 'DRAFT' || q.status === 'SENT' || q.status === 'ACCEPTED'
   ).length;
+  const boutiqueReplenishmentCount = boutiqueWarehouseId
+    ? articles.filter((art) => {
+        if (art.status !== 'active') return false;
+        const norm = getBoutiqueMinThreshold(art, boutiqueWarehouseId);
+        if (norm <= 0) return false;
+        const currentQty = getStockForArticleAndWarehouse(art.id, boutiqueWarehouseId);
+        return currentQty < norm;
+      }).length
+    : 0;
 
   // Determine if the active view belongs to a multi-tab module hub
   const getModuleSubTabs = (): { tabs: ModuleSubTab[]; rightAction?: React.ReactNode } | null => {
+    if (['customers', 'customer_loyalty'].includes(activeView)) {
+      return {
+        tabs: [
+          {
+            id: 'customers',
+            label: 'Répertoire & Créances',
+            icon: Users,
+            count: customers.length > 0 ? customers.length : undefined,
+          },
+          {
+            id: 'customer_loyalty',
+            label: 'Politique & Fidélisation',
+            icon: Award,
+            count: loyaltyAlertsCount > 0 ? loyaltyAlertsCount : undefined,
+          },
+        ],
+      };
+    }
     if (['sales_history', 'quotes', 'cash_register'].includes(activeView)) {
       return {
         tabs: [
@@ -369,21 +423,32 @@ function AppContent() {
     }
 
     if (
-      ['warehouses', 'movements', 'inventory', 'warehouse_management'].includes(activeView)
+      [
+        'warehouses',
+        'boutique_replenishment',
+        'movements',
+        'inventory',
+        'warehouse_management',
+      ].includes(activeView)
     ) {
       return {
         tabs: [
           {
             id: 'warehouses',
-            label: 'Pièces & Stock',
+            label: 'Stock des pièces',
             icon: Boxes,
-            count: articles.length > 0 ? articles.length : undefined,
           },
-          { id: 'movements', label: 'Mouvements', icon: History },
-          { id: 'inventory', label: 'Inventaire', icon: ClipboardCheck },
+          {
+            id: 'boutique_replenishment',
+            label: 'Réappro. Boutique',
+            icon: Store,
+            count: boutiqueReplenishmentCount > 0 ? boutiqueReplenishmentCount : undefined,
+          },
+          { id: 'movements', label: 'Historique entrées/sorties', icon: History },
+          { id: 'inventory', label: 'Inventaire physique', icon: ClipboardCheck },
           {
             id: 'warehouse_management',
-            label: 'Magasins',
+            label: 'Mes Magasins',
             icon: Building2,
             count: warehouses.length,
           },
@@ -391,35 +456,22 @@ function AppContent() {
         rightAction:
           activeView === 'warehouses' ? (
             <div className="flex flex-wrap items-center gap-2">
-              {currentPermissions.canManageCatalog && (
-                <button
-                  type="button"
-                  onClick={() => setStockCreateArticleTrigger((n) => n + 1)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold uppercase tracking-[0.04em] text-[#111111] bg-[#FFCD11] hover:bg-[#E5B700] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5 text-[#111111]" />
-                  <span>Nouvelle pièce</span>
-                </button>
-              )}
-
-              {currentPermissions.canManageCatalog && (
-                <button
-                  type="button"
-                  onClick={() => setStockImportTrigger((n) => n + 1)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#111111] bg-white hover:border-[#FFCD11] hover:bg-[#FFF9DF] border border-[#E0E0E0] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#7A5C00]" />
-                  <span>Importer Excel</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setStockImportTrigger((n) => n + 1)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111111] bg-white hover:border-[#FFCD11] hover:bg-[#FFF9DF] border border-[#E0E0E0] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#7A5C00]" />
+                <span>Importer Stock (Excel / CSV)</span>
+              </button>
 
               <button
                 type="button"
                 onClick={() => setStockExportTrigger((n) => n + 1)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#111111] bg-white hover:border-[#111111] border border-[#E0E0E0] transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold uppercase tracking-[0.04em] text-[#111111] bg-[#FFCD11] hover:bg-[#E5B700] transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 text-[#111111]" />
-                <span>Exporter</span>
+                <span>Exporter Stock</span>
               </button>
             </div>
           ) : undefined,
@@ -488,30 +540,6 @@ function AppContent() {
           />
 
           <main className="flex-1 px-3 py-4 pb-20 sm:px-8 sm:py-6 sm:pb-24 lg:px-10 lg:py-8 lg:pb-8 max-w-[1400px] w-full mx-auto space-y-4 sm:space-y-6">
-            {stockSyncError && (
-              <div
-                role="alert"
-                className="flex items-start justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-900 shadow-sm"
-              >
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-                  <div>
-                    <div className="font-bold">
-                      Alerte d’intégrité synchronisation Cloud ({stockSyncError.operationLabel})
-                    </div>
-                    <p className="mt-0.5 text-red-800">{stockSyncError.message}</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={dismissStockSyncError}
-                  className="rounded p-1 text-red-700 hover:bg-red-100"
-                  aria-label="Fermer l’alerte"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            )}
             {/* Unified Module Editorial Sub-Navigation Bar */}
             {moduleSubNav && (
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0 sm:gap-3 bg-white border border-[#E0E0E0] px-3 sm:px-5 py-0 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
@@ -561,14 +589,8 @@ function AppContent() {
 
             {activeView === 'dashboard' && (
               <DashboardView
-                onNavigateToCatalog={() => {
-                  setActiveView('warehouses');
-                  setStockCreateArticleTrigger((n) => n + 1);
-                }}
-                onNavigateToImport={() => {
-                  setActiveView('warehouses');
-                  setStockImportTrigger((n) => n + 1);
-                }}
+                onNavigateToCatalog={() => setActiveView('catalog')}
+                onNavigateToImport={() => setActiveView('import_catalog')}
                 onNavigateToMovements={() => setActiveView('movements')}
                 onNavigateToReports={() => setActiveView('reports')}
                 onOpenStockIn={(artId) => handleOpenStockIn(artId)}
@@ -594,8 +616,26 @@ function AppContent() {
             )}
             {activeView === 'cash_register' && <CashRegisterView />}
             {activeView === 'customers' && <CustomerListView />}
+            {activeView === 'customer_loyalty' && (
+              <CustomerLoyaltyView
+                onNavigateToCustomers={() => setActiveView('customers')}
+                onNavigateToQuotes={() => setActiveView('quotes')}
+                onNotify={(type, title, msg) => addToast(type, title, msg)}
+              />
+            )}
 
-            {/* Stock & Catalogue (unifiés) & Achats */}
+            {/* Catalogue, Stocks & Logistique */}
+            {activeView === 'catalog' && (
+              <ArticleCatalogView
+                onOpenStockIn={(artId) => handleOpenStockIn(artId)}
+                onOpenStockOut={(artId) => handleOpenStockOut(artId)}
+                onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
+                onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
+              />
+            )}
+            {activeView === 'import_catalog' && (
+              <ImportCatalogView onNavigateToCatalog={() => setActiveView('catalog')} />
+            )}
             {activeView === 'purchase_orders' && (
               <PurchaseOrderListView
                 focusedOrderId={focusedPurchaseOrderId}
@@ -611,7 +651,6 @@ function AppContent() {
                 onNavigateToWarehouses={() => setActiveView('warehouse_management')}
                 onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
                 onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
-                openCreateArticleTrigger={stockCreateArticleTrigger}
                 openImportTrigger={stockImportTrigger}
                 exportStockTrigger={stockExportTrigger}
               />
@@ -627,6 +666,14 @@ function AppContent() {
                 onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
               />
             )}
+            {activeView === 'boutique_replenishment' && (
+              <BoutiqueReplenishmentView
+                onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
+                onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
+                onSuccess={(title, msg) => addToast('success', title, msg)}
+                onError={(title, msg) => addToast('error', title, msg)}
+              />
+            )}
             {activeView === 'movements' && <MovementHistoryView />}
             {activeView === 'inventory' && (
               <InventoryListView
@@ -634,7 +681,7 @@ function AppContent() {
               />
             )}
 
-            {/* Analyses & Paramètres */}
+            {/* Analyses & Administration */}
             {activeView === 'sales_reports' && <SalesAndCashReportsView />}
             {activeView === 'reports' && (
               <AlertsAndReportsView
@@ -643,9 +690,10 @@ function AppContent() {
                 onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
               />
             )}
-            {activeView === 'auth_management' && (
-              <AuthManagementView onWipeData={() => setIsWipeConfirmOpen(true)} />
+            {(activeView === 'database' || activeView === 'architecture') && (
+              <DatabaseArchitectureView />
             )}
+            {activeView === 'auth_management' && <AuthManagementView />}
           </main>
         </div>
       </div>

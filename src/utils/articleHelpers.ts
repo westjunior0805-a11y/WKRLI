@@ -154,17 +154,6 @@ export function cleanBrandName(val: string | undefined | null): string {
 }
 
 /**
- * Safe non-empty map key for Firestore objects (`brandBreakdown`, `brandLocations`, `brandInvoices`).
- * Firestore strictly forbids empty-string field names (`""`).
- * Because `cleanBrandName('Sans marque')` returns `''`, all brand matching stays 100% consistent.
- */
-export const UNBRANDED_MAP_KEY = 'Sans marque';
-
-export function toBrandMapKey(val: string | undefined | null): string {
-  return cleanBrandName(val) || UNBRANDED_MAP_KEY;
-}
-
-/**
  * Returns all brand offers associated with an article.
  * Guaranteed to return at least one offer (the default brand if none specified),
  * while stripping duplicate or stale placeholder offers when real brands exist.
@@ -1145,10 +1134,9 @@ export function reconcileWarehouseStockFromSlots(
 
   for (const { displayBrand, slots } of byBrand.values()) {
     if (slots.length > 1) hasAnyMultiSlotBrand = true;
-    const brandMapKey = toBrandMapKey(displayBrand);
     const brandQty = slots.reduce((sum, s) => sum + s.quantity, 0);
     totalQuantity += brandQty;
-    brandBreakdown[brandMapKey] = (brandBreakdown[brandMapKey] || 0) + brandQty;
+    brandBreakdown[displayBrand] = brandQty;
 
     const brandLocLabels: string[] = [];
     const brandInvSet = new Set<string>();
@@ -1169,11 +1157,11 @@ export function reconcileWarehouseStockFromSlots(
       }
     }
 
-    brandLocations[brandMapKey] =
+    brandLocations[displayBrand] =
       brandLocLabels.length > 0 ? brandLocLabels.join(' • ') : 'Non renseigné';
 
     if (brandInvSet.size > 0) {
-      brandInvoices[brandMapKey] = Array.from(brandInvSet).join(', ');
+      brandInvoices[displayBrand] = Array.from(brandInvSet).join(', ');
     }
   }
 
