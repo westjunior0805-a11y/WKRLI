@@ -1,5 +1,4 @@
-import { toCanvas } from 'html-to-image';
-import { jsPDF } from 'jspdf';
+import type { jsPDF as JsPDFType } from 'jspdf';
 
 export type PdfPaperFormat = 'A4' | 'TICKET' | 'TICKET_80MM';
 
@@ -12,7 +11,7 @@ export interface PdfExportOptions {
 /**
  * Downloads a jsPDF document safely across desktop browsers, mobile devices, and iframe environments.
  */
-function savePdfSafely(pdf: jsPDF, filename: string): void {
+function savePdfSafely(pdf: JsPDFType, filename: string): void {
   const cleanFilename = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
   try {
     pdf.save(cleanFilename);
@@ -360,6 +359,12 @@ export async function downloadElementAsPdf(
     )
       .slice(0, 500)
       .join(' ');
+
+    // Dynamically load html-to-image and jsPDF only when exporting a PDF
+    const [{ toCanvas }, { jsPDF }] = await Promise.all([
+      import('html-to-image'),
+      import('jspdf'),
+    ]);
 
     // Generate high-resolution canvas using html-to-image
     // 3x pixelRatio on 80mm tickets delivers >300 DPI crisp black characters without anti-alias blur

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useStock } from '../../context/StockContext';
+import { isAiStudioPreviewEnvironment } from '../../firebase';
 import {
   Lock,
   Mail,
@@ -11,6 +12,8 @@ import {
   LogIn,
   Eye,
   EyeOff,
+  Cloud,
+  CheckCircle2,
 } from 'lucide-react';
 import { UserProfile, UserRole } from '../../types';
 
@@ -22,12 +25,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
   const {
     users,
     companyInfo,
+    firebaseUser,
     authenticateOperator,
+    loginWithGoogle,
     loginWithEmail,
     registerWithEmail,
+    logout,
     warehouses,
   } = useStock();
 
+  const isPreviewDemo = isAiStudioPreviewEnvironment();
   const [activeTab, setActiveTab] = useState<'operators' | 'email'>('operators');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -35,6 +42,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [isRegisterMode, setIsRegisterMode] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Operator PIN verification state
@@ -77,20 +85,37 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
     }
   };
 
-  const handleOperatorPinSubmit = (e: React.FormEvent) => {
+  const handleGoogleCloudSignIn = async () => {
+    setIsGoogleLoading(true);
+    setErrorMessage(null);
+    try {
+      await loginWithGoogle();
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Impossible d’ouvrir la connexion Google.');
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const handleOperatorPinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedOperator) return;
     setErrorMessage(null);
+    setIsLoading(true);
 
-    const res = authenticateOperator(selectedOperator.id, pinInput, rememberDevice);
-    if (!res.success) {
-      setErrorMessage(res.error || 'Code PIN invalide.');
+    try {
+      const res = await authenticateOperator(selectedOperator.id, pinInput, rememberDevice);
+      if (!res.success) {
+        setErrorMessage(res.error || 'Code PIN invalide.');
+        setPinInput('');
+        return;
+      }
+
       setPinInput('');
-      return;
+      onSuccess();
+    } finally {
+      setIsLoading(false);
     }
-
-    setPinInput('');
-    onSuccess();
   };
 
   const getRoleBadge = (role: UserRole) => {
@@ -134,6 +159,54 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
 
         {/* Main Card */}
         <div className="bg-white border border-[#E5E5E5] rounded-lg p-6 sm:p-7 space-y-6 shadow-xs">
+          {/* Deployed Cloud Auth Gate (Firebase Auth Google Sign-In) */}
+          {!isPreviewDemo && (
+            <div className="p-3.5 rounded-md border border-[#E5E5E5] bg-[#F8F7F4] space-y-2.5">
+              {firebaseUser ? (
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="text-[#1B1B1B] font-medium truncate">
+                      Cloud actif : <span className="font-semibold">{firebaseUser.email}</span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => logout()}
+                    className="text-[11px] font-semibold text-[#595959] hover:text-[#111111] underline shrink-0 cursor-pointer"
+                  >
+                    Déconnecter
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <Cloud className="w-4 h-4 text-[#7A5C00] shrink-0 mt-0.5" />
+                    <div className="text-xs leading-snug">
+                      <p className="font-bold text-[#1B1B1B]">
+                        Authentification Cloud sécurisée (1 fois par poste)
+                      </p>
+                      <p className="text-[11px] text-[#1B1B1B]/65 mt-0.5">
+                        Connectez votre compte Google pour synchroniser en temps réel avec la base Cloud protégée, puis ouvrez votre session opérateur par code PIN.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isGoogleLoading}
+                    onClick={handleGoogleCloudSignIn}
+                    className="w-full py-2.5 px-4 bg-[#111111] hover:bg-[#262626] text-white font-semibold text-xs rounded transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Cloud className="w-3.5 h-3.5 text-[#FFCD11]" />
+                    <span>
+                      {isGoogleLoading ? 'Connexion Google en cours…' : 'Se connecter au Cloud avec Google'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Method Tabs */}
           <div className="grid grid-cols-2 gap-1.5 bg-[#F8F7F4] p-1 rounded-md border border-[#E5E5E5] text-xs font-semibold">
             <button
@@ -273,9 +346,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
                         className="w-full pl-10 pr-4 py-2.5 text-center tracking-[0.5em] font-mono text-base bg-[#F9FAFB] border border-[#E5E5E5] text-[#1B1B1B] rounded focus:outline-none focus:border-[#FFCD11]"
                       />
                     </div>
-                    {(!selectedOperator.pinCode || selectedOperator.pinCode === '0000') && (
+                    {isPreviewDemo && (!selectedOperator.pinCode || selectedOperator.pinCode === '0000') && (
                       <p className="text-[11px] text-[#1B1B1B]/50 mt-1.5 text-center">
-                        Code PIN initial par défaut : <span className="font-mono font-bold text-[#1B1B1B]">0000</span>
+                        Code PIN démo : <span className="font-mono font-bold text-[#1B1B1B]">0000</span>
                       </p>
                     )}
                   </div>

@@ -304,7 +304,50 @@ export const googleProvider = provider;
 const LOCAL_AUTH_STORAGE_KEY = 'equipstock_local_auth_user_v1';
 const authListeners = new Set<(user: FirebaseUser | null) => void>();
 
+function mapFirebaseSdkUser(u: User | null): FirebaseUser | null {
+  if (!u) return null;
+  return {
+    uid: u.uid,
+    email: u.email,
+    displayName: u.displayName || u.email?.split('@')[0] || 'Utilisateur',
+    photoURL: u.photoURL,
+    emailVerified: u.emailVerified,
+    isAnonymous: u.isAnonymous,
+    tenantId: u.tenantId,
+    providerData: (u.providerData || []).map((p) => ({
+      providerId: p.providerId,
+      email: p.email,
+    })),
+  };
+}
+
+function notifyAuthListeners(user: FirebaseUser | null) {
+  auth.currentUser = user;
+  authListeners.forEach((cb) => {
+    try {
+      cb(user);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+// On deployed hosts, keep auth.currentUser synchronized strictly with real Firebase Auth
+if (firebaseAuth && !isPreviewEnv) {
+  try {
+    localStorage.removeItem(LOCAL_AUTH_STORAGE_KEY);
+  } catch {
+    // Ignore storage cleanup errors
+  }
+  onAuthStateChanged(firebaseAuth, (sdkUser: User | null) => {
+    notifyAuthListeners(mapFirebaseSdkUser(sdkUser));
+  });
+}
+
 function loadStoredLocalUser(): FirebaseUser | null {
+  if (!isPreviewEnv) {
+    return auth.currentUser;
+  }
   if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem(LOCAL_AUTH_STORAGE_KEY);
@@ -318,8 +361,7 @@ function loadStoredLocalUser(): FirebaseUser | null {
 }
 
 function saveStoredLocalUser(user: FirebaseUser | null) {
-  auth.currentUser = user;
-  if (typeof window !== 'undefined') {
+  if (isPreviewEnv && typeof window !== 'undefined') {
     try {
       if (user) {
         localStorage.setItem(LOCAL_AUTH_STORAGE_KEY, JSON.stringify(user));
@@ -330,13 +372,7 @@ function saveStoredLocalUser(user: FirebaseUser | null) {
       // Ignore storage errors
     }
   }
-  authListeners.forEach((cb) => {
-    try {
-      cb(user);
-    } catch {
-      // Ignore listener errors
-    }
-  });
+  notifyAuthListeners(user);
 }
 
 let quotaExceeded = false;
@@ -384,9 +420,14 @@ export function subscribeToQuotaExceeded(cb: (exceeded: boolean) => void) {
 }
 
 export function onAuthChanged(callback: (user: FirebaseUser | null) => void) {
-  const initialUser = loadStoredLocalUser();
   authListeners.add(callback);
-  callback(initialUser);
+  if (firebaseAuth && !isPreviewEnv) {
+    const current = mapFirebaseSdkUser(firebaseAuth.currentUser) || auth.currentUser;
+    callback(current);
+  } else {
+    const initialUser = loadStoredLocalUser();
+    callback(initialUser);
+  }
   return () => {
     authListeners.delete(callback);
   };
@@ -447,6 +488,7 @@ export function handleFirestoreError(
         })) || [],
     },
   };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
   return errInfo;
 }
 
@@ -464,36 +506,56 @@ export async function testFirestoreConnection(timeoutMs: number = 4500): Promise
 }
 
 export async function signInWithGoogle(): Promise<{ user: FirebaseUser }> {
-  try {
-    const res = await googleSignIn();
-    if (res?.user) {
-      const mappedUser: FirebaseUser = {
-        uid: res.user.uid,
-        email: res.user.email,
-        displayName: res.user.displayName || 'Administrateur Google',
-        photoURL: res.user.photoURL,
-        emailVerified: res.user.emailVerified,
-      };
-      saveStoredLocalUser(mappedUser);
-      return { user: mappedUser };
-    }
-  } catch {
-    // Fallback if popup was closed or blocked during local operator switch
+  if (isAiStudioPreviewEnvironment()) {
+    const demoUser: FirebaseUser = {
+      uid: 'demo_preview_user',
+      email: 'demo@wkrli.local',
+      displayName: 'Mode Démo AI Studio',
+      photoURL: null,
+      emailVerified: true,
+    };
+    saveStoredLocalUser(demoUser);
+    return { user: demoUser };
   }
-  const user: FirebaseUser = {
-    uid: 'local_admin_google',
-    email: 'westjunior0805@gmail.com',
-    displayName: 'Administrateur Principal',
-    photoURL: null,
-    emailVerified: true,
-  };
-  saveStoredLocalUser(user);
-  return { user };
+
+  if (!firebaseAuth) {
+    throw new Error('Service d’authentification Firebase indisponible.');
+  }
+
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(firebaseAuth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      cachedAccessToken = credential.accessToken;
+      notifyWorkspaceListeners(cachedAccessToken, result.user);
+    }
+    const mappedUser = mapFirebaseSdkUser(result.user);
+    if (!mappedUser) {
+      throw new Error('Impossible de récupérer le profil utilisateur Google.');
+    }
+    notifyAuthListeners(mappedUser);
+    return { user: mappedUser };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Fenêtre de connexion Google fermée avant validation.');
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error('La fenêtre Google a été bloquée par le navigateur. Autorisez les pop-ups puis réessayez.');
+    }
+    throw new Error(err?.message || 'Échec de la connexion Google.');
+  } finally {
+    isSigningIn = false;
+  }
 }
 
 export async function signInWithEmail(email: string, _pass: string): Promise<{ user: FirebaseUser }> {
+  if (!isAiStudioPreviewEnvironment()) {
+    throw new Error('Veuillez utiliser la connexion Google pour activer la synchronisation Cloud.');
+  }
   const user: FirebaseUser = {
-    uid: `local_${email.replace(/[^a-zA-Z0-9]/g, '_')}`,
+    uid: `demo_${email.replace(/[^a-zA-Z0-9]/g, '_')}`,
     email,
     displayName: email.split('@')[0],
     photoURL: null,
@@ -504,8 +566,11 @@ export async function signInWithEmail(email: string, _pass: string): Promise<{ u
 }
 
 export async function signUpWithEmail(email: string, _pass: string): Promise<{ user: FirebaseUser }> {
+  if (!isAiStudioPreviewEnvironment()) {
+    throw new Error('Veuillez utiliser la connexion Google pour activer la synchronisation Cloud.');
+  }
   const user: FirebaseUser = {
-    uid: `local_${email.replace(/[^a-zA-Z0-9]/g, '_')}`,
+    uid: `demo_${email.replace(/[^a-zA-Z0-9]/g, '_')}`,
     email,
     displayName: email.split('@')[0],
     photoURL: null,
@@ -523,3 +588,4 @@ export async function logoutUser(): Promise<void> {
   }
   saveStoredLocalUser(null);
 }
+

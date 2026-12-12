@@ -26,5 +26,23 @@ export default defineConfig(() => {
       host: '0.0.0.0',
       allowedHosts: true as const,
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (id.includes('firebase')) return 'vendor-firebase';
+            if (id.includes('pdfjs-dist')) return 'vendor-pdfjs';
+            if (id.includes('jspdf') || id.includes('html-to-image') || id.includes('html2canvas')) {
+              return 'vendor-pdf-export';
+            }
+            if (id.includes('xlsx')) return 'vendor-xlsx';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('react-dom') || id.includes('/react/')) return 'vendor-react';
+          },
+        },
+      },
+    },
   };
 });
+

@@ -1,10 +1,17 @@
-import * as pdfjsLib from 'pdfjs-dist';
+let pdfjsInitialized = false;
 
-// Bundle PDF.js worker via Vite asset URL (works offline & on static hosts)
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString();
+async function loadPdfJs() {
+  const pdfjsLib = await import('pdfjs-dist');
+  if (!pdfjsInitialized) {
+    // Bundle PDF.js worker via Vite asset URL (works offline & on static hosts)
+    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+      'pdfjs-dist/build/pdf.worker.min.mjs',
+      import.meta.url
+    ).toString();
+    pdfjsInitialized = true;
+  }
+  return pdfjsLib;
+}
 
 export interface LocalExtractedItem {
   partReference: string;
@@ -149,7 +156,7 @@ export async function extractInvoiceFromPdfLocally(
   file: File,
   knownCatalogNormalizedRefs?: Set<string>
 ): Promise<LocalExtractedInvoice> {
-  const arrayBuffer = await file.arrayBuffer();
+  const [pdfjsLib, arrayBuffer] = await Promise.all([loadPdfJs(), file.arrayBuffer()]);
   const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
   const pdf = await loadingTask.promise;
 
