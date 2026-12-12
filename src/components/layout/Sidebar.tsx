@@ -1,17 +1,14 @@
 import React from 'react';
 import {
   LayoutDashboard,
-  Boxes,
   Truck,
   Receipt,
   Users,
   TrendingUp,
-  ShieldCheck,
-  LogOut,
+  Settings,
   Download,
   X,
   Layers,
-  Database,
 } from 'lucide-react';
 import { useStock } from '../../context/StockContext';
 
@@ -83,38 +80,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
       o.status === 'PARTIALLY_RECEIVED'
   ).length;
 
-  // Architecture modulaire simplifiée en 4 pôles métiers filtrée selon les autorisations de l'opérateur
+  // Navigation simplifiée en 2 pôles clairs (Quotidien & Gestion)
   const rawNavGroups: NavGroup[] = [
     {
-      title: 'Pilotage',
+      title: 'Quotidien',
       items: [
         {
           id: 'mod_dashboard',
           defaultView: 'dashboard',
           matchViews: ['dashboard'],
           label: 'Tableau de bord',
-          subLabel: 'Synthèse & indicateurs',
+          subLabel: 'Synthèse du jour',
           icon: LayoutDashboard,
         },
-        ...(currentPermissions.canViewReports
-          ? [
-              {
-                id: 'mod_analytics',
-                defaultView: 'sales_reports',
-                matchViews: ['sales_reports', 'reports'],
-                label: 'Rapports & Alertes',
-                subLabel: 'Finances & ruptures stock',
-                icon: TrendingUp,
-                count: alertCount > 0 ? alertCount : undefined,
-                countTone: 'rose' as const,
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      title: 'Commercial & Caisse',
-      items: [
         ...(currentPermissions.canSell ||
         currentPermissions.canManageQuotes ||
         currentPermissions.canManageCash
@@ -123,8 +101,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 id: 'mod_commercial',
                 defaultView: 'sales_history',
                 matchViews: ['sales_history', 'quotes', 'cash_register'],
-                label: 'Ventes, Devis & Caisse',
-                subLabel: 'Facturation & tiroir-caisse',
+                label: 'Ventes & Caisse',
+                subLabel: 'Factures, devis & caisse',
                 icon: Receipt,
                 count:
                   pendingQuotesCount + openSessionsCount > 0
@@ -134,14 +112,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
               },
             ]
           : []),
+        {
+          id: 'mod_logistics',
+          defaultView: 'warehouses',
+          matchViews: ['warehouses', 'movements', 'inventory', 'warehouse_management'],
+          label: 'Stock & Catalogue',
+          subLabel: 'Pièces, prix, mouvements & dépôts',
+          icon: Layers,
+          count: articles.length > 0 ? articles.length : undefined,
+          countTone: 'slate',
+        },
         ...(currentPermissions.canManageCustomers
           ? [
               {
                 id: 'mod_customers',
                 defaultView: 'customers',
-                matchViews: ['customers', 'customer_loyalty'],
-                label: 'Clients & Fidélité',
-                subLabel: 'Comptes, créances & relances',
+                matchViews: ['customers'],
+                label: 'Clients',
+                subLabel: 'Comptes & créances',
                 icon: Users,
                 count: customersWithDebtCount > 0 ? customersWithDebtCount : undefined,
                 countTone: 'amber' as const,
@@ -151,32 +139,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ],
     },
     {
-      title: 'Catalogue & Logistique',
+      title: 'Gestion',
       items: [
-        {
-          id: 'mod_catalog',
-          defaultView: 'catalog',
-          matchViews: ['catalog'],
-          label: 'Catalogue',
-          subLabel: 'Références, fiches & import',
-          icon: Boxes,
-          count: articles.length > 0 ? articles.length : undefined,
-          countTone: 'slate',
-        },
-        {
-          id: 'mod_logistics',
-          defaultView: 'warehouses',
-          matchViews: [
-            'warehouses',
-            'boutique_replenishment',
-            'movements',
-            'inventory',
-            'warehouse_management',
-          ],
-          label: 'Stock & Dépôts',
-          subLabel: 'Stock, prix, import & mouvements',
-          icon: Layers,
-        },
         ...(currentPermissions.canManagePurchases
           ? [
               {
@@ -191,34 +155,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
               },
             ]
           : []),
-      ],
-    },
-    {
-      title: 'Administration',
-      items: [
-        ...(currentPermissions.canManageDatabase
+        ...(currentPermissions.canViewReports
           ? [
               {
-                id: 'mod_database',
-                defaultView: 'database',
-                matchViews: ['database', 'architecture'],
-                label: 'Bases de Données',
-                subLabel: 'Tables, Cloud, sauvegardes & purge',
-                icon: Database,
+                id: 'mod_analytics',
+                defaultView: 'sales_reports',
+                matchViews: ['sales_reports', 'reports'],
+                label: 'Rapports & Alertes',
+                subLabel: 'Finances & ruptures stock',
+                icon: TrendingUp,
+                count: alertCount > 0 ? alertCount : undefined,
+                countTone: 'rose' as const,
               },
             ]
           : []),
         ...(currentPermissions.canManageUsers ||
+        currentPermissions.canManageDatabase ||
         currentUser.role === 'ADMIN' ||
         currentUser.role === 'RESPONSABLE'
           ? [
               {
-                id: 'mod_security',
+                id: 'mod_settings',
                 defaultView: 'auth_management',
                 matchViews: ['auth_management'],
-                label: 'Entreprise & Accès',
-                subLabel: 'Société, utilisateurs & droits',
-                icon: ShieldCheck,
+                label: 'Paramètres',
+                subLabel: 'Société, accès & sauvegarde',
+                icon: Settings,
               },
             ]
           : []),
@@ -371,11 +333,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {!isCollapsed && (
               <button
                 type="button"
-                onClick={() => handleNavClick('database')}
+                onClick={() => handleNavClick('warehouses')}
                 className="font-mono tabular-nums truncate hover:text-[#111111] transition-colors cursor-pointer text-left font-bold text-[11px] border-0! bg-transparent! p-0!"
-                title="Ouvrir le module Bases de Données"
+                title="Ouvrir Stock & Catalogue"
               >
-                {articles.length} RÉF. EN BASE
+                {articles.length} RÉF. EN STOCK
               </button>
             )}
             <div className="flex items-center gap-1.5">

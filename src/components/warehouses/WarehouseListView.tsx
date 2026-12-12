@@ -98,6 +98,7 @@ interface WarehouseListViewProps {
   onNavigateToStock?: () => void;
   onOpenPurchaseOrder?: (articleId?: string, brand?: string) => void;
   onNavigateToPurchaseOrder?: (orderId: string) => void;
+  openCreateArticleTrigger?: number;
   openImportTrigger?: number;
   exportStockTrigger?: number;
 }
@@ -110,6 +111,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
   onNavigateToStock,
   onOpenPurchaseOrder,
   onNavigateToPurchaseOrder,
+  openCreateArticleTrigger = 0,
   openImportTrigger = 0,
   exportStockTrigger = 0,
 }) => {
@@ -129,6 +131,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     createWarehouse,
     updateWarehouse,
     deleteWarehouse,
+    createArticle,
     updateArticle,
     deleteArticle,
     removeZeroStockBrand,
@@ -147,6 +150,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
   const [editingWarehouse, setEditingWarehouse] = useState<Warehouse | null>(null);
   const [selectedArticleDetail, setSelectedArticleDetail] = useState<Article | null>(null);
   const [editingArticleFromStock, setEditingArticleFromStock] = useState<Article | null>(null);
+  const [isCreatingArticle, setIsCreatingArticle] = useState(false);
   const [quickEditTarget, setQuickEditTarget] = useState<{
     article: Article;
     brand?: string;
@@ -1173,6 +1177,13 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     });
     exportToCSV('consultation_stock_equipstock', headers, rows);
   };
+
+  useEffect(() => {
+    if (openCreateArticleTrigger > 0) {
+      setEditingArticleFromStock(null);
+      setIsCreatingArticle(true);
+    }
+  }, [openCreateArticleTrigger]);
 
   useEffect(() => {
     if (openImportTrigger > 0) {
@@ -3116,10 +3127,13 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
       />
 
       <ArticleFormModal
-        isOpen={!!editingArticleFromStock}
+        isOpen={isCreatingArticle || !!editingArticleFromStock}
         articleToEdit={editingArticleFromStock}
         catalogOnlyMode={true}
-        onClose={() => setEditingArticleFromStock(null)}
+        onClose={() => {
+          setIsCreatingArticle(false);
+          setEditingArticleFromStock(null);
+        }}
         onSubmit={(payload) => {
           if (editingArticleFromStock) {
             const res = updateArticle(editingArticleFromStock.id, payload);
@@ -3130,7 +3144,17 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
               type: 'success',
               message: `La fiche produit "${payload.mainReference}" a été mise à jour.`,
             });
+          } else {
+            const res = createArticle(payload);
+            if (!res.success) {
+              return res;
+            }
+            setDeleteFeedback({
+              type: 'success',
+              message: `La nouvelle pièce "${payload.mainReference}" a été créée dans Stock & Catalogue.`,
+            });
           }
+          setIsCreatingArticle(false);
           setEditingArticleFromStock(null);
           return { success: true };
         }}

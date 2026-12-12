@@ -63,22 +63,35 @@ export function stripWarehousePrefix(
     });
   }
 
+  const isLegacyGenericWarehousePrefix = (p: string): boolean => {
+    const low = p.toLowerCase().trim();
+    return (
+      low === 'magasin' ||
+      low === 'magasin principal' ||
+      low === 'boutique' ||
+      low.startsWith('dépôt') ||
+      low.startsWith('depot') ||
+      low.startsWith('entrepôt') ||
+      low.startsWith('entrepot') ||
+      low.startsWith('magasin ')
+    );
+  };
+
   const pureSegments: string[] = [];
   for (const seg of segments) {
     const { prefix, innerLoc } = parseLocationSegment(seg);
     if (isEmptyLocationValue(innerLoc)) continue;
-    if (
-      prefix &&
-      (knownNames.size === 0 ||
-        knownNames.has(prefix.toLowerCase()) ||
-        currentWarehouseName?.toLowerCase().trim() === prefix.toLowerCase())
-    ) {
-      if (!pureSegments.includes(innerLoc)) pureSegments.push(innerLoc);
-    } else if (prefix) {
-      // Even if prefix wasn't in knownNames, strip it when editing a single warehouse shelf
+    const isKnownWhPrefix =
+      Boolean(prefix) &&
+      (knownNames.has(prefix!.toLowerCase()) ||
+        (currentWarehouseName?.toLowerCase().trim() === prefix!.toLowerCase()) ||
+        isLegacyGenericWarehousePrefix(prefix!));
+
+    if (isKnownWhPrefix) {
       if (!pureSegments.includes(innerLoc)) pureSegments.push(innerLoc);
     } else {
-      if (!pureSegments.includes(innerLoc)) pureSegments.push(innerLoc);
+      // Preserve raw shelf codes cleanly (including user-typed colons like "Zone A : Bas")
+      if (!pureSegments.includes(seg)) pureSegments.push(seg);
     }
   }
 
@@ -151,6 +164,17 @@ export function isPlaceholderBrand(val: string | undefined | null): boolean {
 export function cleanBrandName(val: string | undefined | null): string {
   if (isPlaceholderBrand(val)) return '';
   return String(val).trim();
+}
+
+/**
+ * Safe non-empty map key for Firestore objects (`brandBreakdown`, `brandLocations`, `brandInvoices`).
+ * Firestore strictly forbids empty-string field names (`""`).
+ * Because `cleanBrandName('Sans marque')` returns `''`, all brand matching stays 100% consistent.
+ */
+export const UNBRANDED_MAP_KEY = 'Sans marque';
+
+export function toBrandMapKey(val: string | undefined | null): string {
+  return cleanBrandName(val) || UNBRANDED_MAP_KEY;
 }
 
 /**
@@ -486,17 +510,19 @@ export function getSingleWarehouseBrandLocation(
   allArticleStocks?: WarehouseStock[]
 ): string {
   const normBrand = brandName.toLowerCase().trim();
+  const cleanTargetBrand = cleanBrandName(brandName).toLowerCase();
   const whObj = warehouses?.find((w) => w.id === warehouseId);
   const whName =
     whObj?.name?.trim() ||
     (warehouseId === 'mag_principal' ? 'Magasin' : warehouseId || 'Magasin');
   const normWhName = whName.toLowerCase();
+  const normWhCode = whObj?.code?.toLowerCase().trim() || '';
 
-  // Checks if a location prefix explicitly names a DIFFERENT warehouse
+  // Checks if a legacy location prefix explicitly names a DIFFERENT warehouse
   const isPrefixFromOtherWarehouse = (prefix: string | null): boolean => {
     if (!prefix) return false;
     const normP = prefix.toLowerCase().trim();
-    if (normP === normWhName || (whObj?.code && normP === whObj.code.toLowerCase().trim())) {
+    if (normP === normWhName || (normWhCode && normP === normWhCode)) {
       return false;
     }
     if (warehouses && warehouses.length > 0) {
@@ -507,17 +533,17 @@ export function getSingleWarehouseBrandLocation(
       );
       if (matchesOther) return true;
     }
-    if (
-      article.warehouseLocation &&
-      article.warehouseLocation.toLowerCase().trim() === normP &&
-      normP !== normWhName
-    ) {
-      return true;
-    }
     return false;
   };
 
-  // Helper to extract valid segments belonging to THIS warehouse
+  // Checks if a prefix explicitly names THIS warehouse (legacy stored format "Magasin : R1-A2")
+  const isPrefixForThisWarehouse = (prefix: string | null): boolean => {
+    if (!prefix) return false;
+    const normP = prefix.toLowerCase().trim();
+    return normP === normWhName || (Boolean(normWhCode) && normP === normWhCode);
+  };
+
+  // Helper to extract valid segments belonging to THIS warehouse (supports both new pure raw codes and legacy prefixed data)
   const extractValidShelfForThisWh = (rawVal: string | undefined | null): string | null => {
     if (isEmptyLocationValue(rawVal)) return null;
     const segments = String(rawVal)
@@ -528,10 +554,11 @@ export function getSingleWarehouseBrandLocation(
     const validShelves: string[] = [];
     for (const seg of segments) {
       const { prefix, innerLoc } = parseLocationSegment(seg);
-      if (isEmptyLocationValue(innerLoc)) continue;
       if (isPrefixFromOtherWarehouse(prefix)) continue;
-      if (!validShelves.includes(innerLoc)) {
-        validShelves.push(innerLoc);
+      const shelfCode = isPrefixForThisWarehouse(prefix) ? innerLoc : seg;
+      if (isEmptyLocationValue(shelfCode)) continue;
+      if (!validShelves.includes(shelfCode)) {
+        validShelves.push(shelfCode);
       }
     }
     if (validShelves.length === 0) return null;
@@ -540,7 +567,6 @@ export function getSingleWarehouseBrandLocation(
 
   // 0. Check structured locationSlots first (multi-location / packaging aware)
   if (st?.locationSlots && st.locationSlots.length > 0) {
-    const cleanTargetBrand = cleanBrandName(brandName).toLowerCase();
     const matchedSlots = st.locationSlots.filter(
       (slot) => cleanBrandName(slot.brand).toLowerCase() === cleanTargetBrand
     );
@@ -561,10 +587,12 @@ export function getSingleWarehouseBrandLocation(
     }
   }
 
-  // 1. Check warehouse-specific brandLocations[brand]
+  // 1. Check warehouse-specific brandLocations[brand] (supports both legacy keys and 'Sans marque')
   if (st?.brandLocations) {
     const matchKey = Object.keys(st.brandLocations).find(
-      (k) => k.toLowerCase().trim() === normBrand
+      (k) =>
+        cleanBrandName(k).toLowerCase() === cleanTargetBrand ||
+        k.toLowerCase().trim() === normBrand
     );
     if (matchKey) {
       const resolved = extractValidShelfForThisWh(st.brandLocations[matchKey]);
@@ -572,46 +600,18 @@ export function getSingleWarehouseBrandLocation(
     }
   }
 
-  // 2. Check warehouse-specific shelfLocation
+  // 2. Check warehouse-specific shelfLocation (single source of truth for this warehouse — identical shelf codes across different warehouses are 100% valid)
   if (st?.shelfLocation && !isEmptyLocationValue(st.shelfLocation)) {
-    const hasOwnBrandLocations =
-      st.brandLocations && Object.keys(st.brandLocations).length > 0;
-    const pureStShelf = stripWarehousePrefix(st.shelfLocation, warehouses, whName);
-
-    // Detect if st.shelfLocation was accidentally copied from another warehouse by legacy transfer delta
-    const isPollutedFromOtherWh =
-      !hasOwnBrandLocations &&
-      allArticleStocks &&
-      allArticleStocks.some((other) => {
-        if (other.warehouseId === warehouseId) return false;
-        const otherHasBrandLocs =
-          other.brandLocations && Object.keys(other.brandLocations).length > 0;
-        if (!otherHasBrandLocs) return false;
-        const otherPureShelves = [
-          other.shelfLocation
-            ? stripWarehousePrefix(other.shelfLocation, warehouses)
-            : '',
-          ...Object.values(other.brandLocations || {}).map((v) =>
-            stripWarehousePrefix(v, warehouses)
-          ),
-        ].filter(Boolean);
-        return (
-          pureStShelf.length > 0 &&
-          otherPureShelves.some(
-            (os) => os.toLowerCase().trim() === pureStShelf.toLowerCase().trim()
-          )
-        );
-      });
-
-    if (!isPollutedFromOtherWh) {
-      const resolved = extractValidShelfForThisWh(st.shelfLocation);
-      if (resolved) return resolved;
-    }
+    const resolved = extractValidShelfForThisWh(st.shelfLocation);
+    if (resolved) return resolved;
   }
 
-  // 3. Check brandOffer.locations / brandOffer.location / article.defaultLocation ONLY for segments explicitly prefixed with THIS warehouse's name
+  // 3. Read-only legacy fallback (ONLY for older records that have zero location data on WarehouseStock):
+  //    Accept segments explicitly prefixed with THIS warehouse's name/code.
   const offers = getArticleBrandOffers(article);
-  const matchingOffer = offers.find((o) => o.brand.toLowerCase().trim() === normBrand);
+  const matchingOffer = offers.find(
+    (o) => cleanBrandName(o.brand).toLowerCase() === cleanTargetBrand
+  );
   const candidateGlobalStrings: string[] = [];
   if (matchingOffer?.locations) candidateGlobalStrings.push(...matchingOffer.locations);
   if (matchingOffer?.location) candidateGlobalStrings.push(matchingOffer.location);
@@ -628,11 +628,7 @@ export function getSingleWarehouseBrandLocation(
     for (const seg of segments) {
       const { prefix, innerLoc } = parseLocationSegment(seg);
       if (isEmptyLocationValue(innerLoc)) continue;
-      if (
-        prefix &&
-        (prefix.toLowerCase().trim() === normWhName ||
-          (whObj?.code && prefix.toLowerCase().trim() === whObj.code.toLowerCase().trim()))
-      ) {
+      if (isPrefixForThisWarehouse(prefix)) {
         const formatted = `${whName} : ${innerLoc}`;
         if (!explicitlyMatchedShelves.includes(formatted)) {
           explicitlyMatchedShelves.push(formatted);
@@ -644,7 +640,8 @@ export function getSingleWarehouseBrandLocation(
     return explicitlyMatchedShelves.join(' • ');
   }
 
-  // 4. Legacy unprefixed fallback: ONLY if this warehouse is the sole warehouse holding stock (and was not explicitly initialized to 'Non renseigné')
+  // 4. Legacy unprefixed fallback: ONLY if this warehouse record has no explicit 'Non renseigné'
+  //    AND is the sole warehouse holding stock or the original default warehouse.
   const stocksWithPositiveQty = (allArticleStocks || []).filter(
     (s) => (Number(s.quantity) || 0) > 0
   );
@@ -768,9 +765,11 @@ export function getBrandLocation(
     return locList.join(' • ');
   }
 
-  const normBrand = brandName.toLowerCase().trim();
+  const cleanTargetBrand = cleanBrandName(brandName).toLowerCase();
   const offers = getArticleBrandOffers(article);
-  const matchingOffer = offers.find((o) => o.brand.toLowerCase().trim() === normBrand);
+  const matchingOffer = offers.find(
+    (o) => cleanBrandName(o.brand).toLowerCase() === cleanTargetBrand
+  );
   const fallbackWhName = resolveWarehouseName(articleStocks[0]?.warehouseId);
 
   if (matchingOffer?.location && !isEmptyLocationValue(matchingOffer.location)) {
@@ -793,8 +792,11 @@ export function getBrandInvoiceNumber(
   selectedWarehouseId?: string | null
 ): string {
   const normBrand = brandName.toLowerCase().trim();
+  const cleanTargetBrand = cleanBrandName(brandName).toLowerCase();
   const offers = getArticleBrandOffers(article);
-  const matchingOffer = offers.find((o) => o.brand.toLowerCase().trim() === normBrand);
+  const matchingOffer = offers.find(
+    (o) => cleanBrandName(o.brand).toLowerCase() === cleanTargetBrand
+  );
 
   const invSet = new Set<string>();
 
@@ -820,7 +822,9 @@ export function getBrandInvoiceNumber(
   for (const st of relevantStocks) {
     if (st.brandInvoices) {
       const matchKey = Object.keys(st.brandInvoices).find(
-        (k) => k.toLowerCase().trim() === normBrand
+        (k) =>
+          cleanBrandName(k).toLowerCase() === cleanTargetBrand ||
+          k.toLowerCase().trim() === normBrand
       );
       if (matchKey && st.brandInvoices[matchKey]?.trim()) {
         st.brandInvoices[matchKey]
@@ -1134,9 +1138,10 @@ export function reconcileWarehouseStockFromSlots(
 
   for (const { displayBrand, slots } of byBrand.values()) {
     if (slots.length > 1) hasAnyMultiSlotBrand = true;
+    const brandMapKey = toBrandMapKey(displayBrand);
     const brandQty = slots.reduce((sum, s) => sum + s.quantity, 0);
     totalQuantity += brandQty;
-    brandBreakdown[displayBrand] = brandQty;
+    brandBreakdown[brandMapKey] = (brandBreakdown[brandMapKey] || 0) + brandQty;
 
     const brandLocLabels: string[] = [];
     const brandInvSet = new Set<string>();
@@ -1145,11 +1150,11 @@ export function reconcileWarehouseStockFromSlots(
       if (s.packaging) hasAnyPackaging = true;
       const label = formatSlotDisplayLabel(s);
       if (label && label !== 'Non renseigné') {
-        const prefixed = `${whName} : ${label}`;
-        if (!brandLocLabels.includes(prefixed)) brandLocLabels.push(prefixed);
-        if (!allFormattedLocs.includes(prefixed)) allFormattedLocs.push(prefixed);
-        if (s.quantity > 0 && !allPositiveFormattedLocs.includes(prefixed)) {
-          allPositiveFormattedLocs.push(prefixed);
+        // Store pure raw location labels in WarehouseStock (warehouse name is added only at display time)
+        if (!brandLocLabels.includes(label)) brandLocLabels.push(label);
+        if (!allFormattedLocs.includes(label)) allFormattedLocs.push(label);
+        if (s.quantity > 0 && !allPositiveFormattedLocs.includes(label)) {
+          allPositiveFormattedLocs.push(label);
         }
       }
       if (s.invoiceNumber) {
@@ -1157,11 +1162,11 @@ export function reconcileWarehouseStockFromSlots(
       }
     }
 
-    brandLocations[displayBrand] =
+    brandLocations[brandMapKey] =
       brandLocLabels.length > 0 ? brandLocLabels.join(' • ') : 'Non renseigné';
 
     if (brandInvSet.size > 0) {
-      brandInvoices[displayBrand] = Array.from(brandInvSet).join(', ');
+      brandInvoices[brandMapKey] = Array.from(brandInvSet).join(', ');
     }
   }
 
