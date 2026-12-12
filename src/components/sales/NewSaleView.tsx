@@ -68,6 +68,7 @@ import { ArticleDetailModal } from '../catalog/ArticleDetailModal';
 import { ArticleFormModal } from '../catalog/ArticleFormModal';
 import { QuickStockEditModal } from '../catalog/QuickStockEditModal';
 import { NumericInput } from '../common/NumericInput';
+import { VoiceSearchButton } from '../common/VoiceSearchButton';
 import { OrderStatusBadge } from '../common/OrderStatusBadge';
 
 function getCompatibleMachinesDisplay(art: Article): string[] {
@@ -177,6 +178,7 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
     currentPermissions,
     showProductImages,
     isStockFrozen,
+    toggleStockFreeze,
     pendingSales: savedDrafts,
     addPendingSale,
     deletePendingSale,
@@ -2259,9 +2261,9 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                 </div>
               </div>
 
-              {/* Listes en attente */}
-              {savedDrafts.length > 0 && (
-                <div className="flex items-center gap-2.5">
+              {/* Outils discrets (Listes en attente & Gel de stock) */}
+              <div className="flex items-center gap-2.5">
+                {savedDrafts.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setIsSavedDraftsModalOpen(true)}
@@ -2270,8 +2272,22 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                     <FolderOpen className="w-3.5 h-3.5 text-[#111111]" />
                     <span>En attente ({savedDrafts.length})</span>
                   </button>
-                </div>
-              )}
+                )}
+
+                <button
+                  type="button"
+                  onClick={toggleStockFreeze}
+                  className={`px-3.5 py-2 border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    isStockFrozen
+                      ? 'bg-[#FFCD11] text-[#111111] border-[#FFCD11] font-bold'
+                      : 'bg-white text-[#111111] border-[#E0E0E0] hover:border-[#111111]'
+                  }`}
+                  title="Mode Gel de Stock : enregistrer une vente sans déduire le stock physique"
+                >
+                  <Snowflake className="w-3.5 h-3.5" />
+                  <span>Gel stock : {isStockFrozen ? 'OUI' : 'Non'}</span>
+                </button>
+              </div>
             </div>
 
             {/* Corps du bloc de recherche */}
@@ -2304,6 +2320,13 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                       <X className="w-4 h-4 sm:w-5 sm:h-5" />
                     </button>
                   )}
+                  <VoiceSearchButton
+                    size="md"
+                    onTranscript={(text) => {
+                      setSearchQuery(text);
+                      heroSearchInputRef.current?.focus();
+                    }}
+                  />
                   <span
                     className="hidden sm:inline-flex px-2.5 py-1 bg-[#F4F4F4] text-[#111111] text-[10px] font-mono font-bold items-center gap-1 border border-[#E0E0E0]"
                     title="Appuyez sur Entrée pour ajouter directement le 1er résultat"
@@ -3133,6 +3156,14 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                       <X className="w-4 h-4" />
                     </button>
                   )}
+                  <VoiceSearchButton
+                    size="sm"
+                    onTranscript={(text) => {
+                      setSearchQuery(text);
+                      setIsStep2SearchOpen(true);
+                      step2SearchInputRef.current?.focus();
+                    }}
+                  />
                 </div>
 
                 {/* Menu déroulant instantané des résultats */}

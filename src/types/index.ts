@@ -238,8 +238,8 @@ export interface StockMovement {
   unitPrice?: number; // Prix unitaire FCFA appliqué
   totalPrice?: number; // Total FCFA
   stockBefore?: number; // Stock avant opération (magasin concerné)
-  stockAfter?: number; // Stock après opération (magasin concerné)
-  stockScope?: 'WAREHOUSE' | 'GLOBAL'; // Périmètre du solde stockBefore/stockAfter (par défaut WAREHOUSE)
+  stockAfter?: number; // Stock après opération
+  stockScope?: 'WAREHOUSE' | 'GLOBAL'; // Portée explicite de stockBefore/stockAfter (évite toute confusion dépôt vs total global)
   brand?: string; // Marque concernée par le mouvement
   packaging?: string; // Conditionnement concerné (Sachet, Paquet...)
   locationLabel?: string; // Libellé lisible de l'emplacement / conditionnement

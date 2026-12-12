@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { StockProvider, useStock } from './context/StockContext';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
@@ -12,12 +12,12 @@ import { DashboardView } from './components/dashboard/DashboardView';
 import { ArticleCatalogView } from './components/catalog/ArticleCatalogView';
 import { ImportCatalogView } from './components/catalog/ImportCatalogView';
 import { WarehouseListView } from './components/warehouses/WarehouseListView';
+import { BoutiqueReplenishmentView } from './components/warehouses/BoutiqueReplenishmentView';
 import { MovementHistoryView } from './components/movements/MovementHistoryView';
 import { InventoryListView } from './components/inventory/InventoryListView';
 import { AlertsAndReportsView } from './components/reports/AlertsAndReportsView';
 import { AuthManagementView } from './components/auth/AuthManagementView';
 import { DatabaseArchitectureView } from './components/architecture/DatabaseArchitectureView';
-import { SystemTestSuiteView } from './components/testing/SystemTestSuiteView';
 import { LoginView } from './components/auth/LoginView';
 import { NewSaleView } from './components/sales/NewSaleView';
 import { SalesHistoryView } from './components/sales/SalesHistoryView';
@@ -25,7 +25,12 @@ import { QuoteListView } from './components/quotes/QuoteListView';
 import { PurchaseOrderListView } from './components/orders/PurchaseOrderListView';
 import { CashRegisterView } from './components/cash/CashRegisterView';
 import { CustomerListView } from './components/customers/CustomerListView';
+import { CustomerLoyaltyView } from './components/customers/CustomerLoyaltyView';
 import { SalesAndCashReportsView } from './components/reports/SalesAndCashReportsView';
+import {
+  computeAllCustomersLoyalty,
+  getStaleQuotesToFollowUp,
+} from './utils/customerLoyalty';
 import { StockInModal } from './components/movements/StockInModal';
 import { StockOutModal } from './components/movements/StockOutModal';
 import { StockTransferModal, TransferPrefillPayload } from './components/movements/StockTransferModal';
@@ -44,11 +49,13 @@ import {
   Building2,
   TrendingUp,
   AlertOctagon,
-  Download,
-  X,
-  Plus,
+  ShoppingCart,
   Database,
-  FlaskConical,
+  Download,
+  Store,
+  X,
+  Users,
+  Award,
 } from 'lucide-react';
 
 interface ModuleSubTab {
@@ -64,12 +71,19 @@ function AppContent() {
     isAuthenticated,
     isCheckingSession,
     articles,
+    customers,
+    sales,
+    payments,
     quotes,
     cashSessions,
     warehouses,
     getAlerts,
     getTotalStockForArticle,
+    getStockForArticleAndWarehouse,
+    boutiqueWarehouseId,
+    getBoutiqueMinThreshold,
     companyInfo,
+    loyaltyPolicy,
     currentPermissions,
     stockSyncError,
     dismissStockSyncError,
@@ -120,7 +134,6 @@ function AppContent() {
   const [isWiping, setIsWiping] = useState(false);
   const [stockImportTrigger, setStockImportTrigger] = useState(0);
   const [stockExportTrigger, setStockExportTrigger] = useState(0);
-  const [stockCreateArticleTrigger, setStockCreateArticleTrigger] = useState(0);
 
   // Notifications
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -321,6 +334,17 @@ function AppContent() {
     isSidebarMobileOpen,
   ]);
 
+  const loyaltyAlertsCount = useMemo(() => {
+    if (!isAuthenticated || showAuthGate || !loyaltyPolicy?.enabled) return 0;
+    const map = computeAllCustomersLoyalty(customers, sales, payments, loyaltyPolicy);
+    let count = 0;
+    map.forEach((m) => {
+      if (m.isInactiveAlert || m.isOverCreditLimit) count += 1;
+    });
+    count += getStaleQuotesToFollowUp(quotes, loyaltyPolicy).length;
+    return count;
+  }, [isAuthenticated, showAuthGate, customers, sales, payments, quotes, loyaltyPolicy]);
+
   // Attendre la vérification rapide de la session mémorisée (IndexedDB) avant d'afficher la page de connexion
   if (isCheckingSession && !isAuthenticated) {
     return (
@@ -351,9 +375,36 @@ function AppContent() {
   const pendingQuotesCount = (quotes || []).filter(
     (q) => q.status === 'DRAFT' || q.status === 'SENT' || q.status === 'ACCEPTED'
   ).length;
+  const boutiqueReplenishmentCount = boutiqueWarehouseId
+    ? articles.filter((art) => {
+        if (art.status !== 'active') return false;
+        const norm = getBoutiqueMinThreshold(art, boutiqueWarehouseId);
+        if (norm <= 0) return false;
+        const currentQty = getStockForArticleAndWarehouse(art.id, boutiqueWarehouseId);
+        return currentQty < norm;
+      }).length
+    : 0;
 
   // Determine if the active view belongs to a multi-tab module hub
   const getModuleSubTabs = (): { tabs: ModuleSubTab[]; rightAction?: React.ReactNode } | null => {
+    if (['customers', 'customer_loyalty'].includes(activeView)) {
+      return {
+        tabs: [
+          {
+            id: 'customers',
+            label: 'Répertoire & Créances',
+            icon: Users,
+            count: customers.length > 0 ? customers.length : undefined,
+          },
+          {
+            id: 'customer_loyalty',
+            label: 'Politique & Fidélisation',
+            icon: Award,
+            count: loyaltyAlertsCount > 0 ? loyaltyAlertsCount : undefined,
+          },
+        ],
+      };
+    }
     if (['sales_history', 'quotes', 'cash_register'].includes(activeView)) {
       return {
         tabs: [
@@ -375,21 +426,32 @@ function AppContent() {
     }
 
     if (
-      ['warehouses', 'movements', 'inventory', 'warehouse_management'].includes(activeView)
+      [
+        'warehouses',
+        'boutique_replenishment',
+        'movements',
+        'inventory',
+        'warehouse_management',
+      ].includes(activeView)
     ) {
       return {
         tabs: [
           {
             id: 'warehouses',
-            label: 'Pièces & Stock',
+            label: 'Stock des pièces',
             icon: Boxes,
-            count: articles.length > 0 ? articles.length : undefined,
           },
-          { id: 'movements', label: 'Mouvements', icon: History },
-          { id: 'inventory', label: 'Inventaire', icon: ClipboardCheck },
+          {
+            id: 'boutique_replenishment',
+            label: 'Réappro. Boutique',
+            icon: Store,
+            count: boutiqueReplenishmentCount > 0 ? boutiqueReplenishmentCount : undefined,
+          },
+          { id: 'movements', label: 'Historique entrées/sorties', icon: History },
+          { id: 'inventory', label: 'Inventaire physique', icon: ClipboardCheck },
           {
             id: 'warehouse_management',
-            label: 'Magasins',
+            label: 'Mes Magasins',
             icon: Building2,
             count: warehouses.length,
           },
@@ -397,60 +459,25 @@ function AppContent() {
         rightAction:
           activeView === 'warehouses' ? (
             <div className="flex flex-wrap items-center gap-2">
-              {currentPermissions.canManageCatalog && (
-                <button
-                  type="button"
-                  onClick={() => setStockCreateArticleTrigger((n) => n + 1)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold uppercase tracking-[0.04em] text-[#111111] bg-[#FFCD11] hover:bg-[#E5B700] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5 text-[#111111]" />
-                  <span>Nouvelle pièce</span>
-                </button>
-              )}
-
-              {currentPermissions.canManageCatalog && (
-                <button
-                  type="button"
-                  onClick={() => setStockImportTrigger((n) => n + 1)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#111111] bg-white hover:border-[#FFCD11] hover:bg-[#FFF9DF] border border-[#E0E0E0] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#7A5C00]" />
-                  <span>Importer Excel</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setStockImportTrigger((n) => n + 1)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111111] bg-white hover:border-[#FFCD11] hover:bg-[#FFF9DF] border border-[#E0E0E0] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#7A5C00]" />
+                <span>Importer Stock (Excel / CSV)</span>
+              </button>
 
               <button
                 type="button"
                 onClick={() => setStockExportTrigger((n) => n + 1)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#111111] bg-white hover:border-[#111111] border border-[#E0E0E0] transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold uppercase tracking-[0.04em] text-[#111111] bg-[#FFCD11] hover:bg-[#E5B700] transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 text-[#111111]" />
-                <span>Exporter</span>
+                <span>Exporter Stock</span>
               </button>
             </div>
           ) : undefined,
-      };
-    }
-
-    if (['catalog', 'import_catalog'].includes(activeView)) {
-      return {
-        tabs: [
-          {
-            id: 'catalog',
-            label: 'Catalogue Pièces',
-            icon: Boxes,
-            count: articles.length > 0 ? articles.length : undefined,
-          },
-          ...(currentPermissions.canManageCatalog
-            ? [
-                {
-                  id: 'import_catalog',
-                  label: 'Import Excel / CSV',
-                  icon: FileSpreadsheet,
-                },
-              ]
-            : []),
-        ],
       };
     }
 
@@ -464,15 +491,6 @@ function AppContent() {
             icon: AlertOctagon,
             count: alertsCount > 0 ? alertsCount : undefined,
           },
-        ],
-      };
-    }
-
-    if (['database_architecture', 'system_tests'].includes(activeView)) {
-      return {
-        tabs: [
-          { id: 'database_architecture', label: 'Bases & Synchronisation', icon: Database },
-          { id: 'system_tests', label: 'Tests Système', icon: FlaskConical },
         ],
       };
     }
@@ -625,8 +643,15 @@ function AppContent() {
             )}
             {activeView === 'cash_register' && <CashRegisterView />}
             {activeView === 'customers' && <CustomerListView />}
+            {activeView === 'customer_loyalty' && (
+              <CustomerLoyaltyView
+                onNavigateToCustomers={() => setActiveView('customers')}
+                onNavigateToQuotes={() => setActiveView('quotes')}
+                onNotify={(type, title, msg) => addToast(type, title, msg)}
+              />
+            )}
 
-            {/* Catalogue & Logistique */}
+            {/* Catalogue, Stocks & Logistique */}
             {activeView === 'catalog' && (
               <ArticleCatalogView
                 onOpenStockIn={(artId) => handleOpenStockIn(artId)}
@@ -653,7 +678,6 @@ function AppContent() {
                 onNavigateToWarehouses={() => setActiveView('warehouse_management')}
                 onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
                 onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
-                openCreateArticleTrigger={stockCreateArticleTrigger}
                 openImportTrigger={stockImportTrigger}
                 exportStockTrigger={stockExportTrigger}
               />
@@ -667,6 +691,14 @@ function AppContent() {
                 onNavigateToStock={() => setActiveView('warehouses')}
                 onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
                 onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
+              />
+            )}
+            {activeView === 'boutique_replenishment' && (
+              <BoutiqueReplenishmentView
+                onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
+                onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
+                onSuccess={(title, msg) => addToast('success', title, msg)}
+                onError={(title, msg) => addToast('error', title, msg)}
               />
             )}
             {activeView === 'movements' && <MovementHistoryView />}
@@ -685,11 +717,10 @@ function AppContent() {
                 onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
               />
             )}
-            {activeView === 'database_architecture' && <DatabaseArchitectureView />}
-            {activeView === 'system_tests' && <SystemTestSuiteView />}
-            {activeView === 'auth_management' && (
-              <AuthManagementView onWipeData={() => setIsWipeConfirmOpen(true)} />
+            {(activeView === 'database' || activeView === 'architecture') && (
+              <DatabaseArchitectureView />
             )}
+            {activeView === 'auth_management' && <AuthManagementView />}
           </main>
         </div>
       </div>
