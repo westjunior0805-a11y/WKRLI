@@ -105,19 +105,23 @@ export const Header: React.FC<HeaderProps> = ({
       case 'new_sale':
         return 'Point de Vente';
       case 'sales_history':
-        return 'Ventes & Facturation';
+        return 'Ventes, Devis & Caisse';
       case 'quotes':
         return 'Devis Clients';
       case 'cash_register':
         return 'Caisse du jour';
       case 'customers':
-        return 'Clients & Créances';
+        return 'Clients & Fidélité';
       case 'sales_reports':
-        return 'Rapports Financiers';
+        return 'Rapports & Alertes';
       case 'purchase_orders':
         return 'Achats Fournisseurs';
+      case 'catalog':
+        return 'Catalogue';
+      case 'import_catalog':
+        return 'Import Catalogue';
       case 'warehouses':
-        return 'Stock & Catalogue';
+        return 'Stock & Dépôts';
       case 'warehouse_management':
         return 'Mes Magasins';
       case 'movements':
@@ -126,8 +130,12 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Inventaire';
       case 'reports':
         return 'Alertes de Stock';
+      case 'database_architecture':
+        return 'Bases de Données';
+      case 'system_tests':
+        return 'Tests Système';
       case 'auth_management':
-        return 'Paramètres';
+        return 'Entreprise & Accès';
       default:
         return 'Gestion de stock';
     }

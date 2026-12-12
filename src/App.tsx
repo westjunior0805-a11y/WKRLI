@@ -9,11 +9,15 @@ import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { DashboardView } from './components/dashboard/DashboardView';
+import { ArticleCatalogView } from './components/catalog/ArticleCatalogView';
+import { ImportCatalogView } from './components/catalog/ImportCatalogView';
 import { WarehouseListView } from './components/warehouses/WarehouseListView';
 import { MovementHistoryView } from './components/movements/MovementHistoryView';
 import { InventoryListView } from './components/inventory/InventoryListView';
 import { AlertsAndReportsView } from './components/reports/AlertsAndReportsView';
 import { AuthManagementView } from './components/auth/AuthManagementView';
+import { DatabaseArchitectureView } from './components/architecture/DatabaseArchitectureView';
+import { SystemTestSuiteView } from './components/testing/SystemTestSuiteView';
 import { LoginView } from './components/auth/LoginView';
 import { NewSaleView } from './components/sales/NewSaleView';
 import { SalesHistoryView } from './components/sales/SalesHistoryView';
@@ -43,6 +47,8 @@ import {
   Download,
   X,
   Plus,
+  Database,
+  FlaskConical,
 } from 'lucide-react';
 
 interface ModuleSubTab {
@@ -426,6 +432,28 @@ function AppContent() {
       };
     }
 
+    if (['catalog', 'import_catalog'].includes(activeView)) {
+      return {
+        tabs: [
+          {
+            id: 'catalog',
+            label: 'Catalogue Pièces',
+            icon: Boxes,
+            count: articles.length > 0 ? articles.length : undefined,
+          },
+          ...(currentPermissions.canManageCatalog
+            ? [
+                {
+                  id: 'import_catalog',
+                  label: 'Import Excel / CSV',
+                  icon: FileSpreadsheet,
+                },
+              ]
+            : []),
+        ],
+      };
+    }
+
     if (['sales_reports', 'reports'].includes(activeView)) {
       return {
         tabs: [
@@ -436,6 +464,15 @@ function AppContent() {
             icon: AlertOctagon,
             count: alertsCount > 0 ? alertsCount : undefined,
           },
+        ],
+      };
+    }
+
+    if (['database_architecture', 'system_tests'].includes(activeView)) {
+      return {
+        tabs: [
+          { id: 'database_architecture', label: 'Bases & Synchronisation', icon: Database },
+          { id: 'system_tests', label: 'Tests Système', icon: FlaskConical },
         ],
       };
     }
@@ -561,14 +598,8 @@ function AppContent() {
 
             {activeView === 'dashboard' && (
               <DashboardView
-                onNavigateToCatalog={() => {
-                  setActiveView('warehouses');
-                  setStockCreateArticleTrigger((n) => n + 1);
-                }}
-                onNavigateToImport={() => {
-                  setActiveView('warehouses');
-                  setStockImportTrigger((n) => n + 1);
-                }}
+                onNavigateToCatalog={() => setActiveView('catalog')}
+                onNavigateToImport={() => setActiveView('import_catalog')}
                 onNavigateToMovements={() => setActiveView('movements')}
                 onNavigateToReports={() => setActiveView('reports')}
                 onOpenStockIn={(artId) => handleOpenStockIn(artId)}
@@ -595,7 +626,18 @@ function AppContent() {
             {activeView === 'cash_register' && <CashRegisterView />}
             {activeView === 'customers' && <CustomerListView />}
 
-            {/* Stock & Catalogue (unifiés) & Achats */}
+            {/* Catalogue & Logistique */}
+            {activeView === 'catalog' && (
+              <ArticleCatalogView
+                onOpenStockIn={(artId) => handleOpenStockIn(artId)}
+                onOpenStockOut={(artId) => handleOpenStockOut(artId)}
+                onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
+                onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
+              />
+            )}
+            {activeView === 'import_catalog' && (
+              <ImportCatalogView onNavigateToCatalog={() => setActiveView('catalog')} />
+            )}
             {activeView === 'purchase_orders' && (
               <PurchaseOrderListView
                 focusedOrderId={focusedPurchaseOrderId}
@@ -634,7 +676,7 @@ function AppContent() {
               />
             )}
 
-            {/* Analyses & Paramètres */}
+            {/* Analyses & Administration */}
             {activeView === 'sales_reports' && <SalesAndCashReportsView />}
             {activeView === 'reports' && (
               <AlertsAndReportsView
@@ -643,6 +685,8 @@ function AppContent() {
                 onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
               />
             )}
+            {activeView === 'database_architecture' && <DatabaseArchitectureView />}
+            {activeView === 'system_tests' && <SystemTestSuiteView />}
             {activeView === 'auth_management' && (
               <AuthManagementView onWipeData={() => setIsWipeConfirmOpen(true)} />
             )}
