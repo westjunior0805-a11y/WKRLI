@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 
 import { useStock } from '../../context/StockContext';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 
 interface QuotePrintModalProps {
   quote: Quote | null;
@@ -32,6 +33,8 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
   const [showStamp, setShowStamp] = useState<boolean>(true);
 
   if (!quote) return null;
+
+  const quoteCompanyLabel = getCompanyDisplayName(companyInfo, 'quotesAndOrders', 'WKRLI');
 
   const handlePrint = () => {
     const targetId = printPaperSize === 'TICKET' ? 'printable-ticket-quote' : 'printable-a4-quote';
@@ -163,13 +166,13 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                           {companyInfo.logoUrl && (
                             <img
                               src={companyInfo.logoUrl}
-                              alt={companyInfo.name}
+                              alt={quoteCompanyLabel}
                               className="h-11 w-auto max-w-[120px] object-contain shrink-0"
                             />
                           )}
                           <div>
                             <h1 className="text-[22px] font-bold tracking-[-0.02em] text-[#111111] leading-tight">
-                              {companyInfo.name}
+                              {quoteCompanyLabel}
                             </h1>
                             {companyInfo.slogan && (
                               <p className="text-[12.5px] text-neutral-500 mt-0.5 leading-snug">
@@ -314,7 +317,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                       <div className="flex-1 text-[12.5px] text-neutral-600 space-y-2 max-w-sm">
                         <p className="leading-relaxed">
                           {quote.terms ||
-                            `Offre valable 30 jours, départ magasin ${companyInfo.name || 'WKRLI'}.`}
+                            `Offre valable 30 jours, départ magasin ${quoteCompanyLabel}.`}
                         </p>
                         {quote.notes && (
                           <p className="text-neutral-500 leading-relaxed">{quote.notes}</p>
@@ -360,13 +363,13 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                       </div>
                       <div className="sm:text-right flex flex-col sm:items-end">
                         <div className="font-medium text-neutral-700">
-                          Pour {companyInfo.name}
+                          Pour {quoteCompanyLabel}
                         </div>
                         {showStamp && companyInfo.stampUrl ? (
                           <div className="relative mt-2 flex flex-col sm:items-end">
                             <img
                               src={companyInfo.stampUrl}
-                              alt={`Cachet et signature ${companyInfo.name}`}
+                              alt={`Cachet et signature ${quoteCompanyLabel}`}
                               className="h-28 sm:h-32 w-auto object-contain mix-blend-multiply select-none pointer-events-none -mb-3"
                             />
                             <div className="border-b border-neutral-300 w-48" />
@@ -382,7 +385,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
                   <div className="mt-10 pt-4 border-t border-neutral-200 text-center text-[11px] text-neutral-500 space-y-1 leading-relaxed">
                     <p>
                       {[
-                        companyInfo.name,
+                        quoteCompanyLabel,
                         companyInfo.ninea ? `NINEA ${companyInfo.ninea}` : '',
                         companyInfo.rc ? `RC ${companyInfo.rc}` : '',
                         companyInfo.bankInfo || '',
@@ -406,7 +409,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({ quote, onClose
               className="mx-auto bg-white text-black border border-slate-300 shadow-sm p-5 max-w-[380px] w-full font-sans font-semibold text-[13px] leading-snug print:border-none print:shadow-none print:p-1"
             >
               <div className="text-center pb-3 border-b-2 border-dashed border-black">
-                <h2 className="font-black text-lg uppercase text-black">{companyInfo.name}</h2>
+                <h2 className="font-black text-lg uppercase text-black">{quoteCompanyLabel}</h2>
                 <p className="text-xs font-extrabold text-black">{quote.warehouseName}</p>
                 {companyInfo.phone && <p className="text-xs font-bold text-black">Tél : {companyInfo.phone}</p>}
                 <div className="mt-2 py-1 border-2 border-black text-black font-black text-xs uppercase tracking-wide">

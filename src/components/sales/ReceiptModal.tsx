@@ -23,6 +23,7 @@ import {
   Mail,
 } from 'lucide-react';
 import { useStock } from '../../context/StockContext';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 
 interface ReceiptModalProps {
   sale: Sale | null;
@@ -46,6 +47,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   );
 
   if (!sale) return null;
+
+  const invoiceCompanyLabel = getCompanyDisplayName(companyInfo, 'invoicesAndReceipts', 'WKRLI');
+  const ticketCompanyLabel = getCompanyDisplayName(
+    companyInfo,
+    format === 'BL' ? 'quotesAndOrders' : 'invoicesAndReceipts',
+    'WKRLI'
+  );
 
   const creditInfo = getEffectiveSaleCreditInfo(sale, saleCreditMap);
   const effective = getEffectiveSaleItems(sale);
@@ -240,13 +248,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                           {companyInfo.logoUrl && (
                             <img
                               src={companyInfo.logoUrl}
-                              alt={companyInfo.name}
+                              alt={invoiceCompanyLabel}
                               className="h-11 w-auto max-w-[120px] object-contain shrink-0"
                             />
                           )}
                           <div>
                             <h1 className="text-[22px] font-bold tracking-[-0.02em] text-[#111111] leading-tight">
-                              {companyInfo.name}
+                              {invoiceCompanyLabel}
                             </h1>
                             {companyInfo.slogan && (
                               <p className="text-[12.5px] text-neutral-500 mt-0.5 leading-snug">
@@ -546,13 +554,13 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       </div>
                       <div className="sm:text-right flex flex-col sm:items-end">
                         <div className="font-medium text-neutral-700">
-                          Cachet &amp; signature ({companyInfo.name})
+                          Cachet &amp; signature ({invoiceCompanyLabel})
                         </div>
                         {showStamp && companyInfo.stampUrl ? (
                           <div className="relative mt-2 flex flex-col sm:items-end">
                             <img
                               src={companyInfo.stampUrl}
-                              alt={`Cachet et signature ${companyInfo.name}`}
+                              alt={`Cachet et signature ${invoiceCompanyLabel}`}
                               className="h-28 sm:h-32 w-auto object-contain mix-blend-multiply select-none pointer-events-none -mb-3"
                             />
                             <div className="border-b border-neutral-300 w-48" />
@@ -568,7 +576,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   <div className="mt-10 pt-4 border-t border-neutral-200 text-center text-[11px] text-neutral-500 space-y-1 leading-relaxed">
                     <p>
                       {[
-                        companyInfo.name,
+                        invoiceCompanyLabel,
                         companyInfo.ninea ? `NINEA ${companyInfo.ninea}` : '',
                         companyInfo.rc ? `RC ${companyInfo.rc}` : '',
                         companyInfo.bankInfo || '',
@@ -597,12 +605,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <div className="text-center pb-3.5 border-b-2 border-dashed border-black">
                 <div className="flex items-center justify-center gap-2 mb-1">
                   {companyInfo.logoUrl ? (
-                    <img src={companyInfo.logoUrl} alt={companyInfo.name} className="w-8 h-8 object-contain" />
+                    <img src={companyInfo.logoUrl} alt={ticketCompanyLabel} className="w-8 h-8 object-contain" />
                   ) : (
                     <Truck className="w-5 h-5 text-black stroke-[2.4]" />
                   )}
                   <span className="font-black text-lg tracking-tight uppercase text-black">
-                    {companyInfo.name}
+                    {ticketCompanyLabel}
                   </span>
                 </div>
                 <p className="font-extrabold text-sm text-black">
@@ -791,7 +799,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     {showStamp && companyInfo.stampUrl ? (
                       <img
                         src={companyInfo.stampUrl}
-                        alt={`Cachet ${companyInfo.name}`}
+                        alt={`Cachet ${ticketCompanyLabel}`}
                         className="h-16 w-auto object-contain mix-blend-multiply self-center my-0.5"
                       />
                     ) : (
@@ -814,7 +822,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   * Justificatif commercial de délivrance de stock. Document interne non fiscal.
                 </p>
                 <p className="font-mono font-extrabold text-[11px] text-black pt-0.5">
-                  {companyInfo.name || 'WKRLI'} - {formatDateTime(new Date().toISOString())}
+                  {ticketCompanyLabel} - {formatDateTime(new Date().toISOString())}
                 </p>
               </div>
             </div>

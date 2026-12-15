@@ -11,6 +11,7 @@ import {
   UserRole,
   UserPermissions,
   CompanyInfo,
+  DEFAULT_COMPANY_BRAND_DISPLAY_ZONES,
   InventorySession,
   InventoryItemCount,
   StockAlert,
@@ -1175,12 +1176,20 @@ export const DEFAULT_COMPANY_INFO: CompanyInfo = {
   logoUrl: '',
   stampUrl: '/assets/company_stamp_sharp.jpg',
   currency: 'FCFA',
+  brandDisplayZones: { ...DEFAULT_COMPANY_BRAND_DISPLAY_ZONES },
 };
 
 const LEGACY_BLURRY_STAMP_URL = '/assets/aistudio/Image1_480a2e99.png';
 
 const normalizeCompanyInfo = (raw?: Partial<CompanyInfo> | null): CompanyInfo => {
-  const merged: CompanyInfo = { ...DEFAULT_COMPANY_INFO, ...(raw || {}) };
+  const merged: CompanyInfo = {
+    ...DEFAULT_COMPANY_INFO,
+    ...(raw || {}),
+    brandDisplayZones: {
+      ...DEFAULT_COMPANY_BRAND_DISPLAY_ZONES,
+      ...(raw?.brandDisplayZones || {}),
+    },
+  };
   if (raw?.stampUrl === undefined || raw?.stampUrl === LEGACY_BLURRY_STAMP_URL) {
     merged.stampUrl = DEFAULT_COMPANY_INFO.stampUrl;
   }

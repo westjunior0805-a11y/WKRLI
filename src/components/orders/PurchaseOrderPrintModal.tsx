@@ -5,6 +5,7 @@ import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter'
 import { Printer, X, Download, Building2, Calendar, FileText, CheckCircle2 } from 'lucide-react';
 
 import { useStock } from '../../context/StockContext';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 
 interface PurchaseOrderPrintModalProps {
   order: SupplierOrder | null;
@@ -20,6 +21,8 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
   const [showStamp, setShowStamp] = useState(true);
 
   if (!order) return null;
+
+  const poCompanyLabel = getCompanyDisplayName(companyInfo, 'quotesAndOrders', 'WKRLI');
 
   const handlePrint = () => {
     printElementById('printable-po', 'A4');
@@ -101,7 +104,7 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
                 {companyInfo.logoUrl ? (
                   <img
                     src={companyInfo.logoUrl}
-                    alt={companyInfo.name}
+                    alt={poCompanyLabel}
                     className="w-11 h-11 object-contain border border-neutral-200 bg-white p-0.5 shrink-0"
                   />
                 ) : (
@@ -111,7 +114,7 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
                 )}
                 <div>
                   <h1 className="text-[22px] font-bold tracking-[-0.02em] text-[#111111] leading-tight">
-                    {companyInfo.name}
+                    {poCompanyLabel}
                   </h1>
                   {companyInfo.slogan && (
                     <p className="text-[12.5px] text-neutral-500 mt-0.5">
@@ -267,13 +270,13 @@ export const PurchaseOrderPrintModal: React.FC<PurchaseOrderPrintModalProps> = (
             </div>
             <div className={`${showStamp && companyInfo.stampUrl ? 'space-y-2' : 'space-y-12'} sm:text-right flex flex-col sm:items-end`}>
               <div>
-                <span className="font-semibold text-[#111111] block">Approvisionnements — {companyInfo.name}</span>
+                <span className="font-semibold text-[#111111] block">Approvisionnements — {poCompanyLabel}</span>
                 <span className="text-[11px] text-neutral-500">{order.createdByName} · Direction Logistique</span>
               </div>
               {showStamp && companyInfo.stampUrl && (
                 <img
                   src={companyInfo.stampUrl}
-                  alt={`Cachet et signature ${companyInfo.name}`}
+                  alt={`Cachet et signature ${poCompanyLabel}`}
                   className="h-24 sm:h-28 w-auto object-contain mix-blend-multiply select-none pointer-events-none -mb-3"
                 />
               )}

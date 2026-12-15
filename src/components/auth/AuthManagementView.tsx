@@ -5,7 +5,18 @@ import {
   resolveUserPermissions,
   DEFAULT_COMPANY_INFO,
 } from '../../context/StockContext';
-import { UserProfile, UserRole, UserPermissions, CompanyInfo } from '../../types';
+import {
+  UserProfile,
+  UserRole,
+  UserPermissions,
+  CompanyInfo,
+  CompanyDisplayZone,
+  CompanyNameDisplayMode,
+} from '../../types';
+import {
+  COMPANY_DISPLAY_ZONE_CONFIGS,
+  resolveCompanyBrandDisplayZones,
+} from '../../utils/companyDisplay';
 import { compressImageFile } from '../../utils/imageCompressor';
 import { isHashedPin } from '../../utils/pinSecurity';
 import {
@@ -543,9 +554,10 @@ export const AuthManagementView: React.FC<AuthManagementViewProps> = ({ onWipeDa
       ...companyForm,
       name: companyForm.name.trim() || DEFAULT_COMPANY_INFO.name,
       shortName: companyForm.shortName.trim() || companyForm.name.trim() || DEFAULT_COMPANY_INFO.shortName,
+      brandDisplayZones: resolveCompanyBrandDisplayZones(companyForm.brandDisplayZones),
     });
     setCompanySavedBanner(
-      "Les informations de l'entreprise ont été enregistrées. Elles apparaissent désormais sur toutes vos factures, devis, reçus et bons de commande."
+      "Les informations de l'entreprise et vos préférences d'affichage (Nom / Sigle) ont été enregistrées."
     );
     setTimeout(() => setCompanySavedBanner(null), 5000);
   };
@@ -790,16 +802,121 @@ export const AuthManagementView: React.FC<AuthManagementViewProps> = ({ onWipeDa
                   </label>
                   <input
                     type="text"
-                    maxLength={5}
+                    maxLength={16}
                     value={companyForm.shortName}
                     onChange={(e) =>
                       setCompanyForm({ ...companyForm, shortName: e.target.value.toUpperCase() })
                     }
-                    placeholder="Ex: ESP"
+                    placeholder="Ex: WKRLI"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-amber-500"
                   />
                 </div>
               </div>
+
+              {/* Choix Nom complet vs Sigle par zone */}
+              {(() => {
+                const resolvedZones = resolveCompanyBrandDisplayZones(companyForm.brandDisplayZones);
+                const previewFullName = companyForm.name.trim() || 'Nom de l’entreprise';
+                const previewShortName =
+                  companyForm.shortName.trim() || companyForm.name.trim() || 'SIGLE';
+
+                const setZoneMode = (zone: CompanyDisplayZone, mode: CompanyNameDisplayMode) => {
+                  setCompanyForm((prev) => ({
+                    ...prev,
+                    brandDisplayZones: {
+                      ...resolveCompanyBrandDisplayZones(prev.brandDisplayZones),
+                      [zone]: mode,
+                    },
+                  }));
+                };
+
+                const setAllZonesMode = (mode: CompanyNameDisplayMode) => {
+                  const next = { ...resolvedZones };
+                  COMPANY_DISPLAY_ZONE_CONFIGS.forEach((z) => {
+                    next[z.key] = mode;
+                  });
+                  setCompanyForm((prev) => ({
+                    ...prev,
+                    brandDisplayZones: next,
+                  }));
+                };
+
+                return (
+                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-900">
+                          Affichage par zone : Nom complet ou Sigle
+                        </label>
+                        <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          Choisissez où afficher <strong className="text-slate-700">{previewFullName}</strong> ou le sigle <strong className="font-mono text-slate-800">{previewShortName}</strong>.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setAllZonesMode('name')}
+                          className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
+                        >
+                          Tout en Nom
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAllZonesMode('shortName')}
+                          className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
+                        >
+                          Tout en Sigle
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {COMPANY_DISPLAY_ZONE_CONFIGS.map((zone) => {
+                        const mode = resolvedZones[zone.key];
+                        return (
+                          <div
+                            key={zone.key}
+                            className="p-2.5 bg-white border border-slate-200 rounded-lg flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800 truncate">
+                                {zone.label}
+                              </div>
+                              <div className="text-[10px] text-slate-500 leading-tight mt-0.5">
+                                {zone.description}
+                              </div>
+                            </div>
+                            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setZoneMode(zone.key, 'name')}
+                                className={`px-2 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                  mode === 'name'
+                                    ? 'bg-slate-900 text-white shadow-2xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Nom
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setZoneMode(zone.key, 'shortName')}
+                                className={`px-2 py-1 rounded-md text-[11px] font-bold font-mono transition-colors cursor-pointer ${
+                                  mode === 'shortName'
+                                    ? 'bg-[#FFCD11] text-[#111111] shadow-2xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Sigle
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Cachet & Signature */}
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">

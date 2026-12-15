@@ -9,6 +9,7 @@ import {
 import { formatDate, formatDateTime, formatFCFA, exportToCSV } from '../../utils/formatters';
 import { cleanBrandName, stripWarehousePrefix } from '../../utils/articleHelpers';
 import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -1607,7 +1608,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                 <div className="flex items-start justify-between border-b-2 border-black pb-4 mb-4">
                   <div>
                     <div className="text-lg font-extrabold uppercase tracking-tight">
-                      {companyInfo.name}
+                      {getCompanyDisplayName(companyInfo, 'reportsAndInventory', 'WKRLI')}
                     </div>
                     <div className="text-xs text-neutral-600 mt-0.5">{companyInfo.address}</div>
                     <div className="text-xs text-neutral-600">{companyInfo.phone}</div>

@@ -11,6 +11,7 @@ import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { LoginView } from './components/auth/LoginView';
 import type { TransferPrefillPayload } from './components/movements/StockTransferModal';
 import { NotificationToast, ToastMessage } from './components/common/NotificationToast';
+import { getCompanyDisplayName } from './utils/companyDisplay';
 
 // Lazy-loaded screen views for fast initial bundle boot
 const DashboardView = lazy(() =>
@@ -392,7 +393,11 @@ function AppContent() {
           if (isMobileViewport()) {
             setActiveView('sales_reports');
           }
-          addToast('success', 'Session ouverte', `Bienvenue dans votre espace ${companyInfo?.name || 'WKRLI'}.`);
+          addToast(
+            'success',
+            'Session ouverte',
+            `Bienvenue dans votre espace ${getCompanyDisplayName(companyInfo, 'dashboard', 'WKRLI')}.`
+          );
         }}
       />
     );

@@ -10,6 +10,7 @@ import {
   getTierVisualMeta,
 } from '../../utils/customerLoyalty';
 import { exportToCSV, formatDate, formatFCFA } from '../../utils/formatters';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import { fuzzyFilter } from '../../utils/fuzzySearch';
 import { SearchField } from '../common/SearchField';
 import { NumericInput } from '../common/NumericInput';
@@ -180,7 +181,11 @@ export const CustomerLoyaltyView: React.FC<CustomerLoyaltyViewProps> = ({
   }, [customers, loyaltyMap, tierFilter, searchQuery]);
 
   const handleCopyFollowUp = async (customer: Customer, metrics: CustomerLoyaltyMetrics) => {
-    const msg = buildFollowUpMessage(customer, metrics, companyInfo?.name || 'notre boutique');
+    const msg = buildFollowUpMessage(
+      customer,
+      metrics,
+      getCompanyDisplayName(companyInfo, 'customerMessages', 'notre boutique')
+    );
     try {
       await navigator.clipboard.writeText(msg);
       setCopiedCustomerId(customer.id);

@@ -7,6 +7,7 @@ import {
   getEffectiveSaleCreditInfo,
 } from '../../utils/customerAccount';
 import { printElementById, downloadElementAsPdf } from '../../utils/pdfExporter';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import { Printer, X, Receipt, Download } from 'lucide-react';
 
 interface ReceiptPrintModalProps {
@@ -25,6 +26,7 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({ sale, onCl
 
   if (!sale) return null;
 
+  const receiptCompanyLabel = getCompanyDisplayName(companyInfo, 'invoicesAndReceipts', 'WKRLI');
   const creditInfo = getEffectiveSaleCreditInfo(sale, saleCreditMap);
 
   const handlePrint = () => {
@@ -84,11 +86,11 @@ export const ReceiptPrintModal: React.FC<ReceiptPrintModalProps> = ({ sale, onCl
             {companyInfo.logoUrl && (
               <img
                 src={companyInfo.logoUrl}
-                alt={companyInfo.name}
+                alt={receiptCompanyLabel}
                 className="w-9 h-9 object-contain mx-auto mb-1"
               />
             )}
-            <h2 className="text-lg font-black tracking-tight uppercase text-black">{companyInfo.name || 'WKRLI'}</h2>
+            <h2 className="text-lg font-black tracking-tight uppercase text-black">{receiptCompanyLabel}</h2>
             {companyInfo.slogan && <p className="text-xs font-bold text-black">{companyInfo.slogan}</p>}
             {companyInfo.address && <p className="text-xs font-bold text-black">{companyInfo.address}</p>}
             {companyInfo.phone && <p className="text-xs font-extrabold text-black">Tél : {companyInfo.phone}</p>}

@@ -10,6 +10,7 @@ import {
   stripWarehousePrefix,
 } from '../../utils/articleHelpers';
 import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import {
   ArrowLeftRight,
   Building2,
@@ -2348,7 +2349,7 @@ export const BoutiqueReplenishmentView: React.FC<BoutiqueReplenishmentViewProps>
                   <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 pb-4 border-b-2 border-[#111111]">
                     <div>
                       <div className="text-base font-extrabold uppercase tracking-wider text-[#111111]">
-                        {companyInfo?.name || 'WKRLI'}
+                        {getCompanyDisplayName(companyInfo, 'reportsAndInventory', 'WKRLI')}
                       </div>
                       {companyInfo?.address && (
                         <div className="text-xs text-[#595959] mt-0.5">{companyInfo.address}</div>

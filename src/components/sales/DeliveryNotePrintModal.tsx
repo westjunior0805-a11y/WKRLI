@@ -4,6 +4,7 @@ import { useStock } from '../../context/StockContext';
 import { formatFCFA, formatDate } from '../../utils/formatters';
 import { getEffectiveSaleItems } from '../../utils/customerAccount';
 import { printElementById, downloadElementAsPdf } from '../../utils/pdfExporter';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import { Printer, X, FileCheck, Building2, User, MapPin, Download, CheckCircle2 } from 'lucide-react';
 
 interface DeliveryNotePrintModalProps {
@@ -21,6 +22,7 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
 
   if (!sale) return null;
 
+  const blCompanyLabel = getCompanyDisplayName(companyInfo, 'quotesAndOrders', 'WKRLI');
   const effective = getEffectiveSaleItems(sale);
 
   const handlePrint = () => {
@@ -101,7 +103,7 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
                 {companyInfo.logoUrl ? (
                   <img
                     src={companyInfo.logoUrl}
-                    alt={companyInfo.name}
+                    alt={blCompanyLabel}
                     className="w-12 h-12 object-contain border border-neutral-200 p-1 bg-white shrink-0"
                   />
                 ) : (
@@ -111,7 +113,7 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
                 )}
                 <div>
                   <h1 className="text-[22px] font-bold tracking-[-0.02em] text-[#111111] leading-tight">
-                    {companyInfo.name || 'WKRLI'}
+                    {blCompanyLabel}
                   </h1>
                   <p className="text-[12.5px] text-neutral-500 mt-0.5">
                     {companyInfo.slogan || 'Bordereau de Livraison & Décharge Magasin'}
@@ -268,13 +270,13 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
             </div>
             <div className={`${showStamp && companyInfo.stampUrl ? 'space-y-2' : 'space-y-12'} sm:text-right flex flex-col sm:items-end`}>
               <div>
-                <span className="font-semibold text-[#111111] block">Visa Sortie Magasin {companyInfo.name || 'WKRLI'}</span>
+                <span className="font-semibold text-[#111111] block">Visa Sortie Magasin {blCompanyLabel}</span>
                 <span className="text-[11px] text-neutral-500">{sale.userName} · Magasinier</span>
               </div>
               {showStamp && companyInfo.stampUrl && (
                 <img
                   src={companyInfo.stampUrl}
-                  alt={`Cachet et signature ${companyInfo.name || 'WKRLI'}`}
+                  alt={`Cachet et signature ${blCompanyLabel}`}
                   className="h-24 sm:h-28 w-auto object-contain mix-blend-multiply select-none pointer-events-none -mb-3"
                 />
               )}

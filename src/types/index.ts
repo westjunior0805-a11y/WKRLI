@@ -20,6 +20,31 @@ export interface UserPermissions {
   canManageDatabase: boolean;       // Exporter, restaurer ou purger la base de données (Table rase)
 }
 
+export type CompanyNameDisplayMode = 'name' | 'shortName';
+
+export type CompanyDisplayZone =
+  | 'sidebar'
+  | 'login'
+  | 'dashboard'
+  | 'invoicesAndReceipts'
+  | 'quotesAndOrders'
+  | 'reportsAndInventory'
+  | 'binLabels'
+  | 'customerMessages';
+
+export type CompanyBrandDisplayZones = Record<CompanyDisplayZone, CompanyNameDisplayMode>;
+
+export const DEFAULT_COMPANY_BRAND_DISPLAY_ZONES: CompanyBrandDisplayZones = {
+  sidebar: 'shortName',
+  login: 'name',
+  dashboard: 'shortName',
+  invoicesAndReceipts: 'name',
+  quotesAndOrders: 'name',
+  reportsAndInventory: 'name',
+  binLabels: 'shortName',
+  customerMessages: 'name',
+};
+
 export interface CompanyInfo {
   name: string;          // Raison sociale complète (ex: EQUIPSTOCK PRO S.A.R.L)
   shortName: string;     // Sigle / Initiales (ex: ESP)
@@ -36,6 +61,7 @@ export interface CompanyInfo {
   logoUrl?: string;      // Logo optionnel (dataURI ou URL)
   stampUrl?: string;     // Cachet et signature de l'entreprise (dataURI ou chemin local)
   currency: string;      // Devise par défaut (ex: FCFA)
+  brandDisplayZones?: Partial<CompanyBrandDisplayZones>; // Choix Nom complet vs Sigle par zone
   loyaltyPolicy?: LoyaltyPolicyConfig; // Politique clientèle, paliers, remises, RFA & relances
   isStockFrozen?: boolean;             // État partagé en temps réel du mode Gel de stock
   boutiqueWarehouseId?: string;        // Magasin Boutique par défaut partagé en temps réel

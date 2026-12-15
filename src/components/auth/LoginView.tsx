@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useStock } from '../../context/StockContext';
 import { isAiStudioPreviewEnvironment } from '../../firebase';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import {
   Lock,
   Mail,
@@ -50,10 +51,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
   const [pinInput, setPinInput] = useState('');
   const [rememberDevice, setRememberDevice] = useState(false);
 
-  const companyName =
-    companyInfo?.name && !companyInfo.name.toUpperCase().includes('EQUIPSTOCK')
-      ? companyInfo.name
-      : 'WKRLI';
+  const companyName = getCompanyDisplayName(companyInfo, 'login', 'WKRLI');
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -8,6 +8,7 @@ import {
   WarehouseStock,
 } from '../../types';
 import { formatAED, formatDate, formatFCFA, exportToCSV } from '../../utils/formatters';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import {
   Building2,
   Plus,
@@ -3272,7 +3273,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
         stocks={stocks}
         warehouses={warehouses}
         warehouseId={inspectedWarehouseId === 'ALL' ? undefined : inspectedWarehouseId}
-        companyName={companyInfo?.name}
+        companyName={getCompanyDisplayName(companyInfo, 'binLabels', 'WKRLI')}
         onClose={() => {
           setIsBinLabelsOpen(false);
           setBinLabelsTargetArticles(null);

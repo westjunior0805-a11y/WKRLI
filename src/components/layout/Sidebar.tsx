@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStock } from '../../context/StockContext';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 
 interface SidebarProps {
   activeView: string;
@@ -211,14 +212,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onCloseMobile();
   };
 
-  const displayCompanyName =
-    companyInfo?.name && !companyInfo.name.toUpperCase().includes('EQUIPSTOCK')
-      ? companyInfo.name
-      : companyInfo?.shortName &&
-        companyInfo.shortName !== 'ESP' &&
-        companyInfo.shortName !== 'E-STOCK'
-      ? companyInfo.shortName
-      : 'WKRLI';
+  const displayCompanyName = getCompanyDisplayName(companyInfo, 'sidebar', 'WKRLI');
 
   return (
     <>

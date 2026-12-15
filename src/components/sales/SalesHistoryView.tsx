@@ -3,6 +3,7 @@ import { useStock } from '../../context/StockContext';
 import { Sale, PaymentMethod } from '../../types';
 import { formatFCFA, formatDateTime, exportToCSV } from '../../utils/formatters';
 import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import { fuzzyMatch } from '../../utils/fuzzySearch';
 import {
   Search,
@@ -2458,7 +2459,9 @@ export const SalesHistoryView: React.FC = () => {
                 className="p-4 bg-white text-black rounded-xl border border-slate-300 text-[13px] leading-snug space-y-3 font-sans font-semibold"
               >
                 <div className="text-center pb-2.5 border-b-2 border-dashed border-black">
-                  <h4 className="font-black text-base uppercase text-black">{companyInfo?.name || 'WKRLI'}</h4>
+                  <h4 className="font-black text-base uppercase text-black">
+                    {getCompanyDisplayName(companyInfo, 'invoicesAndReceipts', 'WKRLI')}
+                  </h4>
                   <p className="text-xs font-extrabold text-black uppercase mt-0.5">{slipTitle}</p>
                   <p className="text-xs font-black font-mono text-black mt-1">N° : {completedReturnRecord.returnNumber}</p>
                   <p className="text-xs font-bold text-black">Vente liée : {completedReturnRecord.saleReceiptNumber}</p>

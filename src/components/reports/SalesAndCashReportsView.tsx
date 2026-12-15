@@ -11,6 +11,7 @@ import {
   getNetSaleCost,
 } from '../../utils/customerAccount';
 import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import { ReceiptModal } from '../sales/ReceiptModal';
 import { PaymentReceiptModal } from '../customers/PaymentReceiptModal';
 import { TablePagination, SortableTh, usePagination } from '../common/TablePagination';
@@ -576,7 +577,9 @@ export const SalesAndCashReportsView: React.FC = () => {
     const lines: string[] = [];
 
     // 1. Header
-    lines.push(`"${(companyInfo.name || 'WKRLI').toUpperCase()} - BILAN COMMERCIAL & REGISTRE DE CAISSE"`);
+    lines.push(
+      `"${getCompanyDisplayName(companyInfo, 'reportsAndInventory', 'WKRLI').toUpperCase()} - BILAN COMMERCIAL & REGISTRE DE CAISSE"`
+    );
     lines.push(`"Période :"${sep}"${periodLabel}"`);
     lines.push(`"Magasin / Dépôt :"${sep}"${warehouseLabel}"`);
     lines.push(`"Date d'exportation :"${sep}"${new Date().toLocaleString('fr-FR')}"`);
@@ -2384,7 +2387,7 @@ export const SalesAndCashReportsView: React.FC = () => {
         <SmartphoneReportModal
           isOpen={isSmartphoneModalOpen}
           onClose={() => setIsSmartphoneModalOpen(false)}
-          companyName={companyInfo.name || 'WKRLI'}
+          companyName={getCompanyDisplayName(companyInfo, 'reportsAndInventory', 'WKRLI')}
           companyAddress={companyInfo.address}
           companyPhone={companyInfo.phone}
           companyLogoUrl={companyInfo.logoUrl}

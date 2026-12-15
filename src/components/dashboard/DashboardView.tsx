@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useStock } from '../../context/StockContext';
 import { formatAED, formatFCFA, formatDateTime } from '../../utils/formatters';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import {
   Boxes,
   Package,
@@ -188,7 +189,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Exploitation · Base prête
             </div>
             <h3 className="font-display text-3xl font-semibold text-[#111111] tracking-[-0.02em] leading-tight">
-              Bienvenue dans votre espace {companyInfo?.name || 'WKRLI'}
+              Bienvenue dans votre espace {getCompanyDisplayName(companyInfo, 'dashboard', 'WKRLI')}
             </h3>
             <p className="text-xs text-[#595959] leading-relaxed">
               Votre base de données est vierge et prête à recevoir votre inventaire réel. Créez vos premières références manuellement ou importez votre catalogue Excel / CSV.

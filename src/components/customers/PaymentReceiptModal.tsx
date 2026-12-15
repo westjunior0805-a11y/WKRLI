@@ -5,6 +5,7 @@ import { getCustomerCreditSummary } from '../../utils/customerAccount';
 import { printElementById, downloadElementAsPdf } from '../../utils/pdfExporter';
 import { Printer, X, CheckCircle2, Download } from 'lucide-react';
 import { useStock } from '../../context/StockContext';
+import { getCompanyDisplayName } from '../../utils/companyDisplay';
 
 interface PaymentReceiptModalProps {
   payment: PaymentRecord | null;
@@ -24,6 +25,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
 
   if (!payment) return null;
 
+  const receiptCompanyLabel = getCompanyDisplayName(companyInfo, 'invoicesAndReceipts', 'WKRLI');
   const warehouse: Warehouse | undefined = getWarehouseById(payment.warehouseId);
   const isAcompte = payment.paymentType === 'ACOMPTE_CLIENT';
 
@@ -106,12 +108,12 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
               {companyInfo.logoUrl && (
                 <img
                   src={companyInfo.logoUrl}
-                  alt={companyInfo.name}
+                  alt={receiptCompanyLabel}
                   className="w-12 h-12 object-contain mx-auto mb-1.5"
                 />
               )}
               <h2 className="text-lg font-black tracking-wider text-slate-900 uppercase">
-                {companyInfo.name}
+                {receiptCompanyLabel}
               </h2>
               <p className="text-[11px] text-slate-500 font-medium">
                 {companyInfo.slogan}
@@ -208,7 +210,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                 {showStamp && companyInfo.stampUrl && (
                   <img
                     src={companyInfo.stampUrl}
-                    alt={`Cachet et signature ${companyInfo.name || 'WKRLI'}`}
+                    alt={`Cachet et signature ${receiptCompanyLabel}`}
                     className="h-16 w-auto object-contain mix-blend-multiply select-none pointer-events-none my-0.5"
                   />
                 )}
@@ -217,7 +219,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
             </div>
 
             <div className="text-center text-[9px] text-slate-400 pt-2">
-              Document officiel à conserver précieusement • Émis par {companyInfo.name || 'WKRLI'}
+              Document officiel à conserver précieusement • Émis par {receiptCompanyLabel}
             </div>
           </div>
         </div>
