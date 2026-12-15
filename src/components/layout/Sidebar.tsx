@@ -230,22 +230,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           isOpenMobile ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* Boxed Monospace Brand Header (SIS 2.0 Black & Cat Yellow) */}
-        <div className="flex items-center justify-between gap-2 px-6 pt-5 pb-5 border-b border-[#E0E0E0] dark:border-slate-800 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            {companyInfo.logoUrl && (
-              <img
-                src={companyInfo.logoUrl}
-                alt={companyInfo.name}
-                className="w-8 h-8 object-contain bg-white border border-[#E0E0E0] p-0.5 shrink-0"
-              />
-            )}
-            <div
-              className="font-mono font-bold text-xs tracking-[0.14em] uppercase px-3 py-2 bg-[#111111] text-white border-b-[3px] border-[#FFCD11] truncate max-w-full"
-              title={displayCompanyName}
-            >
-              {displayCompanyName}
-            </div>
+        {/* Brand Banner Header */}
+        <div className="flex items-center justify-between gap-2 px-4 py-3.5 border-b border-[#E0E0E0] dark:border-slate-800 shrink-0">
+          <div
+            className="flex items-center min-w-0 flex-1 dark:bg-white dark:rounded-lg dark:px-2 dark:py-1"
+            title={displayCompanyName}
+          >
+            <img
+              src="/assets/aistudio/image_f5825cf0.png"
+              alt={displayCompanyName}
+              className="w-full max-w-[205px] max-h-16 h-auto object-contain object-left select-none"
+            />
           </div>
 
           {/* Mobile Close Button */}
