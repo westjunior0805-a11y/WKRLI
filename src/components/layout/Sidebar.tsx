@@ -133,7 +133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {
                 id: 'nav_customers',
                 defaultView: 'customers',
-                matchViews: ['customers'],
+                matchViews: ['customers', 'customer_loyalty'],
                 label: 'Clients & Fidélité',
                 icon: Users,
                 count: customersWithDebtCount > 0 ? customersWithDebtCount : undefined,
@@ -156,7 +156,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {
           id: 'nav_stock',
           defaultView: 'warehouses',
-          matchViews: ['warehouses', 'movements', 'inventory', 'warehouse_management'],
+          matchViews: [
+            'warehouses',
+            'boutique_replenishment',
+            'movements',
+            'inventory',
+            'warehouse_management',
+          ],
           label: 'Stock & Dépôts',
           icon: Layers,
         },

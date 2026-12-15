@@ -46,6 +46,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       icon: Layers,
       isActive: [
         'warehouses',
+        'boutique_replenishment',
         'movements',
         'inventory',
         'warehouse_management',
@@ -59,7 +60,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             id: 'customers',
             label: 'Clients',
             icon: Users,
-            isActive: activeView === 'customers',
+            isActive: ['customers', 'customer_loyalty'].includes(activeView),
             onClick: () => onSelectView('customers'),
             accent: false,
           },

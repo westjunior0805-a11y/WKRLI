@@ -64,6 +64,16 @@ const CashRegisterView = lazy(() =>
 const CustomerListView = lazy(() =>
   import('./components/customers/CustomerListView').then((m) => ({ default: m.CustomerListView }))
 );
+const CustomerLoyaltyView = lazy(() =>
+  import('./components/customers/CustomerLoyaltyView').then((m) => ({
+    default: m.CustomerLoyaltyView,
+  }))
+);
+const BoutiqueReplenishmentView = lazy(() =>
+  import('./components/warehouses/BoutiqueReplenishmentView').then((m) => ({
+    default: m.BoutiqueReplenishmentView,
+  }))
+);
 const SalesAndCashReportsView = lazy(() =>
   import('./components/reports/SalesAndCashReportsView').then((m) => ({
     default: m.SalesAndCashReportsView,
@@ -103,6 +113,9 @@ import {
   Plus,
   Database,
   FlaskConical,
+  Users,
+  Award,
+  ArrowLeftRight,
 } from 'lucide-react';
 
 interface ModuleSubTab {
@@ -118,9 +131,11 @@ function AppContent() {
     isAuthenticated,
     isCheckingSession,
     articles,
+    customers,
     quotes,
     cashSessions,
     warehouses,
+    replenishmentQueue,
     getAlerts,
     getTotalStockForArticle,
     companyInfo,
@@ -432,8 +447,32 @@ function AppContent() {
       };
     }
 
+    if (['customers', 'customer_loyalty'].includes(activeView)) {
+      return {
+        tabs: [
+          {
+            id: 'customers',
+            label: 'Répertoire & Comptes',
+            icon: Users,
+            count: customers.length > 0 ? customers.length : undefined,
+          },
+          {
+            id: 'customer_loyalty',
+            label: 'Fidélité, Relances & Plafonds',
+            icon: Award,
+          },
+        ],
+      };
+    }
+
     if (
-      ['warehouses', 'movements', 'inventory', 'warehouse_management'].includes(activeView)
+      [
+        'warehouses',
+        'boutique_replenishment',
+        'movements',
+        'inventory',
+        'warehouse_management',
+      ].includes(activeView)
     ) {
       return {
         tabs: [
@@ -442,6 +481,12 @@ function AppContent() {
             label: 'Pièces & Stock',
             icon: Boxes,
             count: articles.length > 0 ? articles.length : undefined,
+          },
+          {
+            id: 'boutique_replenishment',
+            label: 'Réapprovisionnement',
+            icon: ArrowLeftRight,
+            count: replenishmentQueue.length > 0 ? replenishmentQueue.length : undefined,
           },
           { id: 'movements', label: 'Mouvements', icon: History },
           { id: 'inventory', label: 'Inventaire', icon: ClipboardCheck },
@@ -693,6 +738,13 @@ function AppContent() {
               )}
               {activeView === 'cash_register' && <CashRegisterView />}
               {activeView === 'customers' && <CustomerListView />}
+              {activeView === 'customer_loyalty' && (
+                <CustomerLoyaltyView
+                  onNavigateToCustomers={() => setActiveView('customers')}
+                  onNavigateToQuotes={() => setActiveView('quotes')}
+                  onNotify={addToast}
+                />
+              )}
 
               {/* Catalogue & Logistique */}
               {activeView === 'catalog' && (
@@ -724,6 +776,14 @@ function AppContent() {
                   openCreateArticleTrigger={stockCreateArticleTrigger}
                   openImportTrigger={stockImportTrigger}
                   exportStockTrigger={stockExportTrigger}
+                />
+              )}
+              {activeView === 'boutique_replenishment' && (
+                <BoutiqueReplenishmentView
+                  onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
+                  onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
+                  onSuccess={(title, msg) => addToast('success', title, msg)}
+                  onError={(title, msg) => addToast('error', title, msg)}
                 />
               )}
               {activeView === 'warehouse_management' && (

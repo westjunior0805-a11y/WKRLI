@@ -112,6 +112,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Caisse du jour';
       case 'customers':
         return 'Clients & Fidélité';
+      case 'customer_loyalty':
+        return 'Fidélité & Relances';
       case 'sales_reports':
         return 'Rapports & Alertes';
       case 'purchase_orders':
@@ -122,6 +124,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Import Catalogue';
       case 'warehouses':
         return 'Stock & Dépôts';
+      case 'boutique_replenishment':
+        return 'Réapprovisionnement';
       case 'warehouse_management':
         return 'Mes Magasins';
       case 'movements':
