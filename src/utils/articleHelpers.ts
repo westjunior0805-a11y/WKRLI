@@ -565,14 +565,18 @@ export function getSingleWarehouseBrandLocation(
     return validShelves.map((shelf) => `${whName} : ${shelf}`).join(' • ');
   };
 
-  // 0. Check structured locationSlots first (multi-location / packaging aware)
+  // 0. Check structured locationSlots first (multi-location / packaging aware — only positive-stock slots)
   if (st?.locationSlots && st.locationSlots.length > 0) {
     const matchedSlots = st.locationSlots.filter(
       (slot) => cleanBrandName(slot.brand).toLowerCase() === cleanTargetBrand
     );
     if (matchedSlots.length > 0) {
+      const positiveSlots = matchedSlots.filter((slot) => (Number(slot.quantity) || 0) > 0);
+      if (positiveSlots.length === 0) {
+        return 'Non renseigné';
+      }
       const formattedLabels: string[] = [];
-      for (const slot of matchedSlots) {
+      for (const slot of positiveSlots) {
         const label = formatSlotDisplayLabel(slot);
         if (label && label !== 'Non renseigné') {
           const entry = `${whName} : ${label}`;
@@ -584,6 +588,7 @@ export function getSingleWarehouseBrandLocation(
       if (formattedLabels.length > 0) {
         return formattedLabels.join(' • ');
       }
+      return 'Non renseigné';
     }
   }
 

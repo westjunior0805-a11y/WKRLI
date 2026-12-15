@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useStock } from '../../context/StockContext';
-import { Article } from '../../types';
+import {
+  Article,
+  STOCK_OUT_REASONS,
+  OTHER_MOVEMENT_REASON_VALUE,
+} from '../../types';
 import { formatFCFA } from '../../utils/formatters';
 import {
   cleanBrandName,
@@ -43,7 +47,8 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
   const [quantity, setQuantity] = useState<number>(1);
   const [client, setClient] = useState('');
   const [documentRef, setDocumentRef] = useState('');
-  const [reason, setReason] = useState('Sortie pour chantier BTP');
+  const [reason, setReason] = useState(STOCK_OUT_REASONS[0]);
+  const [customReason, setCustomReason] = useState('');
   const [notes, setNotes] = useState('');
   const [allowNegativeOverride, setAllowNegativeOverride] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -65,7 +70,8 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
       setQuantity(1);
       setClient('');
       setDocumentRef(`BS-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`);
-      setReason('Sortie pour chantier BTP');
+      setReason(STOCK_OUT_REASONS[0]);
+      setCustomReason('');
       setNotes('');
       setAllowNegativeOverride(false);
       setErrorMessage('');
@@ -150,6 +156,13 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
       return;
     }
 
+    const effectiveReason =
+      reason === OTHER_MOVEMENT_REASON_VALUE ? customReason.trim() : reason.trim();
+    if (!effectiveReason) {
+      setErrorMessage('Veuillez préciser le motif de la sortie de stock.');
+      return;
+    }
+
     const cleanSlotId =
       selectedSlot && !isVirtualLegacySlotId(selectedSlot.id) ? selectedSlot.id : undefined;
 
@@ -163,7 +176,7 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
       location: selectedSlot?.location,
       client: client.trim(),
       documentRef: documentRef.trim(),
-      reason: reason.trim(),
+      reason: effectiveReason,
       notes: notes.trim() || undefined,
       allowNegativeOverride,
     });
@@ -361,22 +374,37 @@ export const StockOutModal: React.FC<StockOutModalProps> = ({
           </div>
 
           {/* Reason */}
-          <div>
+          <div className="space-y-2">
             <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-              Motif de sortie
+              Motif de sortie *
             </label>
             <select
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              onChange={(e) => {
+                setReason(e.target.value);
+                if (e.target.value !== OTHER_MOVEMENT_REASON_VALUE) {
+                  setCustomReason('');
+                }
+              }}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
             >
-              <option value="Sortie pour chantier BTP">Sortie pour chantier BTP</option>
-              <option value="Vente directe au comptoir">Vente directe au comptoir</option>
-              <option value="Dotation atelier maintenance">Dotation atelier maintenance</option>
-              <option value="Dépannage d'urgence sur mine">Dépannage d'urgence sur mine</option>
-              <option value="Retour pièce défectueuse fournisseur">Retour pièce défectueuse fournisseur</option>
-              <option value="Avarie ou casse magasin">Avarie ou casse magasin</option>
+              {STOCK_OUT_REASONS.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+              <option value={OTHER_MOVEMENT_REASON_VALUE}>Autre motif (préciser)…</option>
             </select>
+            {reason === OTHER_MOVEMENT_REASON_VALUE && (
+              <input
+                type="text"
+                required
+                value={customReason}
+                onChange={(e) => setCustomReason(e.target.value)}
+                placeholder="Précisez le motif de la sortie de stock..."
+                className="w-full px-3 py-2 text-sm border border-rose-400 rounded-lg bg-rose-50/30 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
+              />
+            )}
           </div>
 
           {/* Notes */}

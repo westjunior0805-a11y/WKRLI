@@ -135,7 +135,6 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     updateArticle,
     deleteArticle,
     removeZeroStockBrand,
-    purgeAllZeroStockBrands,
     currentUser,
     currentPermissions,
     getStockForArticleAndWarehouse,
@@ -189,7 +188,6 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
   const [brandToDelete, setBrandToDelete] = useState<{ article: Article; brand: string } | null>(
     null
   );
-  const [isPurgeBrandsConfirmOpen, setIsPurgeBrandsConfirmOpen] = useState(false);
   const [deleteFeedback, setDeleteFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -197,10 +195,6 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
 
   const canDeleteZeroStockBrand =
     currentPermissions.canManageCatalog || currentPermissions.canManageStockMovements;
-  const canPurgeZeroStockBrands =
-    currentPermissions.canManageCatalog ||
-    currentUser.role === 'ADMIN' ||
-    currentUser.role === 'RESPONSABLE';
 
   // Close export dropdown on outside click
   useEffect(() => {
@@ -322,36 +316,6 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
     });
     return Array.from(set).sort();
   }, [articles]);
-
-  // Count all named brands across active articles whose global stock across all active warehouses is 0
-  const zeroStockBrandsSummary = useMemo(() => {
-    let brandCount = 0;
-    let articlesCount = 0;
-    for (let i = 0; i < articles.length; i++) {
-      const art = articles[i];
-      if (art.status === 'archived') continue;
-      const artStocks = stocksByArticleId.get(art.id) || [];
-      const offers = getEffectiveArticleBrandOffers(art, artStocks);
-      const seen = new Set<string>();
-      let artZeroCount = 0;
-      for (const offer of offers) {
-        const cb = cleanBrandName(offer.brand);
-        if (!cb) continue;
-        const norm = cb.toLowerCase();
-        if (seen.has(norm)) continue;
-        seen.add(norm);
-        const globalQty = getBrandStockAcrossWarehouses(artStocks, art, cb, null);
-        if (globalQty <= 0) {
-          artZeroCount++;
-        }
-      }
-      if (artZeroCount > 0) {
-        brandCount += artZeroCount;
-        articlesCount++;
-      }
-    }
-    return { brandCount, articlesCount };
-  }, [articles, stocksByArticleId]);
 
   // Precomputed last entry & last sale dates per article for dormant detection & quick insight
   const lastActivityByArticleId = useMemo(() => {
@@ -487,6 +451,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
             artStocks
           );
           for (const sl of slots) {
+            if ((Number(sl.quantity) || 0) <= 0) continue;
             const label = formatSlotDisplayLabel(sl);
             if (label && label !== 'Non renseigné') {
               set.add(label);
@@ -673,6 +638,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
           if (!stWh?.locationSlots || stWh.locationSlots.length === 0) return false;
           const byBrand = new Map<string, number>();
           for (const sl of stWh.locationSlots) {
+            if ((Number(sl.quantity) || 0) <= 0) continue;
             const bKey = cleanBrandName(sl.brand).toLowerCase();
             byBrand.set(bKey, (byBrand.get(bKey) || 0) + 1);
             if (sl.packaging) return true;
@@ -704,6 +670,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
               artStocks
             );
             for (const sl of slots) {
+              if ((Number(sl.quantity) || 0) <= 0) continue;
               const disp = formatSlotDisplayLabel(sl);
               if (disp && disp !== 'Non renseigné') {
                 hasAnyKnownLoc = true;
@@ -1110,7 +1077,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
               aStocks
             );
             slots.forEach((sl) => {
-              if (!whFilter && sl.quantity <= 0 && !sl.packaging && sl.location === 'Non renseigné') {
+              if ((Number(sl.quantity) || 0) <= 0) {
                 return;
               }
               rows.push([
@@ -1669,18 +1636,6 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                   </button>
                 );
               })()}
-
-              {zeroStockBrandsSummary.brandCount > 0 && canPurgeZeroStockBrands && (
-                <button
-                  type="button"
-                  onClick={() => setIsPurgeBrandsConfirmOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg font-bold text-xs transition-colors cursor-pointer whitespace-nowrap"
-                  title={`Supprimer ${zeroStockBrandsSummary.brandCount} marque(s) avec un stock à 0 dans tous les dépôts`}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Purger marques à 0 ({zeroStockBrandsSummary.brandCount})</span>
-                </button>
-              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -2183,14 +2138,18 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                                       wh.name,
                                       warehouses
                                     )
-                                      .filter(
-                                        (sl) =>
-                                          sl.quantity > 0 ||
-                                          sl.packaging ||
-                                          sl.location !== 'Non renseigné'
-                                      )
+                                      .filter((sl) => (Number(sl.quantity) || 0) > 0)
                                       .map((sl) => ({ whId: wh.id, slot: sl }));
                                   });
+
+                                  if (slotRows.length === 0) {
+                                    return (
+                                      <div className="flex items-center gap-1 text-[11px] font-mono text-slate-400">
+                                        <span>—</span>
+                                      </div>
+                                    );
+                                  }
+
                                   const showBreakdown =
                                     slotRows.length > 1 ||
                                     slotRows.some((r) => Boolean(r.slot.packaging));
@@ -2733,14 +2692,21 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
                                 wh.name,
                                 warehouses
                               )
-                                .filter(
-                                  (sl) =>
-                                    sl.quantity > 0 ||
-                                    sl.packaging ||
-                                    sl.location !== 'Non renseigné'
-                                )
+                                .filter((sl) => (Number(sl.quantity) || 0) > 0)
                                 .map((sl) => ({ whId: wh.id, slot: sl }));
                             });
+
+                            if (slotRows.length === 0) {
+                              return (
+                                <div
+                                  key={`${art.id}-loc-${idx}`}
+                                  className="h-6 flex items-center text-slate-300"
+                                >
+                                  —
+                                </div>
+                              );
+                            }
+
                             const showMulti =
                               slotRows.length > 1 ||
                               slotRows.some((r) => Boolean(r.slot.packaging));
@@ -3344,26 +3310,6 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
               `Marque « ${brandToDelete.brand} » supprimée de ${brandToDelete.article.mainReference}.`,
           });
           setBrandToDelete(null);
-        }}
-      />
-
-      <ConfirmModal
-        isOpen={isPurgeBrandsConfirmOpen}
-        title="Purger toutes les marques sans stock ?"
-        message={`Cette action va supprimer ${zeroStockBrandsSummary.brandCount} marque(s) dont le stock est à 0 dans tous les magasins, réparties sur ${zeroStockBrandsSummary.articlesCount} référence(s). Les marques ayant du stock positif et toutes les fiches pièces seront intactes.`}
-        confirmLabel={`Purger (${zeroStockBrandsSummary.brandCount})`}
-        variant="danger"
-        onCancel={() => setIsPurgeBrandsConfirmOpen(false)}
-        onConfirm={() => {
-          const res = purgeAllZeroStockBrands();
-          setDeleteFeedback({
-            type: res.success ? 'success' : 'error',
-            message: res.error || res.message,
-          });
-          if (res.success && selectedBrand !== 'ALL') {
-            setSelectedBrand('ALL');
-          }
-          setIsPurgeBrandsConfirmOpen(false);
         }}
       />
     </div>

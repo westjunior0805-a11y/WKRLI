@@ -206,6 +206,29 @@ export const PACKAGING_SUGGESTIONS: string[] = [
   'Unité',
 ];
 
+export const OTHER_MOVEMENT_REASON_VALUE = '__OTHER__';
+
+export const STOCK_IN_REASONS: string[] = [
+  'Réception commande fournisseur',
+  'Achat local / dépannage urgent',
+  'Retour client (échange ou pièce non montée)',
+  'Retour de prêt / essai client',
+  'Remplacement sous garantie fournisseur',
+  'Régularisation d’inventaire (excédent)',
+  'Récupération / démontage',
+];
+
+export const STOCK_OUT_REASONS: string[] = [
+  'Livraison / sortie client (hors caisse)',
+  'Prêt / essai client',
+  'Échange / remplacement SAV (garantie)',
+  'Usage interne / dotation atelier',
+  'Retour fournisseur (défectueux ou erreur de livraison)',
+  'Casse, avarie ou pièce périmée',
+  'Régularisation d’inventaire (manquant)',
+  'Échantillon / geste commercial',
+];
+
 export interface WarehouseStock {
   articleId: string;
   warehouseId: string;

@@ -387,9 +387,12 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
                                 warehouses
                               );
                               return slots
-                                .filter((sl) => sl.quantity > 0 || sl.packaging || sl.location !== 'Non renseigné')
+                                .filter((sl) => (Number(sl.quantity) || 0) > 0)
                                 .map((sl) => ({ whName: wh.name, slot: sl }));
                             });
+                            if (brandSlotEntries.length === 0) {
+                              return <span className="text-slate-300">—</span>;
+                            }
                             const showSlotBreakdown =
                               brandSlotEntries.length > 1 ||
                               brandSlotEntries.some((e) => Boolean(e.slot.packaging));
@@ -485,7 +488,7 @@ export const ArticleDetailModal: React.FC<ArticleDetailModalProps> = ({
                 const stForWh = articleStocks.find((s) => s.warehouseId === wh.id);
                 const whSlots = stForWh
                   ? getAllWarehouseLocationSlots(stForWh, article, wh.name, warehouses).filter(
-                      (sl) => sl.quantity > 0 || sl.packaging || sl.location !== 'Non renseigné'
+                      (sl) => (Number(sl.quantity) || 0) > 0
                     )
                   : [];
                 return (
