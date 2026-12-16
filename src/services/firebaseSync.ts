@@ -128,29 +128,89 @@ export function isStockKeyInFlight(articleId: string, warehouseId: string): bool
   return (inFlightStockKeys.get(`${articleId}_${warehouseId}`) || 0) > 0;
 }
 
+/**
+ * Central write gate for non-transactional Firestore sync helpers:
+ * never fires background writes before Firebase Auth is verified (eliminates
+ * boot-race and remembered-PIN false permission-denied alerts).
+ */
+export function canWriteToCloud(options?: { ignoreQuotaSkip?: boolean }): boolean {
+  if (!db || !isFirebaseSyncAllowed() || !isFirebaseAuthenticated()) return false;
+  if (!options?.ignoreQuotaSkip && isQuotaExceeded()) return false;
+  return true;
+}
+
+/**
+ * Normalizes a Customer record so legacy imports (numeric phone, null email/creditLimit,
+ * NaN balances, overlong strings) always satisfy Firestore security rules (`isValidCustomer`).
+ */
+export function sanitizeCustomerForFirestore(cust: Customer): Customer {
+  const raw = { ...cust } as Record<string, any>;
+  const safeId = String(cust.id || '').trim().slice(0, 128);
+  const safeName = String(cust.name || '').trim().slice(0, 200) || 'Client';
+
+  const next: Record<string, any> = {
+    ...raw,
+    id: safeId,
+    name: safeName,
+    outstandingBalance: Number.isFinite(Number(cust.outstandingBalance))
+      ? Number(cust.outstandingBalance)
+      : 0,
+    depositBalance: Number.isFinite(Number(cust.depositBalance))
+      ? Number(cust.depositBalance)
+      : 0,
+  };
+
+  if (cust.phone !== undefined && cust.phone !== null && String(cust.phone).trim() !== '') {
+    next.phone = String(cust.phone).trim().slice(0, 64);
+  } else {
+    delete next.phone;
+  }
+
+  if (cust.email !== undefined && cust.email !== null && String(cust.email).trim() !== '') {
+    next.email = String(cust.email).trim().slice(0, 200);
+  } else {
+    delete next.email;
+  }
+
+  const parsedCreditLimit =
+    cust.creditLimit !== undefined && cust.creditLimit !== null && String(cust.creditLimit).trim() !== ''
+      ? Number(cust.creditLimit)
+      : NaN;
+  if (Number.isFinite(parsedCreditLimit) && parsedCreditLimit >= 0) {
+    next.creditLimit = parsedCreditLimit;
+  } else {
+    delete next.creditLimit;
+  }
+
+  return cleanForFirestore(next as Customer);
+}
+
 async function commitBatchedItems<T>(
   collectionName: string,
   items: T[],
   getId: (item: T) => string,
   options?: { ignoreQuotaSkip?: boolean; replaceDoc?: boolean }
 ): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !items || items.length === 0) return;
-  if (!options?.ignoreQuotaSkip && isQuotaExceeded()) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: options?.ignoreQuotaSkip }) || !items || items.length === 0) return;
   const shouldReplace =
     options?.replaceDoc !== undefined ? Boolean(options.replaceDoc) : true;
   const CHUNK_SIZE = 400;
   for (let i = 0; i < items.length; i += CHUNK_SIZE) {
     const chunk = items.slice(i, i + CHUNK_SIZE);
-    const batch = writeBatch(db);
+    const batch = writeBatch(db!);
     for (const item of chunk) {
       const docId = getId(item);
       if (!docId) continue;
       const safeId = docId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-      const ref = doc(db, collectionName, safeId);
+      const ref = doc(db!, collectionName, safeId);
+      const payload =
+        collectionName === 'customers'
+          ? sanitizeCustomerForFirestore(item as unknown as Customer)
+          : cleanForFirestore(item);
       if (shouldReplace) {
-        batch.set(ref, cleanForFirestore(item) as any);
+        batch.set(ref, payload as any);
       } else {
-        batch.set(ref, cleanForFirestore(item) as any, { merge: true });
+        batch.set(ref, payload as any, { merge: true });
       }
     }
     await batch.commit();
@@ -277,12 +337,15 @@ function reportNonTransactionalWriteError(
   const isPermission =
     errLower.includes('permission') || errLower.includes('unauthenticated');
   if (isQuota || isPermission) {
+    const authHint = !isFirebaseAuthenticated()
+      ? 'Votre session Google Cloud n’est pas connectée. Cliquez sur « Connecter Google Cloud ».'
+      : `Vérifiez que votre compte Google (${info.authInfo.email || 'inconnu'}) est bien autorisé dans le Cloud.`;
     notifyStockSyncError({
       id: `sync_err_${Date.now()}`,
       operationLabel,
       message: isQuota
         ? `Quota Cloud Firestore dépassé lors de "${operationLabel}".`
-        : `Synchronisation Cloud refusée sur "${operationLabel}" : ${info.error}`,
+        : `Synchronisation Cloud refusée sur "${operationLabel}" (${info.error}). ${authHint}`,
       isQuota,
       isOfflineFallback: false,
       timestamp: new Date().toISOString(),
@@ -291,17 +354,17 @@ function reportNonTransactionalWriteError(
 }
 
 export async function saveArticleToFirebase(art: Article): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !art?.id) return;
+  if (!canWriteToCloud() || !art?.id) return;
   try {
     const safeId = art.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'articles', safeId), cleanForFirestore(art));
+    await setDoc(doc(db!, 'articles', safeId), cleanForFirestore(art));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `articles/${art.id}`, `Enregistrement article ${art.mainReference || art.id}`);
   }
 }
 
 export async function saveMultipleArticlesToFirebase(articlesList: Article[]): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !articlesList || articlesList.length === 0) return;
+  if (!canWriteToCloud() || !articlesList || articlesList.length === 0) return;
   try {
     await commitBatchedItems('articles', articlesList, (a) => a.id);
   } catch (err) {
@@ -310,10 +373,10 @@ export async function saveMultipleArticlesToFirebase(articlesList: Article[]): P
 }
 
 export async function deleteArticleFromFirebase(articleId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !articleId) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !articleId) return;
   try {
     const safeId = articleId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'articles', safeId));
+    await deleteDoc(doc(db!, 'articles', safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `articles/${articleId}`);
   }
@@ -323,13 +386,13 @@ export async function deleteStocksForArticleFromFirebase(
   articleId: string,
   warehouseIds: string[]
 ): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !articleId || !warehouseIds || warehouseIds.length === 0) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !articleId || !warehouseIds || warehouseIds.length === 0) return;
   try {
-    const batch = writeBatch(db);
+    const batch = writeBatch(db!);
     for (const whId of warehouseIds) {
       const rawId = `${articleId}_${whId}`;
       const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-      batch.delete(doc(db, 'stocks', safeId));
+      batch.delete(doc(db!, 'stocks', safeId));
     }
     await batch.commit();
   } catch (err) {
@@ -338,16 +401,16 @@ export async function deleteStocksForArticleFromFirebase(
 }
 
 export async function deleteMovementsFromFirebase(movementIds: string[]): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !movementIds || movementIds.length === 0) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !movementIds || movementIds.length === 0) return;
   try {
     const CHUNK_SIZE = 400;
     for (let i = 0; i < movementIds.length; i += CHUNK_SIZE) {
       const chunk = movementIds.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
+      const batch = writeBatch(db!);
       for (const mId of chunk) {
         if (!mId) continue;
         const safeId = mId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-        batch.delete(doc(db, 'movements', safeId));
+        batch.delete(doc(db!, 'movements', safeId));
       }
       await batch.commit();
     }
@@ -752,7 +815,7 @@ export async function commitAtomicStockOperationToFirebase(
           if (resolvedCustomerToWrite?.id) {
             tx.set(
               doc(db!, 'customers', makeSafeDocId(resolvedCustomerToWrite.id)),
-              cleanForFirestore(resolvedCustomerToWrite) as any
+              sanitizeCustomerForFirestore(resolvedCustomerToWrite) as any
             );
           }
           if (payload.saleReturn?.id) {
@@ -877,7 +940,12 @@ export async function commitAtomicStockOperationToFirebase(
       }
       const fallbackCustomer = payload.customer || payload.customerBalanceDelta?.fallbackCustomer;
       if (fallbackCustomer?.id) {
-        ops.push({ kind: 'set', col: 'customers', id: fallbackCustomer.id, data: fallbackCustomer });
+        ops.push({
+          kind: 'set',
+          col: 'customers',
+          id: fallbackCustomer.id,
+          data: sanitizeCustomerForFirestore(fallbackCustomer),
+        });
       }
       if (payload.saleReturn?.id) {
         ops.push({ kind: 'set', col: 'returns', id: payload.saleReturn.id, data: payload.saleReturn });
@@ -928,12 +996,12 @@ export async function commitAtomicStockOperationToFirebase(
 }
 
 export async function saveStockToFirebase(st: WarehouseStock): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !st?.articleId || !st?.warehouseId) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !st?.articleId || !st?.warehouseId) return;
   try {
     const rawId = `${st.articleId}_${st.warehouseId}`;
     const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
     // Replace stock document atomically (no merge:true) so dropped/zeroed brandBreakdown keys are never resurrected
-    await setDoc(doc(db, 'stocks', safeId), cleanForFirestore(st));
+    await setDoc(doc(db!, 'stocks', safeId), cleanForFirestore(st));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `stocks/${st.articleId}_${st.warehouseId}`);
   }
@@ -945,13 +1013,13 @@ export async function saveStockToFirebase(st: WarehouseStock): Promise<void> {
  * can NEVER clobber a concurrent sale, transfer, or stock entry from another device.
  */
 export async function saveStockLocationFieldsToFirebase(st: WarehouseStock): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !st?.articleId || !st?.warehouseId) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !st?.articleId || !st?.warehouseId) return;
   const rawId = `${st.articleId}_${st.warehouseId}`;
   const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-  const stockRef = doc(db, 'stocks', safeId);
+  const stockRef = doc(db!, 'stocks', safeId);
   const nowIso = new Date().toISOString();
   try {
-    await runTransaction(db, async (tx) => {
+    await runTransaction(db!, async (tx) => {
       const snap = await tx.get(stockRef);
       if (!snap.exists()) {
         tx.set(stockRef, cleanForFirestore({ ...st, updatedAt: nowIso }));
@@ -994,7 +1062,7 @@ export async function saveStockLocationFieldsToFirebase(st: WarehouseStock): Pro
 }
 
 export async function saveMultipleStocksToFirebase(stocksList: WarehouseStock[]): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !stocksList || stocksList.length === 0) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !stocksList || stocksList.length === 0) return;
   try {
     await commitBatchedItems('stocks', stocksList, (s) => `${s.articleId}_${s.warehouseId}`, {
       replaceDoc: true,
@@ -1005,17 +1073,17 @@ export async function saveMultipleStocksToFirebase(stocksList: WarehouseStock[])
 }
 
 export async function saveMovementToFirebase(mvt: StockMovement): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !mvt?.id) return;
+  if (!canWriteToCloud() || !mvt?.id) return;
   try {
     const safeId = mvt.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'movements', safeId), cleanForFirestore(mvt));
+    await setDoc(doc(db!, 'movements', safeId), cleanForFirestore(mvt));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `movements/${mvt.id}`);
   }
 }
 
 export async function saveMultipleMovementsToFirebase(movementsList: StockMovement[]): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !movementsList || movementsList.length === 0) return;
+  if (!canWriteToCloud() || !movementsList || movementsList.length === 0) return;
   try {
     await commitBatchedItems('movements', movementsList, (m) => m.id);
   } catch (err) {
@@ -1024,37 +1092,37 @@ export async function saveMultipleMovementsToFirebase(movementsList: StockMoveme
 }
 
 export async function saveWarehouseToFirebase(wh: Warehouse): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !wh?.id) return;
+  if (!canWriteToCloud() || !wh?.id) return;
   try {
     const safeId = wh.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'warehouses', safeId), cleanForFirestore(wh));
+    await setDoc(doc(db!, 'warehouses', safeId), cleanForFirestore(wh));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `warehouses/${wh.id}`, `Magasin ${wh.name || wh.id}`);
   }
 }
 
 export async function deleteWarehouseFromFirebase(warehouseId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !warehouseId) return;
+  if (!canWriteToCloud() || !warehouseId) return;
   try {
     const safeId = warehouseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'warehouses', safeId));
+    await deleteDoc(doc(db!, 'warehouses', safeId));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.DELETE, `warehouses/${warehouseId}`, `Suppression magasin ${warehouseId}`);
   }
 }
 
 export async function saveCustomerToFirebase(cust: Customer): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !cust?.id) return;
+  if (!canWriteToCloud() || !cust?.id) return;
   try {
     const safeId = cust.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'customers', safeId), cleanForFirestore(cust));
+    await setDoc(doc(db!, 'customers', safeId), sanitizeCustomerForFirestore(cust));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `customers/${cust.id}`, `Client ${cust.name || cust.id}`);
   }
 }
 
 export async function saveMultipleCustomersToFirebase(customersList: Customer[]): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !customersList || customersList.length === 0) return;
+  if (!canWriteToCloud() || !customersList || customersList.length === 0) return;
   try {
     await commitBatchedItems('customers', customersList, (c) => c.id);
   } catch (err) {
@@ -1063,56 +1131,56 @@ export async function saveMultipleCustomersToFirebase(customersList: Customer[])
 }
 
 export async function deleteCustomerFromFirebase(customerId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !customerId) return;
+  if (!canWriteToCloud() || !customerId) return;
   try {
     const safeId = customerId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'customers', safeId));
+    await deleteDoc(doc(db!, 'customers', safeId));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.DELETE, `customers/${customerId}`, `Suppression client ${customerId}`);
   }
 }
 
 export async function saveSaleToFirebase(sale: Sale): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !sale?.id) return;
+  if (!canWriteToCloud() || !sale?.id) return;
   try {
     const safeId = sale.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'sales', safeId), cleanForFirestore(sale));
+    await setDoc(doc(db!, 'sales', safeId), cleanForFirestore(sale));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `sales/${sale.id}`, `Vente ${sale.receiptNumber || sale.id}`);
   }
 }
 
 export async function deleteSaleFromFirebase(saleId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !saleId) return;
+  if (!canWriteToCloud() || !saleId) return;
   try {
     const safeId = saleId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'sales', safeId));
+    await deleteDoc(doc(db!, 'sales', safeId));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.DELETE, `sales/${saleId}`, `Suppression vente ${saleId}`);
   }
 }
 
 export async function savePaymentToFirebase(pay: PaymentRecord): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !pay?.id) return;
+  if (!canWriteToCloud() || !pay?.id) return;
   try {
     const safeId = pay.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'payments', safeId), cleanForFirestore(pay));
+    await setDoc(doc(db!, 'payments', safeId), cleanForFirestore(pay));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `payments/${pay.id}`, `Règlement ${pay.id}`);
   }
 }
 
 export async function deletePaymentsFromFirebase(paymentIds: string[]): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !paymentIds || paymentIds.length === 0) return;
+  if (!canWriteToCloud() || !paymentIds || paymentIds.length === 0) return;
   try {
     const CHUNK_SIZE = 400;
     for (let i = 0; i < paymentIds.length; i += CHUNK_SIZE) {
       const chunk = paymentIds.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
+      const batch = writeBatch(db!);
       for (const id of chunk) {
         if (!id) continue;
         const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-        batch.delete(doc(db, 'payments', safeId));
+        batch.delete(doc(db!, 'payments', safeId));
       }
       await batch.commit();
     }
@@ -1122,36 +1190,36 @@ export async function deletePaymentsFromFirebase(paymentIds: string[]): Promise<
 }
 
 export async function saveCashSessionToFirebase(cs: CashSession): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !cs?.id) return;
+  if (!canWriteToCloud() || !cs?.id) return;
   try {
     const safeId = cs.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'cashSessions', safeId), cleanForFirestore(cs));
+    await setDoc(doc(db!, 'cashSessions', safeId), cleanForFirestore(cs));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `cashSessions/${cs.id}`, `Session caisse ${cs.id}`);
   }
 }
 
 export async function saveCashMovementToFirebase(cm: CashMovement): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !cm?.id) return;
+  if (!canWriteToCloud() || !cm?.id) return;
   try {
     const safeId = cm.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'cashMovements', safeId), cleanForFirestore(cm));
+    await setDoc(doc(db!, 'cashMovements', safeId), cleanForFirestore(cm));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `cashMovements/${cm.id}`, `Mouvement caisse ${cm.id}`);
   }
 }
 
 export async function deleteCashMovementsFromFirebase(movementIds: string[]): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !movementIds || movementIds.length === 0) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !movementIds || movementIds.length === 0) return;
   try {
     const CHUNK_SIZE = 400;
     for (let i = 0; i < movementIds.length; i += CHUNK_SIZE) {
       const chunk = movementIds.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
+      const batch = writeBatch(db!);
       for (const id of chunk) {
         if (!id) continue;
         const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-        batch.delete(doc(db, 'cashMovements', safeId));
+        batch.delete(doc(db!, 'cashMovements', safeId));
       }
       await batch.commit();
     }
@@ -1161,110 +1229,110 @@ export async function deleteCashMovementsFromFirebase(movementIds: string[]): Pr
 }
 
 export async function saveSupplierToFirebase(supp: Supplier): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !supp?.id) return;
+  if (!canWriteToCloud() || !supp?.id) return;
   try {
     const safeId = supp.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'suppliers', safeId), cleanForFirestore(supp));
+    await setDoc(doc(db!, 'suppliers', safeId), cleanForFirestore(supp));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `suppliers/${supp.id}`, `Fournisseur ${supp.name || supp.id}`);
   }
 }
 
 export async function deleteSupplierFromFirebase(supplierId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !supplierId) return;
+  if (!canWriteToCloud() || !supplierId) return;
   try {
     const safeId = supplierId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'suppliers', safeId));
+    await deleteDoc(doc(db!, 'suppliers', safeId));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.DELETE, `suppliers/${supplierId}`, `Suppression fournisseur ${supplierId}`);
   }
 }
 
 export async function saveSupplierOrderToFirebase(po: SupplierOrder): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !po?.id) return;
+  if (!canWriteToCloud() || !po?.id) return;
   try {
     const safeId = po.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'supplierOrders', safeId), cleanForFirestore(po));
+    await setDoc(doc(db!, 'supplierOrders', safeId), cleanForFirestore(po));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `supplierOrders/${po.id}`, `Commande fournisseur ${po.orderNumber || po.id}`);
   }
 }
 
 export async function deleteSupplierOrderFromFirebase(orderId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !orderId) return;
+  if (!canWriteToCloud() || !orderId) return;
   try {
     const safeId = orderId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'supplierOrders', safeId));
+    await deleteDoc(doc(db!, 'supplierOrders', safeId));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.DELETE, `supplierOrders/${orderId}`, `Suppression commande ${orderId}`);
   }
 }
 
 export async function saveQuoteToFirebase(quote: Quote): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !quote?.id) return;
+  if (!canWriteToCloud() || !quote?.id) return;
   try {
     const safeId = quote.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'quotes', safeId), cleanForFirestore(quote));
+    await setDoc(doc(db!, 'quotes', safeId), cleanForFirestore(quote));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `quotes/${quote.id}`, `Devis ${quote.quoteNumber || quote.id}`);
   }
 }
 
 export async function deleteQuoteFromFirebase(quoteId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !quoteId) return;
+  if (!canWriteToCloud() || !quoteId) return;
   try {
     const safeId = quoteId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'quotes', safeId));
+    await deleteDoc(doc(db!, 'quotes', safeId));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.DELETE, `quotes/${quoteId}`, `Suppression devis ${quoteId}`);
   }
 }
 
 export async function saveInventoryToFirebase(inv: InventorySession): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !inv?.id) return;
+  if (!canWriteToCloud() || !inv?.id) return;
   try {
     const safeId = inv.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'inventories', safeId), cleanForFirestore(inv));
+    await setDoc(doc(db!, 'inventories', safeId), cleanForFirestore(inv));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `inventories/${inv.id}`, `Inventaire ${inv.code || inv.id}`);
   }
 }
 
 export async function deleteInventoryFromFirebase(inventoryId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !inventoryId) return;
+  if (!canWriteToCloud() || !inventoryId) return;
   try {
     const safeId = inventoryId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'inventories', safeId));
+    await deleteDoc(doc(db!, 'inventories', safeId));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.DELETE, `inventories/${inventoryId}`, `Suppression inventaire ${inventoryId}`);
   }
 }
 
 export async function saveReturnToFirebase(ret: SaleReturn): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !ret?.id) return;
+  if (!canWriteToCloud() || !ret?.id) return;
   try {
     const safeId = ret.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'returns', safeId), cleanForFirestore(ret));
+    await setDoc(doc(db!, 'returns', safeId), cleanForFirestore(ret));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.WRITE, `returns/${ret.id}`, `Retour ${ret.returnNumber || ret.id}`);
   }
 }
 
 export async function deleteReturnFromFirebase(returnId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !returnId) return;
+  if (!canWriteToCloud() || !returnId) return;
   try {
     const safeId = returnId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'returns', safeId));
+    await deleteDoc(doc(db!, 'returns', safeId));
   } catch (err) {
     reportNonTransactionalWriteError(err, OperationType.DELETE, `returns/${returnId}`, `Suppression retour ${returnId}`);
   }
 }
 
 export async function saveCompanyInfoToFirebase(info: CompanyInfo): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded() || !info) return;
+  if (!canWriteToCloud() || !info) return;
   try {
     await setDoc(
-      doc(db, 'companyInfo', 'main'),
+      doc(db!, 'companyInfo', 'main'),
       cleanForFirestore({ ...info, id: 'main', updatedAt: info.updatedAt || new Date().toISOString() }),
       { merge: true }
     );
@@ -1277,10 +1345,10 @@ export async function saveSharedSettingsToFirebase(partial: {
   isStockFrozen?: boolean;
   boutiqueWarehouseId?: string;
 }): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || isQuotaExceeded()) return;
+  if (!canWriteToCloud()) return;
   try {
     await setDoc(
-      doc(db, 'companyInfo', 'main'),
+      doc(db!, 'companyInfo', 'main'),
       cleanForFirestore({
         ...partial,
         id: 'main',
@@ -1329,19 +1397,19 @@ export function sanitizePendingSaleForFirestore(draft: SavedSaleDraft): SavedSal
 }
 
 export async function savePendingSaleToFirebase(draft: SavedSaleDraft): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !draft?.id || !Array.isArray(draft.items) || draft.items.length === 0) {
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !draft?.id || !Array.isArray(draft.items) || draft.items.length === 0) {
     return;
   }
   try {
     const sanitized = sanitizePendingSaleForFirestore(draft);
-    await setDoc(doc(db, 'pendingSales', sanitized.id), sanitized);
+    await setDoc(doc(db!, 'pendingSales', sanitized.id), sanitized);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `pendingSales/${draft.id}`);
   }
 }
 
 export async function saveMultiplePendingSalesToFirebase(drafts: SavedSaleDraft[]): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !drafts || drafts.length === 0) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !drafts || drafts.length === 0) return;
   const valid = drafts
     .filter((d) => d && d.id && Array.isArray(d.items) && d.items.length > 0)
     .map(sanitizePendingSaleForFirestore);
@@ -1354,10 +1422,10 @@ export async function saveMultiplePendingSalesToFirebase(drafts: SavedSaleDraft[
 }
 
 export async function deletePendingSaleFromFirebase(draftId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !draftId) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !draftId) return;
   try {
     const safeId = draftId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'pendingSales', safeId));
+    await deleteDoc(doc(db!, 'pendingSales', safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `pendingSales/${draftId}`);
   }
@@ -1366,10 +1434,10 @@ export async function deletePendingSaleFromFirebase(draftId: string): Promise<vo
 export async function saveReplenishmentQueueItemToFirebase(
   item: ReplenishmentQueueItem
 ): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !item?.id) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !item?.id) return;
   try {
     const safeId = item.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'replenishmentQueue', safeId), cleanForFirestore({ ...item, id: safeId }));
+    await setDoc(doc(db!, 'replenishmentQueue', safeId), cleanForFirestore({ ...item, id: safeId }));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `replenishmentQueue/${item.id}`);
   }
@@ -1378,7 +1446,7 @@ export async function saveReplenishmentQueueItemToFirebase(
 export async function saveMultipleReplenishmentQueueItemsToFirebase(
   items: ReplenishmentQueueItem[]
 ): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !items || items.length === 0) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !items || items.length === 0) return;
   try {
     await commitBatchedItems(
       'replenishmentQueue',
@@ -1395,10 +1463,10 @@ export async function saveMultipleReplenishmentQueueItemsToFirebase(
 }
 
 export async function deleteReplenishmentQueueItemFromFirebase(itemId: string): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !itemId) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !itemId) return;
   try {
     const safeId = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'replenishmentQueue', safeId));
+    await deleteDoc(doc(db!, 'replenishmentQueue', safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `replenishmentQueue/${itemId}`);
   }
@@ -1407,16 +1475,16 @@ export async function deleteReplenishmentQueueItemFromFirebase(itemId: string): 
 export async function deleteMultipleReplenishmentQueueItemsFromFirebase(
   itemIds: string[]
 ): Promise<void> {
-  if (!db || !isFirebaseSyncAllowed() || !itemIds || itemIds.length === 0) return;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !itemIds || itemIds.length === 0) return;
   try {
     const CHUNK_SIZE = 400;
     for (let i = 0; i < itemIds.length; i += CHUNK_SIZE) {
       const chunk = itemIds.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
+      const batch = writeBatch(db!);
       for (const rawId of chunk) {
         if (!rawId) continue;
         const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-        batch.delete(doc(db, 'replenishmentQueue', safeId));
+        batch.delete(doc(db!, 'replenishmentQueue', safeId));
       }
       await batch.commit();
     }
@@ -1639,10 +1707,10 @@ export async function wipeAllFromFirebase(options?: {
 }
 
 export async function saveUserToFirebase(user: UserProfile): Promise<boolean> {
-  if (!db || !isFirebaseSyncAllowed() || !user?.id) return false;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !user?.id) return false;
   try {
     const safeId = user.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await setDoc(doc(db, 'users', safeId), cleanForFirestore(user));
+    await setDoc(doc(db!, 'users', safeId), cleanForFirestore(user));
     return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${user.id}`);
@@ -1651,10 +1719,10 @@ export async function saveUserToFirebase(user: UserProfile): Promise<boolean> {
 }
 
 export async function deleteUserFromFirebase(userId: string): Promise<boolean> {
-  if (!db || !isFirebaseSyncAllowed() || !userId) return false;
+  if (!canWriteToCloud({ ignoreQuotaSkip: true }) || !userId) return false;
   try {
     const safeId = userId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-    await deleteDoc(doc(db, 'users', safeId));
+    await deleteDoc(doc(db!, 'users', safeId));
     return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `users/${userId}`);

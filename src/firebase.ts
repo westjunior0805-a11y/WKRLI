@@ -263,6 +263,29 @@ export const auth: { currentUser: FirebaseUser | null } = { currentUser: null };
 
 const LOCAL_AUTH_STORAGE_KEY = 'equipstock_local_auth_user_v1';
 const authListeners = new Set<(user: FirebaseUser | null) => void>();
+let initialAuthResolved = isPreviewEnv || !firebaseAuth;
+const authReadyListeners = new Set<(ready: boolean) => void>();
+
+function markInitialAuthResolved() {
+  if (!initialAuthResolved) {
+    initialAuthResolved = true;
+    authReadyListeners.forEach((cb) => {
+      try {
+        cb(true);
+      } catch {
+        // Ignore listener errors
+      }
+    });
+  }
+}
+
+export function onFirebaseAuthReady(callback: (ready: boolean) => void): () => void {
+  authReadyListeners.add(callback);
+  callback(initialAuthResolved);
+  return () => {
+    authReadyListeners.delete(callback);
+  };
+}
 
 function mapFirebaseSdkUser(u: User | null): FirebaseUser | null {
   if (!u) return null;
@@ -301,6 +324,7 @@ if (firebaseAuth && !isPreviewEnv) {
   }
   onAuthStateChanged(firebaseAuth, (sdkUser: User | null) => {
     notifyAuthListeners(mapFirebaseSdkUser(sdkUser));
+    markInitialAuthResolved();
   });
 }
 

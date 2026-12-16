@@ -170,6 +170,7 @@ import {
 import { idbSetItem, idbGetItem, idbGetAllItems, idbRemoveItem } from '../utils/indexedDbStorage';
 import {
   onAuthChanged,
+  onFirebaseAuthReady,
   FirebaseUser,
   signInWithGoogle,
   logoutUser,
@@ -235,6 +236,7 @@ interface StockContextType {
   setCurrentUser: (user: UserProfile) => void;
   users: UserProfile[];
   firebaseUser: FirebaseUser | null;
+  isFirebaseAuthReady: boolean;
   isAuthenticated: boolean;
   isCheckingSession: boolean;
   authenticateOperator: (
@@ -1932,14 +1934,26 @@ const clearActiveSession = () => {
 export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Real Firebase Auth user state (synced live with Firebase SDK on deployed hosts)
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState<boolean>(() =>
+    isAiStudioPreviewEnvironment()
+  );
 
   useEffect(() => {
-    const unsub = onAuthChanged((u) => {
+    const unsubAuth = onAuthChanged((u) => {
       setFirebaseUser(u);
+      if (u && u.emailVerified) {
+        notifyStockSyncError(null);
+      }
+    });
+    const unsubReady = onFirebaseAuthReady((ready) => {
+      setIsFirebaseAuthReady(ready);
     });
     return () => {
       try {
-        unsub();
+        unsubAuth();
+      } catch {}
+      try {
+        unsubReady();
       } catch {}
     };
   }, []);
@@ -4455,38 +4469,46 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true };
   };
 
+  const customersRef = useRef<Customer[]>(customers);
+  customersRef.current = customers;
+
   // Réconciliation automatique stricte :
   // Montant de la créance = Somme des achats (à crédit, hors achats payés directement) - Somme des acomptes
   useEffect(() => {
-    setCustomers((prev) => {
-      let hasChanged = false;
-      const updatedList: Customer[] = [];
-      const toSaveInCloud: Customer[] = [];
+    const currentCustomers = customersRef.current;
+    if (!currentCustomers || currentCustomers.length === 0) return;
 
-      for (const c of prev) {
-        const summary = getCustomerCreditSummary(c, sales, payments);
-        const curDebt = Number(c.outstandingBalance) || 0;
-        const curDeposit = Number(c.depositBalance) || 0;
-        if (curDebt !== summary.creance || curDeposit !== summary.avanceDisponible) {
-          hasChanged = true;
-          const updatedCustomer: Customer = {
-            ...c,
-            outstandingBalance: summary.creance,
-            depositBalance: summary.avanceDisponible,
-          };
-          updatedList.push(updatedCustomer);
-          toSaveInCloud.push(updatedCustomer);
-        } else {
-          updatedList.push(c);
-        }
+    let hasChanged = false;
+    const updatedList: Customer[] = [];
+    const toSaveInCloud: Customer[] = [];
+
+    for (const c of currentCustomers) {
+      const summary = getCustomerCreditSummary(c, sales, payments, currentCustomers);
+      const curDebt = Number(c.outstandingBalance) || 0;
+      const curDeposit = Number(c.depositBalance) || 0;
+      if (curDebt !== summary.creance || curDeposit !== summary.avanceDisponible) {
+        hasChanged = true;
+        const updatedCustomer: Customer = {
+          ...c,
+          outstandingBalance: summary.creance,
+          depositBalance: summary.avanceDisponible,
+        };
+        updatedList.push(updatedCustomer);
+        toSaveInCloud.push(updatedCustomer);
+      } else {
+        updatedList.push(c);
       }
+    }
 
-      if (!hasChanged) return prev;
-      safeSetLocalStorage('customers', updatedList);
+    if (!hasChanged) return;
+    setCustomers(updatedList);
+    safeSetLocalStorage('customers', updatedList);
+
+    // Only push background balance reconciliations to Firestore once verified Google Cloud auth is active
+    if (!IS_AI_STUDIO_DEMO && isAuthenticated && firebaseUser?.emailVerified) {
       toSaveInCloud.forEach((u) => saveCustomerToFirebase(u).catch(() => {}));
-      return updatedList;
-    });
-  }, [sales, payments]);
+    }
+  }, [sales, payments, firebaseUser, isAuthenticated]);
 
   // Cash Register Management (Centralized Counter Cash Register — Independent of Warehouses)
   const openCashSession = (params: {
@@ -6885,22 +6907,22 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     if (affectedCustomerIds.size > 0) {
       const nowIso = new Date().toISOString();
-      setCustomers((prev) => {
-        const nextCusts = prev.map((c) => {
-          if (!affectedCustomerIds.has(c.id)) return c;
-          const summary = getCustomerCreditSummary(c, nextSales, nextPayments);
-          const updated: Customer = {
-            ...c,
-            outstandingBalance: summary.creance,
-            depositBalance: summary.avanceDisponible,
-            updatedAt: nowIso,
-          };
-          saveCustomerToFirebase(updated).catch(console.warn);
-          return updated;
-        });
-        safeSetLocalStorage('customers', nextCusts);
-        return nextCusts;
+      const updatedCustomersToSync: Customer[] = [];
+      const nextCusts = customers.map((c) => {
+        if (!affectedCustomerIds.has(c.id)) return c;
+        const summary = getCustomerCreditSummary(c, nextSales, nextPayments, customers);
+        const updated: Customer = {
+          ...c,
+          outstandingBalance: summary.creance,
+          depositBalance: summary.avanceDisponible,
+          updatedAt: nowIso,
+        };
+        updatedCustomersToSync.push(updated);
+        return updated;
       });
+      setCustomers(nextCusts);
+      safeSetLocalStorage('customers', nextCusts);
+      updatedCustomersToSync.forEach((u) => saveCustomerToFirebase(u).catch(console.warn));
     }
 
     // -----------------------------------------------------------------------
@@ -7391,22 +7413,22 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     // 4. Recompute exact Customer Debt & Avoir balance strictly from nextSales & nextPayments (single source of truth)
     if (sale.customerId) {
-      setCustomers((prev) => {
-        const nextCusts = prev.map((c) => {
-          if (c.id !== sale.customerId) return c;
-          const summary = getCustomerCreditSummary(c, nextSales, nextPayments);
-          const updated: Customer = {
-            ...c,
-            outstandingBalance: summary.creance,
-            depositBalance: summary.avanceDisponible,
-            updatedAt: nowIso,
-          };
-          saveCustomerToFirebase(updated).catch(console.warn);
-          return updated;
-        });
-        safeSetLocalStorage('customers', nextCusts);
-        return nextCusts;
+      const updatedCustomersToSync: Customer[] = [];
+      const nextCusts = customers.map((c) => {
+        if (c.id !== sale.customerId) return c;
+        const summary = getCustomerCreditSummary(c, nextSales, nextPayments, customers);
+        const updated: Customer = {
+          ...c,
+          outstandingBalance: summary.creance,
+          depositBalance: summary.avanceDisponible,
+          updatedAt: nowIso,
+        };
+        updatedCustomersToSync.push(updated);
+        return updated;
       });
+      setCustomers(nextCusts);
+      safeSetLocalStorage('customers', nextCusts);
+      updatedCustomersToSync.forEach((u) => saveCustomerToFirebase(u).catch(console.warn));
     }
 
     return { success: true, returnRecord };
@@ -15824,6 +15846,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCurrentUser,
       users,
       firebaseUser,
+      isFirebaseAuthReady,
       isAuthenticated,
       isCheckingSession,
       authenticateOperator,
@@ -15980,6 +16003,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       currentUser,
       users,
       firebaseUser,
+      isFirebaseAuthReady,
       isAuthenticated,
       isCheckingSession,
       currentPermissions,

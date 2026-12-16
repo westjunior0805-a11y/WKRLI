@@ -77,7 +77,7 @@ service cloud.firestore {
     }
 
     function isValidOptionalString(data, field, maxLen) {
-      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
 
     function isValidAuthorizedEmail(data) {
@@ -97,7 +97,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() > 0 && data.name.size() <= 150
         && data.email is string && data.email.size() > 0 && data.email.size() <= 200
         && data.role in ['ADMIN', 'RESPONSABLE', 'MAGASINIER']
-        && (!('isActive' in data) || data.isActive is bool)
+        && (!('isActive' in data) || data.isActive == null || data.isActive is bool)
         && isValidOptionalString(data, 'pinCode', 240)
         && isValidOptionalString(data, 'phone', 50)
         && isValidOptionalString(data, 'assignedWarehouseId', 128)
@@ -110,11 +110,11 @@ service cloud.firestore {
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.mainReference is string && data.mainReference.size() > 0 && data.mainReference.size() <= 120
         && data.designation is string && data.designation.size() > 0 && data.designation.size() <= 300
-        && (!('purchasePrice' in data) || (data.purchasePrice is number && data.purchasePrice >= 0))
-        && (!('salePrice' in data) || (data.salePrice is number && data.salePrice >= 0))
-        && (!('minStockThreshold' in data) || (data.minStockThreshold is number && data.minStockThreshold >= 0))
-        && (!('brandOffers' in data) || (data.brandOffers is list && data.brandOffers.size() <= 100))
-        && (!('equivalentReferences' in data) || (data.equivalentReferences is list && data.equivalentReferences.size() <= 100));
+        && (!('purchasePrice' in data) || data.purchasePrice == null || (data.purchasePrice is number && data.purchasePrice >= 0))
+        && (!('salePrice' in data) || data.salePrice == null || (data.salePrice is number && data.salePrice >= 0))
+        && (!('minStockThreshold' in data) || data.minStockThreshold == null || (data.minStockThreshold is number && data.minStockThreshold >= 0))
+        && (!('brandOffers' in data) || data.brandOffers == null || (data.brandOffers is list && data.brandOffers.size() <= 100))
+        && (!('equivalentReferences' in data) || data.equivalentReferences == null || (data.equivalentReferences is list && data.equivalentReferences.size() <= 100));
     }
 
     function isValidWarehouse(data) {
@@ -123,7 +123,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() > 0 && data.name.size() <= 160
         && isValidOptionalString(data, 'code', 64)
         && isValidOptionalString(data, 'address', 300)
-        && (!('isActive' in data) || data.isActive is bool);
+        && (!('isActive' in data) || data.isActive == null || data.isActive is bool);
     }
 
     function isValidStock(data) {
@@ -132,7 +132,7 @@ service cloud.firestore {
         && data.warehouseId is string && data.warehouseId.size() > 0 && data.warehouseId.size() <= 128
         && data.quantity is number && data.quantity >= 0 && data.quantity <= 10000000
         && isValidOptionalString(data, 'shelfLocation', 300)
-        && (!('locationSlots' in data) || (data.locationSlots is list && data.locationSlots.size() <= 100));
+        && (!('locationSlots' in data) || data.locationSlots == null || (data.locationSlots is list && data.locationSlots.size() <= 100));
     }
 
     function isValidMovement(data) {
@@ -148,9 +148,9 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name'])
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.name is string && data.name.size() > 0 && data.name.size() <= 200
-        && (!('outstandingBalance' in data) || data.outstandingBalance is number)
-        && (!('depositBalance' in data) || data.depositBalance is number)
-        && (!('creditLimit' in data) || (data.creditLimit is number && data.creditLimit >= 0))
+        && (!('outstandingBalance' in data) || data.outstandingBalance == null || data.outstandingBalance is number)
+        && (!('depositBalance' in data) || data.depositBalance == null || data.depositBalance is number)
+        && (!('creditLimit' in data) || data.creditLimit == null || (data.creditLimit is number && data.creditLimit >= 0))
         && isValidOptionalString(data, 'phone', 64)
         && isValidOptionalString(data, 'email', 200);
     }
@@ -161,8 +161,8 @@ service cloud.firestore {
         && data.date is string && data.date.size() <= 64
         && data.items is list && data.items.size() <= 300
         && data.totalAmount is number && data.totalAmount >= 0
-        && (!('totalPaid' in data) || (data.totalPaid is number && data.totalPaid >= 0))
-        && (!('status' in data) || data.status in ['VALIDATED', 'CANCELLED', 'REFUNDED']);
+        && (!('totalPaid' in data) || data.totalPaid == null || (data.totalPaid is number && data.totalPaid >= 0))
+        && (!('status' in data) || data.status == null || data.status in ['VALIDATED', 'CANCELLED', 'REFUNDED']);
     }
 
     function isValidPayment(data) {
@@ -178,7 +178,7 @@ service cloud.firestore {
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.warehouseId is string && data.warehouseId.size() > 0 && data.warehouseId.size() <= 128
         && data.status in ['OPEN', 'FROZEN', 'CLOSED']
-        && (!('initialCashFloat' in data) || data.initialCashFloat is number);
+        && (!('initialCashFloat' in data) || data.initialCashFloat == null || data.initialCashFloat is number);
     }
 
     function isValidCashMovement(data) {
@@ -228,7 +228,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'name', 200)
         && isValidOptionalString(data, 'shortName', 64)
         && isValidOptionalString(data, 'slogan', 300)
-        && (!('isStockFrozen' in data) || data.isStockFrozen is bool)
+        && (!('isStockFrozen' in data) || data.isStockFrozen == null || data.isStockFrozen is bool)
         && isValidOptionalString(data, 'boutiqueWarehouseId', 128);
     }
 
@@ -266,7 +266,7 @@ service cloud.firestore {
         && data.addedByUserName is string && data.addedByUserName.size() <= 120
         && data.addedAt is string && data.addedAt.size() <= 64
         && data.updatedAt is string && data.updatedAt.size() <= 64
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300));
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 300));
     }
 
     function isValidPendingSale(data) {

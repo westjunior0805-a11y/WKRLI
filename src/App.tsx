@@ -12,6 +12,7 @@ import { LoginView } from './components/auth/LoginView';
 import type { TransferPrefillPayload } from './components/movements/StockTransferModal';
 import { NotificationToast, ToastMessage } from './components/common/NotificationToast';
 import { getCompanyDisplayName } from './utils/companyDisplay';
+import { isAiStudioPreviewEnvironment } from './firebase';
 
 // Lazy-loaded screen views for fast initial bundle boot
 const DashboardView = lazy(() =>
@@ -115,6 +116,7 @@ import {
   Users,
   Award,
   ArrowLeftRight,
+  CloudOff,
 } from 'lucide-react';
 
 interface ModuleSubTab {
@@ -138,9 +140,14 @@ function AppContent() {
     getTotalStockForArticle,
     companyInfo,
     currentPermissions,
+    firebaseUser,
+    isFirebaseAuthReady,
+    loginWithGoogle,
     stockSyncError,
     dismissStockSyncError,
   } = useStock();
+
+  const [isReconnectingCloud, setIsReconnectingCloud] = useState(false);
 
   // Control whether the login gate is explicitly opened for operator switching
   const [showAuthGate, setShowAuthGate] = useState<boolean>(false);
@@ -594,6 +601,46 @@ function AppContent() {
           />
 
           <main className="flex-1 px-3 py-4 pb-20 sm:px-8 sm:py-6 sm:pb-24 lg:px-10 lg:py-8 lg:pb-8 max-w-[1400px] w-full mx-auto space-y-4 sm:space-y-6">
+            {!isAiStudioPreviewEnvironment() && isFirebaseAuthReady && !firebaseUser && (
+              <div
+                role="status"
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-sm"
+              >
+                <div className="flex items-start gap-2.5">
+                  <CloudOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                  <div>
+                    <div className="font-bold">
+                      Session Google Cloud non connectée — Synchronisation temps réel en pause
+                    </div>
+                    <p className="mt-0.5 text-amber-900">
+                      Votre session PIN locale a été restaurée, mais la connexion Google est nécessaire pour enregistrer vos opérations dans Cloud Firestore.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isReconnectingCloud}
+                  onClick={async () => {
+                    setIsReconnectingCloud(true);
+                    try {
+                      await loginWithGoogle();
+                      addToast('success', 'Cloud connecté', 'La synchronisation Cloud Firestore est réactivée.');
+                    } catch (err: any) {
+                      addToast(
+                        'error',
+                        'Connexion Google échouée',
+                        err?.message || 'Impossible de connecter votre compte Google.'
+                      );
+                    } finally {
+                      setIsReconnectingCloud(false);
+                    }
+                  }}
+                  className="shrink-0 rounded-md bg-[#111111] px-3.5 py-2 text-xs font-bold text-[#FFCD11] hover:bg-[#262626] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {isReconnectingCloud ? 'Connexion…' : 'Connecter Google Cloud'}
+                </button>
+              </div>
+            )}
             {stockSyncError && (
               <div
                 role="alert"
