@@ -80,6 +80,7 @@ export const SalesHistoryView: React.FC = () => {
     currentUser,
   } = useStock();
   const [saleToDelete, setSaleToDelete] = useState<Sale | null>(null);
+  const [deleteSaleError, setDeleteSaleError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
@@ -1321,10 +1322,19 @@ export const SalesHistoryView: React.FC = () => {
               )}
             </p>
 
+            {deleteSaleError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 font-medium">
+                {deleteSaleError}
+              </div>
+            )}
+
             <div className="pt-2 flex justify-end gap-2 text-xs">
               <button
                 type="button"
-                onClick={() => setSaleToDelete(null)}
+                onClick={() => {
+                  setSaleToDelete(null);
+                  setDeleteSaleError(null);
+                }}
                 className="px-4 py-2 text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 font-medium cursor-pointer"
               >
                 Annuler
@@ -1332,7 +1342,12 @@ export const SalesHistoryView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  deleteSale(saleToDelete.id);
+                  const res = deleteSale(saleToDelete.id);
+                  if (!res.success) {
+                    setDeleteSaleError(res.error || 'Suppression refusée.');
+                    return;
+                  }
+                  setDeleteSaleError(null);
                   setSaleToDelete(null);
                 }}
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg shadow-xs cursor-pointer inline-flex items-center gap-1.5"

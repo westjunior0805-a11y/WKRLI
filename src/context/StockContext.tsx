@@ -103,6 +103,9 @@ import {
   saveUserToFirebase,
   deleteUserFromFirebase,
   downloadUsersFromFirebase,
+  syncAuthorizedEmailToFirebase,
+  deleteAuthorizedEmailFromFirebase,
+  syncAllAuthorizedEmailsToFirebase,
   subscribeToCollection,
   saveArticleToFirebase,
   saveMultipleArticlesToFirebase,
@@ -154,11 +157,14 @@ import {
   testFirestoreConnection,
   orderBy,
   limit,
+  where,
 } from '../services/firebaseSync';
 import {
   StockDeltaOp,
   StockIntegrityReport,
   auditStockIntegrity,
+  getAvailableBrandStock,
+  mergeRecentAndOpenCreditSales,
   reconcileStockRecordStrict,
 } from '../utils/stockIntegrity';
 import { idbSetItem, idbGetItem, idbGetAllItems, idbRemoveItem } from '../utils/indexedDbStorage';
@@ -1086,9 +1092,6 @@ const filterCloudItemsAfterPurge = <T extends Record<string, any>>(
   const withoutDeleted = items.filter((item) => {
     if (!item) return false;
     if (isLegacyDemoRecord(item, colName)) {
-      if (colName === 'articles' && item.id) {
-        deleteArticleFromFirebase(String(item.id)).catch(() => {});
-      }
       return false;
     }
     if (colName === 'stocks') {
@@ -1375,18 +1378,30 @@ let seqSupp = Date.now() % 100000;
 export const generatePurchaseOrderId = (existingCount: number): string => {
   seqPo += 1;
   const year = new Date().getFullYear();
-  return `CMD-${year}-${String(existingCount + 1).padStart(4, '0')}`;
+  const suffix = `${(seqPo % 1296).toString(36).toUpperCase().padStart(2, '0')}${Math.random()
+    .toString(36)
+    .substring(2, 5)
+    .toUpperCase()}`;
+  return `CMD-${year}-${String(existingCount + 1).padStart(4, '0')}-${suffix}`;
 };
 
 export const generateQuoteId = (existingCount: number): string => {
   seqQuote += 1;
   const year = new Date().getFullYear();
-  return `DEV-${year}-${String(existingCount + 1).padStart(4, '0')}`;
+  const suffix = `${(seqQuote % 1296).toString(36).toUpperCase().padStart(2, '0')}${Math.random()
+    .toString(36)
+    .substring(2, 5)
+    .toUpperCase()}`;
+  return `DEV-${year}-${String(existingCount + 1).padStart(4, '0')}-${suffix}`;
 };
 
 export const generateSupplierId = (existingCount: number): string => {
   seqSupp += 1;
-  return `FOURN-${String(existingCount + 1).padStart(3, '0')}`;
+  const suffix = `${(seqSupp % 1296).toString(36).toUpperCase().padStart(2, '0')}${Math.random()
+    .toString(36)
+    .substring(2, 5)
+    .toUpperCase()}`;
+  return `FOURN-${String(existingCount + 1).padStart(3, '0')}-${suffix}`;
 };
 
 // Helper to ensure loaded arrays have 100% unique IDs (deduplicating any legacy duplicate keys)
@@ -1929,6 +1944,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
+  const pinAttemptsRef = useRef<Map<string, { fails: number; lockedUntil: number }>>(new Map());
+  const lastSyncedAllowlistKeyRef = useRef<string>('');
+
   // Users directory state (synced with Firestore and localStorage)
   const [users, setUsers] = useState<UserProfile[]>(() => {
     try {
@@ -1938,6 +1956,30 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return INITIAL_USERS;
     }
   });
+
+  // Automatically keep Firestore /authorizedEmails allowlist synchronized whenever an admin is signed in
+  useEffect(() => {
+    if (isAiStudioPreviewEnvironment()) return;
+    const authEmail = (firebaseUser?.email || '').trim().toLowerCase();
+    if (!authEmail || !firebaseUser?.emailVerified) return;
+    const isAdminCloudUser =
+      authEmail === 'westjunior0805@gmail.com' ||
+      users.some(
+        (u) => u.email.trim().toLowerCase() === authEmail && u.role === 'ADMIN' && u.isActive !== false
+      );
+    if (!isAdminCloudUser || users.length === 0) return;
+
+    const fingerprint = users
+      .map((u) => `${u.email.trim().toLowerCase()}:${u.role}:${u.isActive !== false ? 1 : 0}`)
+      .sort()
+      .join('|');
+    if (fingerprint === lastSyncedAllowlistKeyRef.current) return;
+    lastSyncedAllowlistKeyRef.current = fingerprint;
+
+    syncAllAuthorizedEmailsToFirebase(users).catch((err) => {
+      console.warn('Erreur synchronisation liste blanche authorizedEmails:', err);
+    });
+  }, [firebaseUser, users]);
 
   // Current active operator / user profile
   const [currentUser, setCurrentUser] = useState<UserProfile>(() => {
@@ -2340,6 +2382,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch (err) {
       console.warn('Could not persist pending sales locally:', err);
     }
+    idbSetItem('pending_sales', list).catch(() => {});
   }, []);
 
   const addPendingSale = useCallback(
@@ -2680,6 +2723,25 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       pendingSalesRef.current = validPendingSales;
       persistPendingSalesLocal(validPendingSales);
 
+      if (Array.isArray(cloudData.replenishmentQueue)) {
+        const validReplenishment = cloudData.replenishmentQueue
+          .filter(
+            (it: any) =>
+              it &&
+              typeof it.id === 'string' &&
+              typeof it.articleId === 'string' &&
+              typeof it.sourceWarehouseId === 'string' &&
+              typeof it.targetWarehouseId === 'string' &&
+              Number(it.quantity) > 0
+          )
+          .sort((a: any, b: any) =>
+            (b.updatedAt || b.addedAt || '').localeCompare(a.updatedAt || a.addedAt || '')
+          );
+        setReplenishmentQueue(validReplenishment);
+        replenishmentQueueRef.current = validReplenishment;
+        safeSetLocalStorage('replenishment_queue', validReplenishment);
+      }
+
       if (cloudData.companyInfoList && cloudData.companyInfoList.length > 0) {
         const remoteInfo =
           cloudData.companyInfoList.find((c: any) => c?.id === 'main') ||
@@ -2715,17 +2777,19 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     } catch (err) {
       setIsSyncing(false);
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.toLowerCase().includes('quota')) {
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const normalized = rawMessage.toLowerCase();
+      if (normalized.includes('quota')) {
         return {
           success: false,
-          message,
+          message: rawMessage,
         };
       }
-      setLastCloudSync(new Date());
       return {
-        success: true,
-        message: 'Stockage local actif.',
+        success: false,
+        message:
+          rawMessage ||
+          'Impossible de synchroniser avec Cloud Firestore (hors connexion ou accès refusé). Les données locales restent affichées.',
       };
     }
   };
@@ -2795,6 +2859,34 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           if (Array.isArray(idbMap.users?.value) && idbMap.users.value.length > 0) {
             setUsers((prev) => mergeEntities(prev, sanitizeUniqueList<UserProfile>(idbMap.users.value)));
+          }
+          if (Array.isArray(idbMap.replenishment_queue?.value) && idbMap.replenishment_queue.value.length > 0) {
+            const validQueue = (idbMap.replenishment_queue.value as ReplenishmentQueueItem[]).filter(
+              (it) =>
+                it &&
+                typeof it.id === 'string' &&
+                typeof it.articleId === 'string' &&
+                Number(it.quantity) > 0
+            );
+            if (validQueue.length > 0) {
+              setReplenishmentQueue((prev) => {
+                const merged = mergeEntities(prev, sanitizeUniqueList<ReplenishmentQueueItem>(validQueue));
+                replenishmentQueueRef.current = merged;
+                return merged;
+              });
+            }
+          }
+          if (Array.isArray(idbMap.pending_sales?.value) && idbMap.pending_sales.value.length > 0) {
+            const validDrafts = (idbMap.pending_sales.value as SavedSaleDraft[]).filter(
+              (d) => d && typeof d.id === 'string' && Array.isArray(d.items) && d.items.length > 0
+            );
+            if (validDrafts.length > 0) {
+              setPendingSales((prev) => {
+                const merged = mergeEntities(prev, sanitizeUniqueList<SavedSaleDraft>(validDrafts));
+                pendingSalesRef.current = merged;
+                return merged;
+              });
+            }
           }
           if (idbMap.company_info?.value && typeof idbMap.company_info.value === 'object') {
             setCompanyInfo((prev) => {
@@ -2915,6 +3007,21 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const INVENTORIES_LIMIT = 300;
     const RETURNS_LIMIT = 300;
 
+    // État combiné des deux flux ventes : fenêtre récente + toutes les factures à crédit ouvertes (impayées / partielles)
+    let latestRecentSales: Sale[] = [];
+    let latestOpenCreditSales: Sale[] = [];
+    let hasRecentSalesAuthoritative = false;
+    let hasOpenCreditSalesAuthoritative = false;
+    const syncMergedSales = () => {
+      setSales((prev) =>
+        mergeRecentAndOpenCreditSales(prev, latestRecentSales, latestOpenCreditSales, {
+          hasRecentAuthoritative: hasRecentSalesAuthoritative,
+          hasOpenCreditAuthoritative: hasOpenCreditSalesAuthoritative,
+          windowLimit: SALES_LIMIT,
+        })
+      );
+    };
+
     const unsubs: Array<() => void> = [
       subscribeToCollection<Article>('articles', (remoteItems, meta) => {
         if (!isMounted) return;
@@ -2951,14 +3058,35 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         'sales',
         (remoteItems, meta) => {
           if (!isMounted) return;
-          const clean = filterCloudItemsAfterPurge(remoteItems, 'sales', getPurgedTimestamps(), getDeletedIdsMap());
-          setSales((prev) =>
-            applyRemoteEntities(prev, clean, meta, { windowLimit: SALES_LIMIT })
+          latestRecentSales = filterCloudItemsAfterPurge(
+            remoteItems,
+            'sales',
+            getPurgedTimestamps(),
+            getDeletedIdsMap()
           );
+          hasRecentSalesAuthoritative = !meta.fromCache && !meta.hasPendingWrites && !isQuotaExceeded();
+          syncMergedSales();
           markCloudSyncedThrottled();
         },
         undefined,
         [orderBy('date', 'desc'), limit(SALES_LIMIT)]
+      ),
+      subscribeToCollection<Sale>(
+        'sales',
+        (remoteItems, meta) => {
+          if (!isMounted) return;
+          latestOpenCreditSales = filterCloudItemsAfterPurge(
+            remoteItems,
+            'sales',
+            getPurgedTimestamps(),
+            getDeletedIdsMap()
+          );
+          hasOpenCreditSalesAuthoritative = !meta.fromCache && !meta.hasPendingWrites && !isQuotaExceeded();
+          syncMergedSales();
+          markCloudSyncedThrottled();
+        },
+        undefined,
+        [where('paymentStatus', 'in', ['UNPAID', 'PARTIALLY_PAID']), limit(SALES_LIMIT)]
       ),
       subscribeToCollection<PaymentRecord>(
         'payments',
@@ -4130,22 +4258,24 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     if (targetPay.customerId) {
-      setCustomers((prev) => {
-        const nextCusts = prev.map((c) => {
-          if (c.id !== targetPay.customerId) return c;
-          const summary = getCustomerCreditSummary(c, nextSales, nextPayments);
-          const updated: Customer = {
-            ...c,
-            outstandingBalance: summary.creance,
-            depositBalance: summary.avanceDisponible,
-            updatedAt: nowIso,
-          };
-          saveCustomerToFirebase(updated).catch(console.warn);
-          return updated;
-        });
-        safeSetLocalStorage('customers', nextCusts);
-        return nextCusts;
+      let updatedCustomerRecord: Customer | null = null;
+      const nextCusts = customers.map((c) => {
+        if (c.id !== targetPay.customerId) return c;
+        const summary = getCustomerCreditSummary(c, nextSales, nextPayments, customers);
+        const updated: Customer = {
+          ...c,
+          outstandingBalance: summary.creance,
+          depositBalance: summary.avanceDisponible,
+          updatedAt: nowIso,
+        };
+        updatedCustomerRecord = updated;
+        return updated;
       });
+      setCustomers(nextCusts);
+      safeSetLocalStorage('customers', nextCusts);
+      if (updatedCustomerRecord) {
+        saveCustomerToFirebase(updatedCustomerRecord).catch(console.warn);
+      }
     }
 
     return { success: true };
@@ -4183,22 +4313,24 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     if (targetPay.customerId) {
-      setCustomers((prev) => {
-        const nextCusts = prev.map((c) => {
-          if (c.id !== targetPay.customerId) return c;
-          const summary = getCustomerCreditSummary(c, sales, nextPayments);
-          const updated: Customer = {
-            ...c,
-            outstandingBalance: summary.creance,
-            depositBalance: summary.avanceDisponible,
-            updatedAt: nowIso,
-          };
-          saveCustomerToFirebase(updated).catch(console.warn);
-          return updated;
-        });
-        safeSetLocalStorage('customers', nextCusts);
-        return nextCusts;
+      let updatedCustomerRecord: Customer | null = null;
+      const nextCusts = customers.map((c) => {
+        if (c.id !== targetPay.customerId) return c;
+        const summary = getCustomerCreditSummary(c, sales, nextPayments, customers);
+        const updated: Customer = {
+          ...c,
+          outstandingBalance: summary.creance,
+          depositBalance: summary.avanceDisponible,
+          updatedAt: nowIso,
+        };
+        updatedCustomerRecord = updated;
+        return updated;
       });
+      setCustomers(nextCusts);
+      safeSetLocalStorage('customers', nextCusts);
+      if (updatedCustomerRecord) {
+        saveCustomerToFirebase(updatedCustomerRecord).catch(console.warn);
+      }
     }
 
     return { success: true };
@@ -4970,8 +5102,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     setCashMovements((prev) => [cashInMvt, digitalOutMvt, ...prev]);
-    saveCashMovementToFirebase(digitalOutMvt).catch(console.warn);
-    saveCashMovementToFirebase(cashInMvt).catch(console.warn);
 
     // 3. Update session's theoreticalCash (increased by the transferred physical cash)
     const updatedSession = {
@@ -4981,7 +5111,17 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setCashSessions((prev) =>
       prev.map((s) => (s.id === activeSession.id ? updatedSession : s))
     );
-    saveCashSessionToFirebase(updatedSession).catch(console.warn);
+
+    // ATOMIC FIRESTORE TRANSACTION: both cash movements + live server cashSession delta together
+    commitAtomicStockOperationToFirebase({
+      operationLabel: `Transfert ${sourceLabel} vers tiroir`,
+      cashMovements: [digitalOutMvt, cashInMvt],
+      cashSessionDelta: {
+        sessionId: activeSession.id,
+        theoreticalCashDelta: params.amount,
+        fallbackSession: updatedSession,
+      },
+    }).catch(console.warn);
 
     return { success: true };
   };
@@ -5000,8 +5140,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const effectiveWarehouseId = wh.id;
     const shouldFreezeStock = Boolean(params.freezeStock || isStockFrozen);
 
-    // 1. Verify items and strict cumulative stock availability PER WAREHOUSE and PER SLOT
+    // 1. Verify items and strict cumulative stock availability PER WAREHOUSE, PER BRAND, and PER SLOT
     const requestedByWhPair = new Map<string, { articleId: string; warehouseId: string; qty: number }>();
+    const requestedByBrandKey = new Map<
+      string,
+      { articleId: string; warehouseId: string; brand: string; qty: number }
+    >();
     const requestedBySlotKey = new Map<
       string,
       { articleId: string; warehouseId: string; slotId: string; qty: number }
@@ -5029,6 +5173,36 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             warehouseId: targetWhId,
             qty: item.quantity,
           });
+        }
+
+        // Resolve item brand to enforce strict per-brand cumulative stock availability
+        const resolvedOffer =
+          article.brandOffers?.find((bo) => bo.id === item.selectedBrandOfferId) ||
+          (item.brand !== undefined
+            ? article.brandOffers?.find(
+                (bo) => cleanBrandName(bo.brand).toLowerCase() === cleanBrandName(item.brand).toLowerCase()
+              )
+            : article.brandOffers?.find((bo) => bo.isDefault) || article.brandOffers?.[0]);
+        const resolvedBrand =
+          item.brand !== undefined
+            ? cleanBrandName(item.brand)
+            : resolvedOffer
+            ? cleanBrandName(resolvedOffer.brand)
+            : cleanBrandName(article.brand);
+
+        if (resolvedBrand) {
+          const brandKey = `${item.articleId}__${targetWhId}__${resolvedBrand.toLowerCase()}`;
+          const prevBrand = requestedByBrandKey.get(brandKey);
+          if (prevBrand) {
+            prevBrand.qty += item.quantity;
+          } else {
+            requestedByBrandKey.set(brandKey, {
+              articleId: item.articleId,
+              warehouseId: targetWhId,
+              brand: resolvedBrand,
+              qty: item.quantity,
+            });
+          }
         }
 
         if (item.sourceLocationSlotId && !isVirtualLegacySlotId(item.sourceLocationSlotId)) {
@@ -5069,6 +5243,22 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return {
             success: false,
             error: `Stock insuffisant dans ${targetWh?.name || 'le magasin sélectionné'} pour ${article.mainReference} (${article.designation}). Disponible : ${whAvail} ${article.unit}, demandé : ${req.qty}.${otherHint}`,
+          };
+        }
+      }
+
+      // Strict per-brand cumulative check (prevents selling a brand that is out of stock)
+      for (const req of requestedByBrandKey.values()) {
+        const article = articles.find((a) => a.id === req.articleId)!;
+        const targetWh = warehouses.find((w) => w.id === req.warehouseId);
+        const stForBrand = stocks.find(
+          (s) => s.articleId === req.articleId && s.warehouseId === req.warehouseId
+        );
+        const brandCheck = getAvailableBrandStock(stForBrand, req.brand);
+        if (brandCheck.hasBrandTracking && brandCheck.available < req.qty) {
+          return {
+            success: false,
+            error: `Stock insuffisant pour la marque "${req.brand}" (${article.mainReference}) dans ${targetWh?.name || 'le magasin sélectionné'}. Disponible : ${brandCheck.available} ${article.unit}, demandé : ${req.qty}.`,
           };
         }
       }
@@ -5163,7 +5353,16 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const totalAmount = Math.max(0, subtotal - totalDiscount);
 
-    // 3. Compute payments
+    // 3. Validate and compute payments
+    for (const p of params.payments) {
+      if (!Number.isFinite(p.amount) || p.amount < 0) {
+        return {
+          success: false,
+          error: 'Montant de paiement invalide (les montants négatifs ou non numériques sont refusés).',
+        };
+      }
+    }
+
     const totalPaid = params.payments.reduce((sum, p) => sum + (p.amount || 0), 0);
     const remainingDue = Math.max(0, totalAmount - totalPaid);
 
@@ -5174,11 +5373,49 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       paymentStatus = 'PARTIALLY_PAID';
     }
 
-    // Check credit authorization if unpaid remainder
-    if (remainingDue > 0 && !params.customerId) {
+    // Check credit authorization and credit limit if unpaid remainder
+    if (remainingDue > 0) {
+      if (!params.customerId) {
+        return {
+          success: false,
+          error: `Une vente à crédit ou partiellement payée (reste dû : ${remainingDue.toLocaleString()} FCFA) requiert obligatoirement de sélectionner un client identifié.`,
+        };
+      }
+      const creditCustomer = customers.find((c) => c.id === params.customerId);
+      if (!creditCustomer) {
+        return {
+          success: false,
+          error: 'Le client sélectionné pour cette vente à crédit est introuvable.',
+        };
+      }
+      const loyaltyPolicy = normalizeLoyaltyPolicy(companyInfo.loyaltyPolicy);
+      const custLimit = Math.max(0, Number(creditCustomer.creditLimit) || 0);
+      if (loyaltyPolicy.creditLimitMode === 'BLOCK' && custLimit > 0) {
+        const currentSummary = getCustomerCreditSummary(creditCustomer, sales, payments);
+        const projectedCreance = Math.max(
+          0,
+          currentSummary.creance - currentSummary.avanceDisponible + remainingDue
+        );
+        if (projectedCreance > custLimit) {
+          return {
+            success: false,
+            error: `Plafond de crédit dépassé pour ${creditCustomer.name} : encours projeté ${projectedCreance.toLocaleString()} FCFA > plafond autorisé ${custLimit.toLocaleString()} FCFA.`,
+          };
+        }
+      }
+    }
+
+    const activeSession =
+      getActiveCashSession(effectiveWarehouseId) ||
+      cashSessions.find((s) => s.status === 'OPEN');
+
+    // Enforce open cash session for live cash (ESPECES) receipts
+    const hasCashPayment = params.payments.some((p) => p.method === 'ESPECES' && p.amount > 0);
+    if (hasCashPayment && !shouldFreezeStock && !activeSession) {
       return {
         success: false,
-        error: `Une vente à crédit ou partiellement payée (reste dû : ${remainingDue.toLocaleString()} FCFA) requiert obligatoirement de sélectionner un client identifié.`,
+        error:
+          'Aucune session de caisse ouverte. Veuillez ouvrir une caisse avant d’encaisser une vente en espèces.',
       };
     }
 
@@ -5197,10 +5434,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
     const nowIso = saleDateObj.toISOString();
-
-    const activeSession =
-      getActiveCashSession(effectiveWarehouseId) ||
-      cashSessions.find((s) => s.status === 'OPEN');
 
     const newSale: Sale = {
       id: saleId,
@@ -5316,7 +5549,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           customerId: params.customerId,
           customerName: newSale.customerName,
           cashSessionId: p.method === 'DIRECTION' ? undefined : activeSession?.id,
-          warehouseId: params.warehouseId,
+          warehouseId: effectiveWarehouseId,
           method: p.method,
           amount: p.amount,
           userId: currentUser.id,
@@ -5336,7 +5569,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           newCashMovements.push({
             id: generateCashMovementId('CSM-SALE'),
             cashSessionId: activeSession.id,
-            warehouseId: params.warehouseId,
+            warehouseId: effectiveWarehouseId,
             date: nowIso,
             type: isCash ? 'VENTE_ESPECES' : 'VENTE_DIGITAL',
             method: p.method,
@@ -5408,7 +5641,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       );
     }
 
-    // ATOMIC FIRESTORE TRANSACTION: commits live server stock deltas + movements + sale + payments + cash + customer together
+    // ATOMIC FIRESTORE TRANSACTION: commits live server stock deltas + movements + sale + payments + cashSession delta + customer credit delta together
     commitAtomicStockOperationToFirebase({
       operationLabel: `Vente ${receiptNumber}`,
       stockDeltas: shouldFreezeStock ? [] : saleStockDeltas,
@@ -5416,8 +5649,23 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       sale: newSale,
       payments: newPaymentRecords,
       cashMovements: newCashMovements,
-      cashSession: updatedSessionForTx,
-      customer: updatedCustomerForTx,
+      cashSessionDelta:
+        activeSession && cashAddedToDrawer > 0
+          ? {
+              sessionId: activeSession.id,
+              theoreticalCashDelta: cashAddedToDrawer,
+              fallbackSession: updatedSessionForTx,
+            }
+          : undefined,
+      customerBalanceDelta:
+        params.customerId && remainingDue > 0 && updatedCustomerForTx
+          ? {
+              customerId: params.customerId,
+              netCreditDelta: remainingDue,
+              updatedAt: nowIso,
+              fallbackCustomer: updatedCustomerForTx,
+            }
+          : undefined,
       warehouses,
     }).catch(console.warn);
 
@@ -5601,8 +5849,16 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true };
   };
 
-  // Operation: SUPPRESSION DÉFINITIVE D'UNE VENTE
+  // Operation: SUPPRESSION DÉFINITIVE D'UNE VENTE (RÉSERVÉ ADMINISTRATEUR)
   const deleteSale = (saleId: string): { success: boolean; error?: string; message?: string } => {
+    if (currentUser.role !== 'ADMIN') {
+      return {
+        success: false,
+        error:
+          'Action réservée aux administrateurs : seul un Administrateur peut supprimer définitivement une vente.',
+      };
+    }
+
     const sale = sales.find((s) => s.id === saleId);
     if (!sale) return { success: false, error: 'Vente introuvable.' };
 
@@ -5619,6 +5875,25 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ...(sale.returns || []).map((r) => r.returnNumber),
       ...linkedReturns.map((r) => r.returnNumber),
     ].filter(Boolean));
+
+    // Check associated cash movements BEFORE mutating: refuse to mutate a CLOSED cash session
+    const isLinkedCashMvt = (cm: CashMovement) =>
+      cm.saleId === saleId ||
+      cm.documentRef === sale.receiptNumber ||
+      cm.documentRef === `REFUND-${sale.receiptNumber}` ||
+      (cm.documentRef ? returnNumbersToDelete.has(cm.documentRef) : false);
+
+    const affectedCashMvts = cashMovements.filter(isLinkedCashMvt);
+    const affectedSessionIds = new Set(affectedCashMvts.map((cm) => cm.cashSessionId));
+    const closedAffectedSession = cashSessions.find(
+      (s) => affectedSessionIds.has(s.id) && s.status === 'CLOSED'
+    );
+    if (closedAffectedSession) {
+      return {
+        success: false,
+        error: `Suppression bloquée : cette vente est liée à une session de caisse déjà clôturée (${closedAffectedSession.id}). Rouvrez d’abord cette caisse ou utilisez la procédure d’annulation comptable.`,
+      };
+    }
 
     // If the sale was not already cancelled or fully refunded, restore unreturned stock
     const deleteStockDeltas: StockDeltaOp[] = [];
@@ -5658,13 +5933,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // Remove orphaned stock movements tied to the deleted sale or its returns
+    // Collect orphaned stock movements tied to the deleted sale or its returns (deleted atomically below)
+    let saleStockMvtIds: string[] = [];
     if (!sale.isHistoricalFrozen) {
       const isLinkedStockMvt = (m: StockMovement) =>
         (m.documentRef === saleId && m.type === 'SORTIE') ||
         m.documentRef === `ANNUL-${saleId}` ||
         (m.documentRef ? returnNumbersToDelete.has(m.documentRef) : false);
-      const saleStockMvtIds = movements.filter(isLinkedStockMvt).map((m) => m.id);
+      saleStockMvtIds = movements.filter(isLinkedStockMvt).map((m) => m.id);
       if (saleStockMvtIds.length > 0) {
         markIdsDeleted('movements', saleStockMvtIds);
         setMovements((prev) => {
@@ -5672,11 +5948,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           safeSetLocalStorage('movements', nextMvts);
           return nextMvts;
         });
-        deleteMovementsFromFirebase(saleStockMvtIds).catch(console.warn);
       }
     }
 
-    // Delete associated returns so no orphan return records remain
+    // Delete associated returns locally (deleted atomically in Cloud below)
     if (returnIdsToDelete.length > 0) {
       const retIdSet = new Set(returnIdsToDelete);
       markIdsDeleted('returns', returnIdsToDelete);
@@ -5685,7 +5960,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         safeSetLocalStorage('returns', nextRets);
         return nextRets;
       });
-      returnIdsToDelete.forEach((rid) => deleteReturnFromFirebase(rid).catch(console.warn));
     }
 
     // Delete associated payments
@@ -5698,17 +5972,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       safeSetLocalStorage('payments', nextPaymentsAfterDelete);
     }
 
-    // Delete associated cash movements (sale + return refunds) and recompute affected cash sessions strictly
-    const isLinkedCashMvt = (cm: CashMovement) =>
-      cm.saleId === saleId ||
-      cm.documentRef === sale.receiptNumber ||
-      cm.documentRef === `REFUND-${sale.receiptNumber}` ||
-      (cm.documentRef ? returnNumbersToDelete.has(cm.documentRef) : false);
-
-    const affectedCashMvts = cashMovements.filter(isLinkedCashMvt);
+    // Delete associated cash movements (sale + return refunds) and recompute affected open cash sessions
     const cashMvtsToDelete = affectedCashMvts.map((cm) => cm.id);
     if (cashMvtsToDelete.length > 0) {
-      const affectedSessionIds = new Set(affectedCashMvts.map((cm) => cm.cashSessionId));
       const nextCashMovements = cashMovements.filter((cm) => !isLinkedCashMvt(cm));
       markIdsDeleted('cashMovements', cashMvtsToDelete);
       setCashMovements(nextCashMovements);
@@ -5746,11 +6012,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // ATOMIC FIRESTORE TRANSACTION: restores stock deltas + deletes sale/payments/cash + updates customer
+    // ATOMIC FIRESTORE TRANSACTION: restores stock deltas + deletes sale, movements, returns, payments, cash + updates customer
     commitAtomicStockOperationToFirebase({
       operationLabel: `Suppression vente ${sale.receiptNumber}`,
       stockDeltas: deleteStockDeltas,
+      deleteMovementIds: saleStockMvtIds,
       deleteSaleId: saleId,
+      deleteReturnIds: returnIdsToDelete,
       deletePaymentIds: paymentsToDelete,
       deleteCashMovementIds: cashMvtsToDelete,
       customer: updatedCustomerForTx,
@@ -7272,81 +7540,82 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     safeSetLocalStorage('stocks', nextStocksAfterIn);
 
     // Register new brand in article.brandOffers if it didn't exist yet on this reference
-    setArticles((prevArticles) => {
-      const nextArticles = prevArticles.map((art) => {
-        if (art.id !== params.articleId) return art;
-        const currentOffers: ArticleBrandOffer[] =
-          art.brandOffers && art.brandOffers.length > 0
-            ? [...art.brandOffers]
-            : [
-                {
-                  id: `bo_${art.id}_init`,
-                  brand: art.brand || '',
-                  brandReference: art.mainReference,
-                  purchasePrice: art.purchasePrice,
-                  salePrice: art.salePrice,
-                  location: art.defaultLocation,
-                  isDefault: true,
-                },
-              ];
+    let updatedArticleRecord: Article | null = null;
+    const nextArticlesAfterIn = articles.map((art) => {
+      if (art.id !== params.articleId) return art;
+      const currentOffers: ArticleBrandOffer[] =
+        art.brandOffers && art.brandOffers.length > 0
+          ? [...art.brandOffers]
+          : [
+              {
+                id: `bo_${art.id}_init`,
+                brand: art.brand || '',
+                brandReference: art.mainReference,
+                purchasePrice: art.purchasePrice,
+                salePrice: art.salePrice,
+                location: art.defaultLocation,
+                isDefault: true,
+              },
+            ];
 
-        const normTarget = targetBrand.toLowerCase().trim();
-        const existingIdx = currentOffers.findIndex(
-          (o) => cleanBrandName(o.brand).toLowerCase() === normTarget
-        );
+      const normTarget = targetBrand.toLowerCase().trim();
+      const existingIdx = currentOffers.findIndex(
+        (o) => cleanBrandName(o.brand).toLowerCase() === normTarget
+      );
 
-        if (existingIdx === -1) {
-          const existingUnbrandedStock = getBrandStockAcrossWarehouses(stocks, art, '', null);
-          if (
-            targetBrand &&
-            currentOffers.length === 1 &&
-            !cleanBrandName(currentOffers[0].brand) &&
-            existingUnbrandedStock === 0
-          ) {
-            currentOffers[0] = {
-              ...currentOffers[0],
-              brand: targetBrand,
-              purchasePrice: unitPrice > 0 ? unitPrice : currentOffers[0].purchasePrice,
-            };
-          } else {
-            const hasOtherNamedBrand = currentOffers.some((o) => Boolean(cleanBrandName(o.brand)));
-            currentOffers.push({
-              id: `bo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-              brand: targetBrand,
-              brandReference: art.mainReference,
-              purchasePrice: unitPrice,
-              salePrice: hasOtherNamedBrand ? 0 : art.salePrice,
-              location: 'Non renseigné',
-              preferredSupplier: params.supplier?.trim() || art.preferredSupplier,
-              stockQuantity: params.quantity,
-              isDefault: currentOffers.length === 0,
-            });
-          }
-        } else {
-          currentOffers[existingIdx] = {
-            ...currentOffers[existingIdx],
-            purchasePrice: unitPrice > 0 ? unitPrice : currentOffers[existingIdx].purchasePrice,
-            stockQuantity: Math.max(0, Number(currentOffers[existingIdx].stockQuantity) || 0) + params.quantity,
+      if (existingIdx === -1) {
+        const existingUnbrandedStock = getBrandStockAcrossWarehouses(stocks, art, '', null);
+        if (
+          targetBrand &&
+          currentOffers.length === 1 &&
+          !cleanBrandName(currentOffers[0].brand) &&
+          existingUnbrandedStock === 0
+        ) {
+          currentOffers[0] = {
+            ...currentOffers[0],
+            brand: targetBrand,
+            purchasePrice: unitPrice > 0 ? unitPrice : currentOffers[0].purchasePrice,
           };
+        } else {
+          const hasOtherNamedBrand = currentOffers.some((o) => Boolean(cleanBrandName(o.brand)));
+          currentOffers.push({
+            id: `bo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            brand: targetBrand,
+            brandReference: art.mainReference,
+            purchasePrice: unitPrice,
+            salePrice: hasOtherNamedBrand ? 0 : art.salePrice,
+            location: 'Non renseigné',
+            preferredSupplier: params.supplier?.trim() || art.preferredSupplier,
+            stockQuantity: params.quantity,
+            isDefault: currentOffers.length === 0,
+          });
         }
-
-        const updatedArt: Article = {
-          ...art,
-          brandOffers: currentOffers,
-          updatedAt: new Date().toISOString(),
+      } else {
+        currentOffers[existingIdx] = {
+          ...currentOffers[existingIdx],
+          purchasePrice: unitPrice > 0 ? unitPrice : currentOffers[existingIdx].purchasePrice,
+          stockQuantity: Math.max(0, Number(currentOffers[existingIdx].stockQuantity) || 0) + params.quantity,
         };
-        saveArticleToFirebase(updatedArt).catch(console.warn);
-        return updatedArt;
-      });
-      safeSetLocalStorage('articles', nextArticles);
-      return nextArticles;
+      }
+
+      const updatedArt: Article = {
+        ...art,
+        brandOffers: currentOffers,
+        updatedAt: new Date().toISOString(),
+      };
+      updatedArticleRecord = updatedArt;
+      return updatedArt;
     });
 
-    setMovements((prev) => {
-      const nextMvts = [newMovement, ...prev];
-      safeSetLocalStorage('movements', nextMvts);
-      return nextMvts;
-    });
+    setArticles(nextArticlesAfterIn);
+    safeSetLocalStorage('articles', nextArticlesAfterIn);
+    if (updatedArticleRecord) {
+      saveArticleToFirebase(updatedArticleRecord).catch(console.warn);
+    }
+
+    const nextMovementsAfterIn = [newMovement, ...movements];
+    setMovements(nextMovementsAfterIn);
+    safeSetLocalStorage('movements', nextMovementsAfterIn);
 
     commitAtomicStockOperationToFirebase({
       operationLabel: `Entrée stock ${params.documentRef.trim()}`,
@@ -7405,13 +7674,26 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ? currentStockRec?.locationSlots?.find((sl) => sl.id === params.locationSlotId)
         : undefined;
 
-    // CRITICAL BUSINESS RULE: Strictly refuse if stock (or selected slot) would become negative
+    const cleanOutBrand = params.brand !== undefined ? cleanBrandName(params.brand) : undefined;
+
+    // CRITICAL BUSINESS RULE: Strictly refuse if stock (total, brand, or selected slot) would become negative
     if (targetSlot && targetSlot.quantity < params.quantity) {
       if (!params.allowNegativeOverride || currentUser.role !== 'ADMIN') {
         return {
           success: false,
           error: `Stock insuffisant sur l'emplacement ${formatSlotDisplayLabel(targetSlot)} (${warehouse.name}). Disponible : ${targetSlot.quantity} ${article.unit}(s), demandé : ${params.quantity}. Sortie bloquée.`,
         };
+      }
+    }
+    if (cleanOutBrand) {
+      const brandCheck = getAvailableBrandStock(currentStockRec, cleanOutBrand);
+      if (brandCheck.hasBrandTracking && brandCheck.available < params.quantity) {
+        if (!params.allowNegativeOverride || currentUser.role !== 'ADMIN') {
+          return {
+            success: false,
+            error: `Stock insuffisant pour la marque "${cleanOutBrand}" dans ${warehouse.name}. Disponible : ${brandCheck.available} ${article.unit}(s), demandé : ${params.quantity}. Sortie bloquée.`,
+          };
+        }
       }
     }
     if (currentQty < params.quantity) {
@@ -7428,8 +7710,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const newQty = Math.max(0, currentQty - params.quantity);
-    const unitPrice = article.salePrice;
-    const cleanOutBrand = params.brand !== undefined ? cleanBrandName(params.brand) : undefined;
+    const matchedBrandOffer = cleanOutBrand
+      ? article.brandOffers?.find(
+          (bo) => cleanBrandName(bo.brand).toLowerCase() === cleanOutBrand.toLowerCase()
+        )
+      : undefined;
+    const unitPrice = matchedBrandOffer ? matchedBrandOffer.salePrice : article.salePrice;
     const resolvedSlotLabel = targetSlot
       ? formatSlotDisplayLabel(targetSlot)
       : formatSlotDisplayLabel({ packaging: params.packaging, location: params.location });
@@ -7573,23 +7859,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           error: `Stock insuffisant à l'emplacement « ${formatSlotDisplayLabel(resolvedSourceSlot)} » (${sourceWh.name}). Disponible : ${resolvedSourceSlot.quantity}, demandé : ${params.quantity}.`,
         };
       }
-    } else if (
-      hasExplicitBrand &&
-      sourceStockRecord?.brandBreakdown &&
-      Object.keys(sourceStockRecord.brandBreakdown).length > 0
-    ) {
-      const normReq = requestedBrand!.toLowerCase();
-      const matchedKey = Object.keys(sourceStockRecord.brandBreakdown).find(
-        (k) => cleanBrandName(k).toLowerCase() === normReq
-      );
-      if (matchedKey !== undefined) {
-        const brandAvail = Math.max(0, Number(sourceStockRecord.brandBreakdown[matchedKey]) || 0);
-        if (brandAvail > 0 && brandAvail < params.quantity) {
-          return {
-            success: false,
-            error: `Stock insuffisant pour ${requestedBrand ? `la marque "${requestedBrand}"` : 'les pièces sans marque'} dans ${sourceWh.name}. Disponible : ${brandAvail}, demandé : ${params.quantity}.`,
-          };
-        }
+    } else if (hasExplicitBrand && requestedBrand) {
+      const brandCheck = getAvailableBrandStock(sourceStockRecord, requestedBrand);
+      if (brandCheck.hasBrandTracking && brandCheck.available < params.quantity) {
+        return {
+          success: false,
+          error: `Stock insuffisant pour la marque "${requestedBrand}" dans ${sourceWh.name}. Disponible : ${brandCheck.available}, demandé : ${params.quantity}.`,
+        };
       }
     }
 
@@ -9099,17 +9375,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const nowIso = new Date().toISOString();
-    let savedArticle: Article = { ...existing, ...normalizedUpdates, updatedAt: nowIso };
-    setArticles((prev) => {
-      const nextArticles = prev.map((a) => {
-        if (a.id !== id) return a;
-        savedArticle = { ...a, ...normalizedUpdates, updatedAt: nowIso };
-        return savedArticle;
-      });
-      safeSetLocalStorage('articles', nextArticles);
-      return nextArticles;
-    });
-
+    const savedArticle: Article = { ...existing, ...normalizedUpdates, updatedAt: nowIso };
+    const nextArticles = articles.map((a) => (a.id === id ? savedArticle : a));
+    setArticles(nextArticles);
+    safeSetLocalStorage('articles', nextArticles);
     saveArticleToFirebase(savedArticle).catch(console.warn);
 
     return { success: true };
@@ -11308,12 +11577,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (!acc.warehousesTouched.has(whId)) {
             acc.warehousesTouched.add(whId);
             acc.warehouseQtys[whId] = qty;
-          } else if (isNewDistinctLocationInSameWh) {
-            // Multiple distinct shelf locations for the same brand in the same warehouse within the same file
+          } else if (isNewDistinctLocationInSameWh || qty > 0) {
+            // Cumulate quantities when multiple rows target the same brand & warehouse in the same import file
             acc.warehouseQtys[whId] = (acc.warehouseQtys[whId] || 0) + qty;
-          } else {
-            // Same brand & location in same warehouse: use the latest specified quantity
-            acc.warehouseQtys[whId] = qty;
           }
         }
       }
@@ -11675,12 +11941,54 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   ? Array.from(new Set(whShelfLocValues)).join(' • ')
                   : prevPureShelf || 'Non renseigné';
 
+              // Synchronize existing locationSlots for imported brands so reconcilers never revert imported quantities
+              let syncedLocationSlots = prevStock.locationSlots;
+              if (
+                shouldApplyStock &&
+                Array.isArray(prevStock.locationSlots) &&
+                prevStock.locationSlots.length > 0
+              ) {
+                const importedNormBrands = new Set(
+                  Object.keys(brandQtysForWh).map((b) => cleanBrandName(b).toLowerCase())
+                );
+                const preservedSlots = prevStock.locationSlots.filter((sl) => {
+                  const normSl = cleanBrandName(sl.brand).toLowerCase();
+                  if (importedNormBrands.has(normSl)) return false;
+                  if (importingNonGeneric && isPlaceholderBrand(sl.brand)) return false;
+                  return true;
+                });
+                const updatedBrandSlots: StockLocationSlot[] = [];
+                for (const [b, q] of Object.entries(brandQtysForWh)) {
+                  const cleanB = cleanBrandName(b);
+                  const normB = cleanB.toLowerCase();
+                  const existingForBrand = prevStock.locationSlots.find(
+                    (sl) => cleanBrandName(sl.brand).toLowerCase() === normB
+                  );
+                  const pureLoc = normalizeSlotLocation(
+                    brandLocsForWh[b] || existingForBrand?.location || '',
+                    effectiveWarehouses,
+                    whObj.name
+                  );
+                  updatedBrandSlots.push({
+                    id: existingForBrand?.id || createLocationSlotId(),
+                    brand: cleanB,
+                    packaging: existingForBrand?.packaging || '',
+                    location: pureLoc,
+                    invoiceNumber: brandInvsForWh[b] || existingForBrand?.invoiceNumber,
+                    quantity: Math.max(0, Math.floor(Number(q) || 0)),
+                    updatedAt: nowIso,
+                  });
+                }
+                syncedLocationSlots = [...preservedSlots, ...updatedBrandSlots];
+              }
+
               nextStocks[existingStockIdx] = {
                 ...prevStock,
                 quantity: newTotalQty,
                 brandBreakdown: mergedBreakdown,
                 brandLocations: mergedLocations,
                 brandInvoices: mergedInvoices,
+                ...(syncedLocationSlots ? { locationSlots: syncedLocationSlots } : {}),
                 shelfLocation: updatedShelfLocation,
                 ...(bestInvoiceNumber
                   ? { invoiceNumber: bestInvoiceNumber }
@@ -12687,7 +12995,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               type: 'AJUSTEMENT',
               articleId: item.articleId,
               quantity: Math.abs(liveDelta),
-              targetWarehouseId: session.warehouseId,
+              ...(liveDelta > 0
+                ? { targetWarehouseId: session.warehouseId }
+                : { sourceWarehouseId: session.warehouseId }),
               userId: currentUser.id,
               userName: currentUser.name,
               documentRef: `PV-${session.code}`,
@@ -12701,7 +13011,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               brand: itemBrand || undefined,
               packaging: item.packaging || undefined,
               locationLabel: item.location || undefined,
-              targetLocationSlotId: item.locationSlotId || undefined,
+              ...(liveDelta > 0
+                ? { targetLocationSlotId: item.locationSlotId || undefined }
+                : { sourceLocationSlotId: item.locationSlotId || undefined }),
               notes:
                 (item.location && item.location !== 'Non renseigné'
                   ? `[Empl: ${item.location}] `
@@ -12837,7 +13149,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             type: 'AJUSTEMENT',
             articleId: item.articleId,
             quantity: Math.abs(liveDelta),
-            targetWarehouseId: session.warehouseId,
+            ...(liveDelta > 0
+              ? { targetWarehouseId: session.warehouseId }
+              : { sourceWarehouseId: session.warehouseId }),
             userId: currentUser.id,
             userName: currentUser.name,
             documentRef: `PV-${session.code}`,
@@ -13706,6 +14020,34 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (order.status === 'CANCELLED') {
       return { success: false, error: 'Impossible de réceptionner une commande annulée.' };
     }
+    if (order.status === 'RECEIVED') {
+      return { success: false, error: 'Cette commande fournisseur est déjà intégralement réceptionnée.' };
+    }
+
+    // Validate all received quantities BEFORE mutating stock or order status (prevents over-receiving)
+    for (const rec of params.itemsReceived) {
+      if (!Number.isInteger(rec.quantityReceivedNow) || rec.quantityReceivedNow < 0) {
+        return {
+          success: false,
+          error: 'Chaque quantité réceptionnée doit être un nombre entier positif ou nul.',
+        };
+      }
+      if (rec.quantityReceivedNow === 0) continue;
+      const matchedItem = order.items.find((it) => it.id === rec.itemId);
+      if (!matchedItem) {
+        return { success: false, error: `Ligne de commande introuvable (${rec.itemId}).` };
+      }
+      const remainingToReceive = Math.max(
+        0,
+        (matchedItem.quantityOrdered || 0) - (matchedItem.quantityReceived || 0)
+      );
+      if (rec.quantityReceivedNow > remainingToReceive) {
+        return {
+          success: false,
+          error: `Sur-réception refusée pour ${matchedItem.mainReference || matchedItem.designation} : reçu (${rec.quantityReceivedNow}) supérieur au reliquat commandé (${remainingToReceive}).`,
+        };
+      }
+    }
 
     const wh = warehouses.find((w) => w.id === order.targetWarehouseId) || warehouses[0];
     const nowIso = new Date().toISOString();
@@ -13801,13 +14143,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ),
     }));
 
+    // ATOMIC FIRESTORE TRANSACTION: stock deltas + ENTREE movements + updated SupplierOrder together
     commitAtomicStockOperationToFirebase({
       operationLabel: `Réception commande ${order.orderNumber}`,
       stockDeltas: orderStockDeltas,
       movements: newMovements,
+      supplierOrder: updatedOrder,
       warehouses,
     }).catch(console.warn);
-    saveSupplierOrderToFirebase(updatedOrder).catch(console.warn);
 
     return { success: true };
   };
@@ -14329,6 +14672,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    const effectiveSavedDrafts = pendingSales.length > 0 ? pendingSales : savedDrafts;
     const exportDate = new Date().toISOString();
     const counts = {
       articles: articles.length,
@@ -14346,13 +14690,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       quotes: quotes.length,
       returns: returns.length,
       users: users.length,
-      savedDrafts: savedDrafts.length,
+      replenishmentQueue: replenishmentQueue.length,
+      savedDrafts: effectiveSavedDrafts.length,
       hasCompanyInfo: Boolean(companyInfo && companyInfo.name),
     };
 
     const dump = {
       exportDate,
-      version: '3.0-full-integrity',
+      version: '3.1-full-integrity',
       metadata: {
         appName: 'EquipStock Pro',
         companyName: companyInfo?.name || 'WKRLI',
@@ -14375,8 +14720,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       quotes,
       returns,
       users,
+      replenishmentQueue,
       companyInfo,
-      savedDrafts,
+      savedDrafts: effectiveSavedDrafts,
       preferences,
     };
     const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
@@ -14394,6 +14740,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const addUser = async (
     userData: Omit<UserProfile, 'id' | 'createdAt'>
   ): Promise<{ success: boolean; user?: UserProfile; error?: string }> => {
+    if (currentUser.role !== 'ADMIN' && !currentPermissions.canManageUsers) {
+      return {
+        success: false,
+        error: 'Action refusée : seul un administrateur peut créer un compte utilisateur.',
+      };
+    }
+
     const existing = users.find(
       (u) => u.email.trim().toLowerCase() === userData.email.trim().toLowerCase()
     );
@@ -14401,8 +14754,15 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { success: false, error: 'Un utilisateur avec cette adresse email existe déjà.' };
     }
 
+    const rawPin = (userData.pinCode || '').trim();
+    if (rawPin.length < 4) {
+      return {
+        success: false,
+        error: 'Un code PIN personnel d’au moins 4 chiffres est obligatoire pour chaque nouvel utilisateur.',
+      };
+    }
+
     const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
-    const rawPin = userData.pinCode && userData.pinCode.trim() ? userData.pinCode.trim() : '0000';
     const hashedPin = await hashPinCode(rawPin);
     const newUser: UserProfile = {
       ...userData,
@@ -14419,6 +14779,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     try {
       await saveUserToFirebase(newUser);
+      await syncAuthorizedEmailToFirebase(newUser);
     } catch (err) {
       console.warn('Erreur synchronisation nouvel utilisateur Firebase:', err);
     }
@@ -14435,13 +14796,30 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { success: false, error: 'Utilisateur introuvable.' };
     }
 
+    const isAdminActor = currentUser.role === 'ADMIN' || currentPermissions.canManageUsers;
+    const isSelfPinOnlyUpdate =
+      currentUser.id === userId &&
+      Object.keys(updates).every((k) => k === 'pinCode' || k === 'lastLoginAt');
+    if (!isAdminActor && !isSelfPinOnlyUpdate) {
+      return {
+        success: false,
+        error: 'Action refusée : droits administrateur requis pour modifier un compte utilisateur.',
+      };
+    }
+
     // Protection of Super Admin account
     if (userToUpdate.email.toLowerCase() === 'westjunior0805@gmail.com' && updates.role && updates.role !== 'ADMIN') {
       return { success: false, error: 'Le rôle Administrateur du compte principal ne peut pas être modifié.' };
     }
 
     const normalizedUpdates: Partial<UserProfile> = { ...updates };
+    if (typeof updates.email === 'string' && updates.email.trim()) {
+      normalizedUpdates.email = updates.email.trim().toLowerCase();
+    }
     if (typeof updates.pinCode === 'string' && updates.pinCode.trim()) {
+      if (!isHashedPin(updates.pinCode) && updates.pinCode.trim().length < 4) {
+        return { success: false, error: 'Le code PIN doit contenir au moins 4 chiffres.' };
+      }
       normalizedUpdates.pinCode = isHashedPin(updates.pinCode)
         ? updates.pinCode.trim()
         : await hashPinCode(updates.pinCode.trim());
@@ -14459,6 +14837,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     try {
       await saveUserToFirebase(updated);
+      if (isAdminActor) {
+        await syncAuthorizedEmailToFirebase(updated);
+        if (
+          userToUpdate.email.trim().toLowerCase() !== updated.email.trim().toLowerCase()
+        ) {
+          await deleteAuthorizedEmailFromFirebase(userToUpdate.email);
+        }
+      }
     } catch (err) {
       console.warn('Erreur synchronisation mise à jour utilisateur Firebase:', err);
     }
@@ -14467,6 +14853,13 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const deleteUser = async (userId: string): Promise<{ success: boolean; error?: string }> => {
+    if (currentUser.role !== 'ADMIN' && !currentPermissions.canManageUsers) {
+      return {
+        success: false,
+        error: 'Action refusée : seul un administrateur peut supprimer un utilisateur.',
+      };
+    }
+
     const userToDelete = users.find((u) => u.id === userId);
     if (!userToDelete) {
       return { success: false, error: 'Utilisateur introuvable.' };
@@ -14487,6 +14880,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     try {
       await deleteUserFromFirebase(userId);
+      await deleteAuthorizedEmailFromFirebase(userToDelete.email);
     } catch (err) {
       console.warn('Erreur suppression utilisateur Firebase:', err);
     }
@@ -14530,10 +14924,29 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { success: false, error: 'Ce compte utilisateur a été désactivé par l’administrateur.' };
     }
 
+    const attemptState = pinAttemptsRef.current.get(targetUser.id);
+    const now = Date.now();
+    if (attemptState && attemptState.lockedUntil > now) {
+      const waitSec = Math.ceil((attemptState.lockedUntil - now) / 1000);
+      return {
+        success: false,
+        error: `Trop de tentatives erronées. Réessayez dans ${waitSec} secondes.`,
+      };
+    }
+
     const check = await verifyPinCode(pinCode, targetUser.pinCode);
     if (!check.valid) {
-      return { success: false, error: 'Code PIN incorrect. Veuillez réessayer.' };
+      const fails = (attemptState?.fails || 0) + 1;
+      const lockedUntil = fails >= 5 ? now + 60_000 : 0;
+      pinAttemptsRef.current.set(targetUser.id, { fails: lockedUntil ? 0 : fails, lockedUntil });
+      return {
+        success: false,
+        error: lockedUntil
+          ? '5 codes PIN incorrects consécutifs. Compte verrouillé pendant 60 secondes.'
+          : 'Code PIN incorrect. Veuillez réessayer.',
+      };
     }
+    pinAttemptsRef.current.delete(targetUser.id);
 
     let upgradedPin = targetUser.pinCode;
     if (check.needsUpgrade) {
@@ -14580,15 +14993,31 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const cleanEmail = email.trim().toLowerCase();
     const matched = users.find((u) => u.email.toLowerCase() === cleanEmail);
     if (!matched) {
-      throw new Error('Aucun collaborateur trouvé avec cette adresse email dans la base locale.');
+      throw new Error('Aucun collaborateur trouvé avec cette adresse email.');
     }
     if (matched.isActive === false) {
       throw new Error('Ce compte collaborateur est actuellement désactivé.');
     }
+
+    const attemptState = pinAttemptsRef.current.get(matched.id);
+    const now = Date.now();
+    if (attemptState && attemptState.lockedUntil > now) {
+      const waitSec = Math.ceil((attemptState.lockedUntil - now) / 1000);
+      throw new Error(`Trop de tentatives erronées. Réessayez dans ${waitSec} secondes.`);
+    }
+
     const check = await verifyPinCode(pass, matched.pinCode);
     if (!check.valid) {
-      throw new Error('Code PIN / Mot de passe incorrect.');
+      const fails = (attemptState?.fails || 0) + 1;
+      const lockedUntil = fails >= 5 ? now + 60_000 : 0;
+      pinAttemptsRef.current.set(matched.id, { fails: lockedUntil ? 0 : fails, lockedUntil });
+      throw new Error(
+        lockedUntil
+          ? '5 tentatives erronées consécutives. Compte verrouillé pendant 60 secondes.'
+          : 'Code PIN / Mot de passe incorrect.'
+      );
     }
+    pinAttemptsRef.current.delete(matched.id);
 
     let upgradedPin = matched.pinCode;
     if (check.needsUpgrade) {
@@ -14627,13 +15056,21 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     role: UserRole = 'MAGASINIER',
     rememberDevice: boolean = false
   ) => {
+    if (!isAiStudioPreviewEnvironment()) {
+      throw new Error(
+        'L’auto-inscription est désactivée en production. Demandez à un administrateur WKRLI de créer votre compte.'
+      );
+    }
     const cleanEmail = email.trim().toLowerCase();
-    const isSuperAdmin = cleanEmail === 'westjunior0805@gmail.com';
+    const cleanPin = pass.trim();
+    if (cleanPin.length < 4) {
+      throw new Error('Le code PIN doit contenir au moins 4 caractères.');
+    }
     const res = await addUser({
       name: name.trim() || cleanEmail.split('@')[0],
       email: cleanEmail,
-      role: isSuperAdmin ? 'ADMIN' : role,
-      pinCode: pass.trim() || '0000',
+      role: role === 'ADMIN' ? 'MAGASINIER' : role,
+      pinCode: cleanPin,
       isActive: true,
       lastLoginAt: new Date().toISOString(),
     });
@@ -14728,6 +15165,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setPendingSales(clean);
       pendingSalesRef.current = clean;
       persistPendingSalesLocal(clean);
+    }
+    if (cloudData.replenishmentQueue && Array.isArray(cloudData.replenishmentQueue)) {
+      const clean = sanitizeUniqueList<ReplenishmentQueueItem>(cloudData.replenishmentQueue).filter(
+        (it) => it && typeof it.articleId === 'string' && Number(it.quantity) > 0
+      );
+      setReplenishmentQueue(clean);
+      replenishmentQueueRef.current = clean;
+      safeSetLocalStorage('replenishment_queue', clean);
     }
   };
 
@@ -14977,12 +15422,19 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       companyRestored = true;
     }
 
-    // Restauration des Ventes mises en attente au guichet (savedDrafts)
+    // Restauration des Ventes mises en attente au guichet (savedDrafts / pendingSales)
     let draftsRestored = 0;
     let restoredPendingSales: SavedSaleDraft[] = pendingSalesRef.current;
-    if (Array.isArray(backupData.savedDrafts) && typeof window !== 'undefined') {
+    const incomingDrafts = Array.isArray(backupData.savedDrafts)
+      ? backupData.savedDrafts
+      : Array.isArray(backupData.pendingSales)
+      ? backupData.pendingSales
+      : null;
+    if (incomingDrafts && typeof window !== 'undefined') {
       try {
-        let nextDrafts = backupData.savedDrafts;
+        let nextDrafts = incomingDrafts.filter(
+          (d: any) => d && typeof d.id === 'string' && Array.isArray(d.items) && d.items.length > 0
+        );
         if (mode === 'MERGE') {
           const existingDrafts = pendingSalesRef.current || [];
           if (Array.isArray(existingDrafts) && existingDrafts.length > 0) {
@@ -14990,7 +15442,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             existingDrafts.forEach((d: any) => {
               if (d && d.id) draftMap.set(d.id, d);
             });
-            backupData.savedDrafts.forEach((d: any) => {
+            nextDrafts.forEach((d: any) => {
               if (d && d.id) draftMap.set(d.id, d);
             });
             nextDrafts = Array.from(draftMap.values());
@@ -15007,6 +15459,25 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
     counts.savedDrafts = draftsRestored;
+
+    // Restauration de la file de réapprovisionnement (replenishmentQueue)
+    const rawReplenishmentQueue = Array.isArray(backupData.replenishmentQueue)
+      ? sanitizeUniqueList<ReplenishmentQueueItem>(backupData.replenishmentQueue).filter(
+          (it) =>
+            it &&
+            typeof it.articleId === 'string' &&
+            typeof it.sourceWarehouseId === 'string' &&
+            typeof it.targetWarehouseId === 'string' &&
+            Number(it.quantity) > 0
+        )
+      : null;
+    const nextReplenishmentQueue: ReplenishmentQueueItem[] =
+      rawReplenishmentQueue !== null
+        ? mode === 'MERGE'
+          ? mergeEntities(rawReplenishmentQueue, replenishmentQueue)
+          : rawReplenishmentQueue
+        : replenishmentQueue;
+    counts.replenishmentQueue = nextReplenishmentQueue.length;
 
     // Restauration des préférences d'affichage et d'état système si présentes
     if (backupData.preferences && typeof backupData.preferences === 'object') {
@@ -15046,6 +15517,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setQuotes(nextQuotes);
     setReturns(nextReturns);
     setUsers(nextUsers);
+    setReplenishmentQueue(nextReplenishmentQueue);
+    replenishmentQueueRef.current = nextReplenishmentQueue;
 
     // Persistance immédiate dans localStorage
     safeSetLocalStorage('articles', nextArticles);
@@ -15063,6 +15536,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     safeSetLocalStorage('quotes', nextQuotes);
     safeSetLocalStorage('returns', nextReturns);
     safeSetLocalStorage('users', nextUsers);
+    safeSetLocalStorage('replenishment_queue', nextReplenishmentQueue);
 
     // RÈGLE IMPÉRATIVE N°2 : Ne jamais envoyer automatiquement les données restaurées vers Firebase
     // sauf si l'administrateur a explicitement coché l'option syncToCloud.
@@ -15091,6 +15565,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         quotes: nextQuotes,
         returns: nextReturns,
         pendingSales: restoredPendingSales,
+        replenishmentQueue: nextReplenishmentQueue,
+        users: nextUsers,
         companyInfo: effectiveCompanyInfo,
       }).catch(console.warn);
     }
@@ -15116,6 +15592,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       { key: 'cashMovements', label: 'Opérations de Caisse', rawList: rawCashMovements, restoredCount: nextCashMovements.length },
       { key: 'suppliers', label: 'Fournisseurs', rawList: rawSuppliers, restoredCount: nextSuppliers.length },
       { key: 'supplierOrders', label: 'Commandes Fournisseurs', rawList: rawSupplierOrders, restoredCount: nextSupplierOrders.length },
+      { key: 'replenishmentQueue', label: 'File de Réapprovisionnement', rawList: rawReplenishmentQueue, restoredCount: nextReplenishmentQueue.length },
       { key: 'users', label: 'Opérateurs & Permissions', rawList: rawUsers, restoredCount: nextUsers.length },
     ];
 

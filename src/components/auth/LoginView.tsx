@@ -53,8 +53,16 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
 
   const companyName = getCompanyDisplayName(companyInfo, 'login', 'WKRLI');
 
+  const requiresCloudAuth = !isPreviewDemo && !firebaseUser;
+
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (requiresCloudAuth) {
+      setErrorMessage(
+        'Connectez d’abord votre compte Google Cloud ci-dessus avant d’ouvrir une session opérateur.'
+      );
+      return;
+    }
     if (!emailInput || !passwordInput) {
       setErrorMessage('Veuillez renseigner votre adresse email et votre code PIN / mot de passe.');
       return;
@@ -98,6 +106,12 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
   const handleOperatorPinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedOperator) return;
+    if (requiresCloudAuth) {
+      setErrorMessage(
+        'Connectez d’abord votre compte Google Cloud ci-dessus avant d’ouvrir une session opérateur.'
+      );
+      return;
+    }
     setErrorMessage(null);
     setIsLoading(true);
 
@@ -205,44 +219,56 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
             </div>
           )}
 
-          {/* Method Tabs */}
-          <div className="grid grid-cols-2 gap-1.5 bg-[#F8F7F4] p-1 rounded-md border border-[#E5E5E5] text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('operators');
-                setErrorMessage(null);
-              }}
-              className={`py-2 px-3 rounded transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                activeTab === 'operators'
-                  ? 'bg-[#FFCD11] text-[#111111] shadow-xs'
-                  : 'text-[#1B1B1B]/60 hover:text-[#1B1B1B]'
-              }`}
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>Code PIN</span>
-            </button>
+          {/* Method Tabs — hidden until Google Cloud Sign-In is active on deployed hosts */}
+          {requiresCloudAuth ? (
+            <div className="p-4 rounded-md border border-amber-200 bg-amber-50/70 text-xs text-amber-950 space-y-1.5">
+              <p className="font-bold flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>Étape 1 requise : Connexion Cloud Google</span>
+              </p>
+              <p className="text-[11px] text-amber-900/80 leading-relaxed">
+                Pour garantir l’enregistrement Cloud de vos ventes et mouvements de stock sans erreur de permissions, connectez d’abord un compte Google autorisé WKRLI via le bouton ci-dessus.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-1.5 bg-[#F8F7F4] p-1 rounded-md border border-[#E5E5E5] text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('operators');
+                  setErrorMessage(null);
+                }}
+                className={`py-2 px-3 rounded transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                  activeTab === 'operators'
+                    ? 'bg-[#FFCD11] text-[#111111] shadow-xs'
+                    : 'text-[#1B1B1B]/60 hover:text-[#1B1B1B]'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Code PIN</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('email');
-                setErrorMessage(null);
-                setSelectedOperator(null);
-              }}
-              className={`py-2 px-3 rounded transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                activeTab === 'email'
-                  ? 'bg-[#FFCD11] text-[#111111] shadow-xs'
-                  : 'text-[#1B1B1B]/60 hover:text-[#1B1B1B]'
-              }`}
-            >
-              <Mail className="w-3.5 h-3.5" />
-              <span>Email & Code</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('email');
+                  setErrorMessage(null);
+                  setSelectedOperator(null);
+                }}
+                className={`py-2 px-3 rounded transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                  activeTab === 'email'
+                    ? 'bg-[#FFCD11] text-[#111111] shadow-xs'
+                    : 'text-[#1B1B1B]/60 hover:text-[#1B1B1B]'
+                }`}
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>Email & Code</span>
+              </button>
+            </div>
+          )}
 
           {/* TAB 1: OPERATORS WITH PIN CODE PROTECTION */}
-          {activeTab === 'operators' && (
+          {!requiresCloudAuth && activeTab === 'operators' && (
             <div className="space-y-4">
               {!selectedOperator ? (
                 <>
@@ -381,7 +407,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
           )}
 
           {/* TAB 2: EMAIL & PIN AUTH */}
-          {activeTab === 'email' && (
+          {!requiresCloudAuth && activeTab === 'email' && (
             <form onSubmit={handleEmailSubmit} className="space-y-4">
               {isRegisterMode && (
                 <div>
@@ -474,20 +500,22 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
                 </span>
               </button>
 
-              <div className="text-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsRegisterMode(!isRegisterMode);
-                    setErrorMessage(null);
-                  }}
-                  className="text-xs text-[#1B1B1B]/60 hover:text-[#7A5C00] transition-colors font-medium cursor-pointer"
-                >
-                  {isRegisterMode
-                    ? 'Vous avez déjà un profil ? Se connecter'
-                    : 'Créer un nouveau profil utilisateur'}
-                </button>
-              </div>
+              {isPreviewDemo && (
+                <div className="text-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsRegisterMode(!isRegisterMode);
+                      setErrorMessage(null);
+                    }}
+                    className="text-xs text-[#1B1B1B]/60 hover:text-[#7A5C00] transition-colors font-medium cursor-pointer"
+                  >
+                    {isRegisterMode
+                      ? 'Vous avez déjà un profil ? Se connecter'
+                      : 'Créer un nouveau profil utilisateur (Mode Démo)'}
+                  </button>
+                </div>
+              )}
             </form>
           )}
 

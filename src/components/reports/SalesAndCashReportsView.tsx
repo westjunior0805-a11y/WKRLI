@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useStock } from '../../context/StockContext';
 import { Sale, CashMovement, PaymentRecord, Customer } from '../../types';
-import { formatFCFA, formatDate, formatDateTime } from '../../utils/formatters';
+import { formatFCFA, formatAED, formatDate, formatDateTime } from '../../utils/formatters';
 import {
   getCustomerCreditSummary,
   computeEffectiveSaleCreditMap,
@@ -465,12 +465,10 @@ export const SalesAndCashReportsView: React.FC = () => {
     };
   }, [sortedSales, saleCreditMap]);
 
+  // Coût d'achat net des marchandises vendues (exprimé en AED — ne jamais soustraire directement au CA en FCFA)
   const totalCostOfGoods = useMemo(() => {
     return sortedSales.reduce((sum, s) => sum + getNetSaleCost(s), 0);
   }, [sortedSales]);
-
-  const grossMargin = totalRevenue - totalCostOfGoods;
-  const marginPercent = totalRevenue > 0 ? ((grossMargin / totalRevenue) * 100).toFixed(1) : '0';
 
   const totalItemsSold = useMemo(() => {
     return sortedSales.reduce((sum, s) => sum + getEffectiveSaleItems(s).totalActiveQty, 0);
@@ -2138,9 +2136,9 @@ export const SalesAndCashReportsView: React.FC = () => {
                 </span>
               </div>
               <div className="mt-2 text-xs text-slate-500 border-t border-slate-100 pt-2 flex justify-between">
-                <span>Marge brute estimée</span>
-                <span className="font-mono font-bold text-emerald-700">
-                  {formatFCFA(grossMargin)} ({marginPercent}%)
+                <span>Coût d'achat (AED)</span>
+                <span className="font-mono font-bold text-slate-700">
+                  {formatAED(totalCostOfGoods)}
                 </span>
               </div>
             </div>

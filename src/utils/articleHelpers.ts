@@ -1370,19 +1370,89 @@ export function applySlotStockDelta(
   if (targetIdx >= 0) {
     const prevSlot = hydratedSlots[targetIdx];
     slotBefore = Math.max(0, Math.floor(Number(prevSlot.quantity) || 0));
-    const rawNext = slotBefore + Math.floor(delta);
-    slotAfter = allowNegative ? rawNext : Math.max(0, rawNext);
 
-    affectedSlot = {
-      ...prevSlot,
-      brand: cleanBrand,
-      packaging: cleanPkg || prevSlot.packaging || '',
-      location: cleanLoc || prevSlot.location || '',
-      invoiceNumber: invoiceNumber?.trim() || prevSlot.invoiceNumber,
-      quantity: Math.max(0, slotAfter),
-      updatedAt: nowIso,
-    };
-    hydratedSlots[targetIdx] = affectedSlot;
+    if (delta < 0) {
+      let remainingToDeduct = Math.abs(Math.floor(delta));
+      const takenPrimary = Math.min(slotBefore, remainingToDeduct);
+      const primaryAfter = slotBefore - takenPrimary;
+      remainingToDeduct -= takenPrimary;
+
+      slotAfter = allowNegative && remainingToDeduct > 0 ? slotBefore + Math.floor(delta) : primaryAfter;
+      affectedSlot = {
+        ...prevSlot,
+        brand: cleanBrand,
+        packaging: cleanPkg || prevSlot.packaging || '',
+        location: cleanLoc || prevSlot.location || '',
+        invoiceNumber: invoiceNumber?.trim() || prevSlot.invoiceNumber,
+        quantity: Math.max(0, primaryAfter),
+        updatedAt: nowIso,
+      };
+      hydratedSlots[targetIdx] = affectedSlot;
+
+      // Cascade remaining deficit across other slots of the same brand (largest first)
+      if (remainingToDeduct > 0) {
+        const siblingIndices = hydratedSlots
+          .map((s, idx) => ({ s, idx }))
+          .filter(
+            ({ s, idx }) =>
+              idx !== targetIdx &&
+              cleanBrandName(s.brand).toLowerCase() === normBrand &&
+              Math.max(0, Math.floor(Number(s.quantity) || 0)) > 0
+          )
+          .sort((a, b) => b.s.quantity - a.s.quantity);
+
+        for (const { idx } of siblingIndices) {
+          if (remainingToDeduct <= 0) break;
+          const cur = hydratedSlots[idx];
+          const avail = Math.max(0, Math.floor(Number(cur.quantity) || 0));
+          const take = Math.min(avail, remainingToDeduct);
+          hydratedSlots[idx] = {
+            ...cur,
+            quantity: avail - take,
+            updatedAt: nowIso,
+          };
+          remainingToDeduct -= take;
+        }
+
+        // If brand was unspecified and stock remains on other slots, cascade across remaining slots
+        if (remainingToDeduct > 0 && !normBrand) {
+          const anyIndices = hydratedSlots
+            .map((s, idx) => ({ s, idx }))
+            .filter(
+              ({ s, idx }) =>
+                idx !== targetIdx && Math.max(0, Math.floor(Number(s.quantity) || 0)) > 0
+            )
+            .sort((a, b) => b.s.quantity - a.s.quantity);
+
+          for (const { idx } of anyIndices) {
+            if (remainingToDeduct <= 0) break;
+            const cur = hydratedSlots[idx];
+            const avail = Math.max(0, Math.floor(Number(cur.quantity) || 0));
+            const take = Math.min(avail, remainingToDeduct);
+            hydratedSlots[idx] = {
+              ...cur,
+              quantity: avail - take,
+              updatedAt: nowIso,
+            };
+            remainingToDeduct -= take;
+          }
+        }
+      }
+    } else {
+      const rawNext = slotBefore + Math.floor(delta);
+      slotAfter = allowNegative ? rawNext : Math.max(0, rawNext);
+
+      affectedSlot = {
+        ...prevSlot,
+        brand: cleanBrand,
+        packaging: cleanPkg || prevSlot.packaging || '',
+        location: cleanLoc || prevSlot.location || '',
+        invoiceNumber: invoiceNumber?.trim() || prevSlot.invoiceNumber,
+        quantity: Math.max(0, slotAfter),
+        updatedAt: nowIso,
+      };
+      hydratedSlots[targetIdx] = affectedSlot;
+    }
   } else {
     slotBefore = 0;
     const rawNext = Math.floor(delta);

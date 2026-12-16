@@ -96,7 +96,6 @@ const CreatePurchaseOrderModal = lazy(() =>
   }))
 );
 import {
-  Trash2,
   AlertTriangle,
   Receipt,
   FileText,
@@ -127,7 +126,6 @@ interface ModuleSubTab {
 
 function AppContent() {
   const {
-    clearAllData,
     isAuthenticated,
     isCheckingSession,
     articles,
@@ -184,9 +182,6 @@ function AppContent() {
   const [preselectedOrderArticleId, setPreselectedOrderArticleId] = useState<string | undefined>(undefined);
   const [preselectedOrderBrand, setPreselectedOrderBrand] = useState<string | undefined>(undefined);
   const [focusedPurchaseOrderId, setFocusedPurchaseOrderId] = useState<string | null>(null);
-  const [isWipeConfirmOpen, setIsWipeConfirmOpen] = useState(false);
-  const [wipeKeepWarehouses, setWipeKeepWarehouses] = useState(false);
-  const [isWiping, setIsWiping] = useState(false);
   const [stockImportTrigger, setStockImportTrigger] = useState(0);
   const [stockExportTrigger, setStockExportTrigger] = useState(0);
   const [stockCreateArticleTrigger, setStockCreateArticleTrigger] = useState(0);
@@ -231,29 +226,6 @@ function AppContent() {
   const handleNavigateToPurchaseOrder = (orderId: string) => {
     setFocusedPurchaseOrderId(orderId);
     setActiveView('purchase_orders');
-  };
-
-  const handleConfirmWipe = async () => {
-    setIsWiping(true);
-    try {
-      await clearAllData({ keepWarehouses: wipeKeepWarehouses });
-      setIsWipeConfirmOpen(false);
-      addToast(
-        'success',
-        'Table rase effectuée',
-        'La base de données locale a été intégralement purgée et remise à neuf.'
-      );
-    } catch (err) {
-      console.error(err);
-      setIsWipeConfirmOpen(false);
-      addToast(
-        'info',
-        'Table rase effectuée',
-        'Les données locales ont été remises à zéro.'
-      );
-    } finally {
-      setIsWiping(false);
-    }
   };
 
   // Theme state: 'light' (Variation 19 #F8F7F4), 'soft' (Doux), or 'dark' (Sombre)
@@ -316,10 +288,6 @@ function AppContent() {
 
       // 2. Touche Échap -> ferme la modale ou le menu mobile au premier plan
       if (e.key === 'Escape') {
-        if (isWipeConfirmOpen) {
-          setIsWipeConfirmOpen(false);
-          return;
-        }
         if (isPurchaseOrderOpen) {
           setIsPurchaseOrderOpen(false);
           return;
@@ -382,7 +350,6 @@ function AppContent() {
   }, [
     isAuthenticated,
     showAuthGate,
-    isWipeConfirmOpen,
     isPurchaseOrderOpen,
     isTransferOpen,
     isStockOutOpen,
@@ -606,7 +573,6 @@ function AppContent() {
           onOpenStockOut={() => handleOpenStockOut()}
           onOpenTransfer={() => handleOpenTransfer()}
           onResetDemo={() => {}}
-          onWipeData={() => setIsWipeConfirmOpen(true)}
           onOpenLogin={() => setShowAuthGate(true)}
         />
 
@@ -815,9 +781,7 @@ function AppContent() {
               )}
               {activeView === 'database_architecture' && <DatabaseArchitectureView />}
               {activeView === 'system_tests' && <SystemTestSuiteView />}
-              {activeView === 'auth_management' && (
-                <AuthManagementView onWipeData={() => setIsWipeConfirmOpen(true)} />
-              )}
+              {activeView === 'auth_management' && <AuthManagementView />}
             </Suspense>
           </main>
         </div>
@@ -908,77 +872,6 @@ function AppContent() {
           />
         )}
       </Suspense>
-
-      {/* Table Rase Modal with Options */}
-      {isWipeConfirmOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            <div className="px-6 py-5 bg-rose-600 text-white flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-white/20 rounded-xl">
-                  <Trash2 className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">Table Rase — Remise à zéro complète</h3>
-                  <p className="text-xs text-rose-100">Purge intégrale de la base de données locale</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-6 space-y-4">
-              <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-900 text-xs sm:text-sm space-y-1.5 leading-relaxed">
-                <p className="font-bold text-rose-950 flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                  Attention : Action irréversible
-                </p>
-                <p>
-                  Cette opération supprime définitivement tous les <strong>articles</strong>, <strong>stocks physiques</strong>, <strong>ventes</strong>, <strong>sessions de caisse</strong>, <strong>mouvements</strong>, <strong>inventaires</strong>, <strong>clients</strong> et <strong>commandes fournisseurs</strong> enregistrés sur cet appareil.
-                </p>
-                <p className="font-medium text-rose-950">
-                  Votre application sera 100 % vierge et prête pour vos propres données.
-                </p>
-              </div>
-
-              {/* Keep warehouses checkbox */}
-              <label className="flex items-start gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-100 transition-colors">
-                <input
-                  type="checkbox"
-                  checked={wipeKeepWarehouses}
-                  onChange={(e) => setWipeKeepWarehouses(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 text-rose-600 rounded border-slate-300 focus:ring-rose-500"
-                />
-                <div className="text-xs">
-                  <span className="font-bold text-slate-800 block">
-                    Conserver la liste des magasins actuels
-                  </span>
-                  <span className="text-slate-500 block mt-0.5">
-                    Si coché, vos dépôts restent créés avec un stock remis à 0. Si décoché, seul le Magasin Principal (MAG-01) est conservé.
-                  </span>
-                </div>
-              </label>
-
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsWipeConfirmOpen(false)}
-                  className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="button"
-                  disabled={isWiping}
-                  onClick={handleConfirmWipe}
-                  className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-xl shadow-xs transition-colors flex items-center gap-2"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>{isWiping ? 'Purge locale en cours...' : 'Confirmer la Table Rase'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Barre de navigation mobile fixe en bas d'écran */}
       <MobileBottomNav

@@ -6,7 +6,7 @@ import {
   InventoryItemCount,
   InventorySession,
 } from '../../types';
-import { formatDate, formatDateTime, formatFCFA, exportToCSV } from '../../utils/formatters';
+import { formatDate, formatDateTime, formatAED, exportToCSV } from '../../utils/formatters';
 import { cleanBrandName, stripWarehousePrefix } from '../../utils/articleHelpers';
 import { downloadElementAsPdf, printElementById } from '../../utils/pdfExporter';
 import { getCompanyDisplayName } from '../../utils/companyDisplay';
@@ -696,10 +696,10 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                 }`}
               >
                 {stats.totalVarianceValue > 0 ? '+' : ''}
-                {formatFCFA(stats.totalVarianceValue)}
+                {formatAED(stats.totalVarianceValue)}
               </div>
               <div className="mt-1 text-[11px] text-[#595959] dark:text-slate-400">
-                Valorisation au prix d’achat
+                Valorisation au prix d’achat (AED)
               </div>
             </>
           ) : (
@@ -1106,7 +1106,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                                 {currentPermissions.canViewPurchasePrices && item.unitCost > 0 && (
                                   <div className="text-[10px] font-mono text-[#595959] dark:text-slate-400 mt-0.5">
                                     {item.varianceValue > 0 ? '+' : ''}
-                                    {formatFCFA(item.varianceValue)}
+                                    {formatAED(item.varianceValue)}
                                   </div>
                                 )}
                               </div>
@@ -1730,7 +1730,7 @@ export const InventorySessionView: React.FC<InventorySessionViewProps> = ({
                         Impact valorisé :{' '}
                         <strong className="font-mono">
                           {stats.totalVarianceValue > 0 ? '+' : ''}
-                          {formatFCFA(stats.totalVarianceValue)}
+                          {formatAED(stats.totalVarianceValue)}
                         </strong>
                       </div>
                     )}

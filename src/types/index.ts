@@ -520,6 +520,7 @@ export interface Sale {
   refundedAmount?: number;
   returns?: SaleReturn[];
   isHistoricalFrozen?: boolean; // Vente enregistrée avec gel de stock
+  updatedAt?: string;
 }
 
 export interface SaleReturnItem {

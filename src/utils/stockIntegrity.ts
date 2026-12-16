@@ -1,5 +1,7 @@
 import {
   Article,
+  CashSession,
+  Customer,
   Sale,
   StockLocationSlot,
   StockMovement,
@@ -364,17 +366,84 @@ export function applyStockDeltaToServerRecord(
     }
 
     if (targetIdx >= 0) {
-      const prevSlot = existingSlots[targetIdx];
-      const nextQty = Math.max(0, prevSlot.quantity + delta);
-      existingSlots[targetIdx] = {
-        ...prevSlot,
-        brand: cleanBrand,
-        packaging: cleanPkg || prevSlot.packaging || '',
-        location: cleanLoc || prevSlot.location || '',
-        invoiceNumber: op.invoiceNumber?.trim() || prevSlot.invoiceNumber,
-        quantity: nextQty,
-        updatedAt: nowIso,
-      };
+      if (delta < 0) {
+        let remainingToDeduct = Math.abs(Math.floor(delta));
+        const prevSlot = existingSlots[targetIdx];
+        const prevQty = Math.max(0, Math.floor(Number(prevSlot.quantity) || 0));
+        const takenPrimary = Math.min(prevQty, remainingToDeduct);
+        existingSlots[targetIdx] = {
+          ...prevSlot,
+          brand: cleanBrand,
+          packaging: cleanPkg || prevSlot.packaging || '',
+          location: cleanLoc || prevSlot.location || '',
+          invoiceNumber: op.invoiceNumber?.trim() || prevSlot.invoiceNumber,
+          quantity: prevQty - takenPrimary,
+          updatedAt: nowIso,
+        };
+        remainingToDeduct -= takenPrimary;
+
+        // Cascade any remaining deficit across other slots of the same brand (largest first)
+        if (remainingToDeduct > 0) {
+          const siblingIndices = existingSlots
+            .map((s, idx) => ({ s, idx }))
+            .filter(
+              ({ s, idx }) =>
+                idx !== targetIdx &&
+                cleanBrandName(s.brand).toLowerCase() === normBrand &&
+                Math.max(0, Math.floor(Number(s.quantity) || 0)) > 0
+            )
+            .sort((a, b) => b.s.quantity - a.s.quantity);
+
+          for (const { idx } of siblingIndices) {
+            if (remainingToDeduct <= 0) break;
+            const cur = existingSlots[idx];
+            const avail = Math.max(0, Math.floor(Number(cur.quantity) || 0));
+            const take = Math.min(avail, remainingToDeduct);
+            existingSlots[idx] = {
+              ...cur,
+              quantity: avail - take,
+              updatedAt: nowIso,
+            };
+            remainingToDeduct -= take;
+          }
+
+          // If brand was unspecified and stock remains on other slots, cascade across any remaining slot
+          if (remainingToDeduct > 0 && !normBrand) {
+            const anyIndices = existingSlots
+              .map((s, idx) => ({ s, idx }))
+              .filter(
+                ({ s, idx }) =>
+                  idx !== targetIdx && Math.max(0, Math.floor(Number(s.quantity) || 0)) > 0
+              )
+              .sort((a, b) => b.s.quantity - a.s.quantity);
+
+            for (const { idx } of anyIndices) {
+              if (remainingToDeduct <= 0) break;
+              const cur = existingSlots[idx];
+              const avail = Math.max(0, Math.floor(Number(cur.quantity) || 0));
+              const take = Math.min(avail, remainingToDeduct);
+              existingSlots[idx] = {
+                ...cur,
+                quantity: avail - take,
+                updatedAt: nowIso,
+              };
+              remainingToDeduct -= take;
+            }
+          }
+        }
+      } else {
+        const prevSlot = existingSlots[targetIdx];
+        const nextQty = Math.max(0, prevSlot.quantity + delta);
+        existingSlots[targetIdx] = {
+          ...prevSlot,
+          brand: cleanBrand,
+          packaging: cleanPkg || prevSlot.packaging || '',
+          location: cleanLoc || prevSlot.location || '',
+          invoiceNumber: op.invoiceNumber?.trim() || prevSlot.invoiceNumber,
+          quantity: nextQty,
+          updatedAt: nowIso,
+        };
+      }
     } else {
       existingSlots.push({
         id:
@@ -848,3 +917,169 @@ export function auditStockIntegrity(params: {
     issues,
   };
 }
+
+/**
+ * Computes strictly available quantity for a given brand within a warehouse stock record.
+ * When named brands are tracked (via locationSlots or brandBreakdown), returns `hasBrandTracking: true`
+ * and the exact available quantity for that brand (including 0 when the brand is absent or depleted).
+ * Legacy unbranded-only records return `hasBrandTracking: false` so total warehouse stock applies.
+ */
+export function getAvailableBrandStock(
+  stock: WarehouseStock | undefined,
+  brand: string | undefined
+): { hasBrandTracking: boolean; available: number } {
+  const totalQty = stock ? Math.max(0, Math.floor(Number(stock.quantity) || 0)) : 0;
+  const cleanBrand = cleanBrandName(brand);
+  const normBrand = cleanBrand.toLowerCase();
+
+  if (!stock || !normBrand) {
+    return { hasBrandTracking: false, available: totalQty };
+  }
+
+  if (Array.isArray(stock.locationSlots) && stock.locationSlots.length > 0) {
+    const hasNamedSlots = stock.locationSlots.some((sl) => Boolean(cleanBrandName(sl.brand)));
+    if (hasNamedSlots) {
+      const available = stock.locationSlots.reduce((sum, sl) => {
+        if (cleanBrandName(sl.brand).toLowerCase() === normBrand) {
+          return sum + Math.max(0, Math.floor(Number(sl.quantity) || 0));
+        }
+        return sum;
+      }, 0);
+      return { hasBrandTracking: true, available };
+    }
+    return { hasBrandTracking: false, available: totalQty };
+  }
+
+  if (stock.brandBreakdown && Object.keys(stock.brandBreakdown).length > 0) {
+    const entries = Object.entries(stock.brandBreakdown);
+    const hasNamedKeys = entries.some(([k]) => Boolean(cleanBrandName(k)));
+    if (hasNamedKeys) {
+      const available = entries.reduce((sum, [k, v]) => {
+        if (cleanBrandName(k).toLowerCase() === normBrand) {
+          return sum + Math.max(0, Math.floor(Number(v) || 0));
+        }
+        return sum;
+      }, 0);
+      return { hasBrandTracking: true, available };
+    }
+  }
+
+  return { hasBrandTracking: false, available: totalQty };
+}
+
+/**
+ * Applies an incremental physical-cash delta on top of the live server CashSession inside a transaction.
+ * Refuses to mutate a CLOSED cash session so closed accounting periods stay immutable.
+ */
+export function applyCashSessionDelta(
+  serverSession: CashSession,
+  theoreticalCashDelta: number
+): CashSession {
+  if (serverSession.status === 'CLOSED') {
+    throw new Error(
+      `La session de caisse ${serverSession.id} est déjà clôturée et ne peut plus être modifiée.`
+    );
+  }
+  const currentTheoretical = Math.max(0, Number(serverSession.theoreticalCash) || 0);
+  const nextTheoretical = Math.max(0, Math.round(currentTheoretical + theoreticalCashDelta));
+  return {
+    ...serverSession,
+    theoreticalCash: nextTheoretical,
+  };
+}
+
+/**
+ * Applies an incremental net credit delta on top of the live server Customer balances inside a transaction.
+ * `netCreditDelta > 0` increases debt (or consumes deposit first); `netCreditDelta < 0` reduces debt
+ * (or creates an advance deposit once debt reaches 0). Commutative under concurrent multi-device writes.
+ */
+export function applyCustomerBalanceDelta(
+  serverCustomer: Customer,
+  netCreditDelta: number,
+  updatedAt: string
+): Customer {
+  const serverDebt = Math.max(0, Number(serverCustomer.outstandingBalance) || 0);
+  const serverDeposit = Math.max(0, Number(serverCustomer.depositBalance) || 0);
+  const netAfter = serverDebt - serverDeposit + netCreditDelta;
+  return {
+    ...serverCustomer,
+    outstandingBalance: Math.max(0, Math.round(netAfter)),
+    depositBalance: Math.max(0, Math.round(-netAfter)),
+    updatedAt,
+  };
+}
+
+/**
+ * Merges the bounded recent-sales window (latest N sales) with the open-credit sales stream
+ * (`paymentStatus in ['UNPAID', 'PARTIALLY_PAID']`) so older unpaid invoices NEVER vanish
+ * once total sales exceed SALES_LIMIT, while also dropping stale local unpaid copies once settled.
+ */
+export function mergeRecentAndOpenCreditSales(
+  prevSales: Sale[],
+  recentSales: Sale[],
+  openCreditSales: Sale[],
+  options: {
+    hasRecentAuthoritative: boolean;
+    hasOpenCreditAuthoritative: boolean;
+    windowLimit: number;
+  }
+): Sale[] {
+  const combined = new Map<string, Sale>();
+
+  const putPreferringNewer = (sale: Sale) => {
+    if (!sale?.id) return;
+    const existing = combined.get(sale.id);
+    if (!existing) {
+      combined.set(sale.id, sale);
+      return;
+    }
+    const tEx = new Date(existing.updatedAt || existing.date || 0).getTime();
+    const tNew = new Date(sale.updatedAt || sale.date || 0).getTime();
+    if (tNew >= tEx) {
+      combined.set(sale.id, sale);
+    }
+  };
+
+  for (const s of recentSales) putPreferringNewer(s);
+  for (const s of openCreditSales) putPreferringNewer(s);
+
+  const openCreditIds = new Set(openCreditSales.map((s) => s.id));
+  const recentIds = new Set(recentSales.map((s) => s.id));
+
+  // If recent window is not yet authoritative (e.g. cache/offline), keep all local sales merged safely
+  if (!options.hasRecentAuthoritative) {
+    for (const local of prevSales) {
+      if (local?.id && !combined.has(local.id)) {
+        combined.set(local.id, local);
+      }
+    }
+    return Array.from(combined.values());
+  }
+
+  // When recent window hit the cap, preserve older cached PAID/CANCELLED sales outside the window,
+  // while NEVER resurrecting an older UNPAID/PARTIALLY_PAID sale that disappeared from the authoritative open-credit query.
+  if (recentSales.length >= options.windowLimit && prevSales.length > 0) {
+    let oldestRecentTs = Infinity;
+    for (const s of recentSales) {
+      const ts = new Date(s.date || s.updatedAt || 0).getTime();
+      if (ts > 0 && ts < oldestRecentTs) oldestRecentTs = ts;
+    }
+    if (Number.isFinite(oldestRecentTs)) {
+      for (const local of prevSales) {
+        if (!local?.id || recentIds.has(local.id) || openCreditIds.has(local.id)) continue;
+        const ts = new Date(local.date || local.updatedAt || 0).getTime();
+        if (!(ts > 0 && ts < oldestRecentTs)) continue;
+        const isStaleUnpaid =
+          options.hasOpenCreditAuthoritative &&
+          (local.paymentStatus === 'UNPAID' || local.paymentStatus === 'PARTIALLY_PAID');
+        if (!isStaleUnpaid) {
+          combined.set(local.id, local);
+        }
+      }
+    }
+  }
+
+  return Array.from(combined.values());
+}
+
+

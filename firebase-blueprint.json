@@ -162,7 +162,7 @@
         "openedAt": { "type": "string", "maxLength": 64 },
         "openedByUserId": { "type": "string", "maxLength": 128 },
         "initialCashFloat": { "type": "number" },
-        "status": { "type": "string", "enum": ["OPEN", "CLOSED"] },
+        "status": { "type": "string", "enum": ["OPEN", "FROZEN", "CLOSED"] },
         "theoreticalCash": { "type": "number" }
       },
       "required": ["id", "warehouseId", "openedAt", "openedByUserId", "initialCashFloat", "status"]
@@ -297,9 +297,22 @@
         "stampUrl": { "type": "string" },
         "loyaltyPolicy": { "type": "object", "description": "Customer loyalty tiers, discounts, RFA, credit guardrails and follow-up thresholds" },
         "isStockFrozen": { "type": "boolean", "description": "Shared real-time stock freeze mode toggle" },
-        "boutiqueWarehouseId": { "type": "string", "maxLength": 128, "description": "Shared default boutique warehouse ID for replenishment alerts" }
+        "boutiqueWarehouseId": { "type": "string", "maxLength": 128, "description": "Shared default boutique warehouse ID for replenishment alerts" },
+        "brandDisplayZones": { "type": "object", "description": "Per-zone display mode (shortName vs full name) configuration" }
       },
       "required": ["name", "currency"]
+    },
+    "authorizedEmail": {
+      "title": "AuthorizedEmail",
+      "description": "Admin-managed allowlist of verified WKRLI Google accounts permitted to access Firestore",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["ADMIN", "RESPONSABLE", "MAGASINIER"] },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["email", "role", "isActive"]
     },
     "replenishmentQueueItem": {
       "title": "ReplenishmentQueueItem",
@@ -430,6 +443,10 @@
     "/admins/{adminId}": {
       "schema": "admin",
       "description": "Designated administrator UIDs"
+    },
+    "/authorizedEmails/{emailKey}": {
+      "schema": "authorizedEmail",
+      "description": "Admin-managed allowlist of authorized staff Google emails and RBAC roles"
     },
     "/replenishmentQueue/{itemId}": {
       "schema": "replenishmentQueueItem",

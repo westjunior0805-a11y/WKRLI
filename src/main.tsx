@@ -3,6 +3,7 @@ import App from './App.tsx';
 import './index.css';
 import { testFirestoreConnection, isFirebaseSyncAllowed } from './firebase.ts';
 import { applyTypographyPreset, getTypographyPreset } from './utils/typographyPreset';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 applyTypographyPreset(getTypographyPreset());
 
@@ -13,4 +14,8 @@ if (isFirebaseSyncAllowed()) {
   });
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+);

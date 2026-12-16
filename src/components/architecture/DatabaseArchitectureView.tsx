@@ -77,6 +77,8 @@ export const DatabaseArchitectureView: React.FC = () => {
     supplierOrders,
     quotes,
     returns,
+    replenishmentQueue,
+    pendingSales,
     companyInfo,
     users,
     currentUser,
@@ -689,8 +691,16 @@ export const DatabaseArchitectureView: React.FC = () => {
           { label: 'Opérations de Caisse', count: Array.isArray(normalizedRaw.cashMovements) ? normalizedRaw.cashMovements.length : 0 },
           { label: 'Fournisseurs', count: Array.isArray(normalizedRaw.suppliers) ? normalizedRaw.suppliers.length : 0 },
           { label: 'Commandes Fournisseurs', count: Array.isArray(normalizedRaw.supplierOrders) ? normalizedRaw.supplierOrders.length : 0 },
+          { label: 'File de Réapprovisionnement', count: Array.isArray(normalizedRaw.replenishmentQueue) ? normalizedRaw.replenishmentQueue.length : 0 },
           { label: 'Opérateurs & Accès', count: Array.isArray(normalizedRaw.users) ? normalizedRaw.users.length : 0 },
-          { label: 'Ventes en attente (POS)', count: Array.isArray(normalizedRaw.savedDrafts) ? normalizedRaw.savedDrafts.length : 0 },
+          {
+            label: 'Ventes en attente (POS)',
+            count: Array.isArray(normalizedRaw.savedDrafts)
+              ? normalizedRaw.savedDrafts.length
+              : Array.isArray(normalizedRaw.pendingSales)
+              ? normalizedRaw.pendingSales.length
+              : 0,
+          },
           ...(normalizedRaw.companyInfo && typeof normalizedRaw.companyInfo === 'object'
             ? [{ label: 'Infos Entreprise & Logo', count: normalizedRaw.companyInfo.name || 'Inclus' }]
             : []),
@@ -827,6 +837,9 @@ export const DatabaseArchitectureView: React.FC = () => {
         supplierOrders,
         quotes,
         returns,
+        pendingSales,
+        replenishmentQueue,
+        users,
         companyInfo,
       });
       setSyncStats(stats);

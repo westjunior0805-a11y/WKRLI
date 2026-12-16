@@ -4,6 +4,7 @@ import { Article, ArticleBrandOffer } from '../../types';
 import { formatAED, roundAED, exportToCSV } from '../../utils/formatters';
 import { cleanBrandName, getArticleBrandOffers } from '../../utils/articleHelpers';
 import { extractInvoiceFromPdfLocally } from '../../utils/localPdfInvoiceParser';
+import { getFirebaseIdToken, isAiStudioPreviewEnvironment } from '../../firebase';
 import {
   X,
   FileText,
@@ -293,35 +294,49 @@ export const InvoicePdfPriceImportModal: React.FC<InvoicePdfPriceImportModalProp
           qf.file.type ||
           (qf.file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
 
-        const resp = await fetch('/api/extract-invoice-prices', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fileName: qf.file.name,
-            mimeType,
-            dataBase64,
-          }),
-        });
+        const isPdfFile =
+          mimeType === 'application/pdf' || qf.file.name.toLowerCase().endsWith('.pdf');
+        const idToken = await getFirebaseIdToken();
 
         let payload: any = null;
-        if (resp.status === 404) {
-          // Static host without /api backend: parse digital PDF text layer directly in the browser
-          const isPdfFile =
-            mimeType === 'application/pdf' || qf.file.name.toLowerCase().endsWith('.pdf');
-          if (!isPdfFile) {
-            throw new Error(
-              "Le serveur d'analyse d'images (/api/extract-invoice-prices) n'est pas actif sur cet hébergement. Utilisez un fichier PDF numérique ou déployez la route API."
-            );
-          }
+        if (!idToken && isAiStudioPreviewEnvironment() && isPdfFile) {
           const knownRefs = new Set<string>([
             ...catalogIndex.byMainRef.keys(),
             ...catalogIndex.byCompatRef.keys(),
           ]);
           payload = await extractInvoiceFromPdfLocally(qf.file, knownRefs);
         } else {
-          payload = await resp.json().catch(() => ({}));
-          if (!resp.ok) {
-            throw new Error(payload?.error || `Erreur serveur (${resp.status})`);
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (idToken) {
+            headers['Authorization'] = `Bearer ${idToken}`;
+          }
+          const resp = await fetch('/api/extract-invoice-prices', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              fileName: qf.file.name,
+              mimeType,
+              dataBase64,
+            }),
+          });
+
+          if (resp.status === 404) {
+            // Static host without /api backend: parse digital PDF text layer directly in the browser
+            if (!isPdfFile) {
+              throw new Error(
+                "Le serveur d'analyse d'images (/api/extract-invoice-prices) n'est pas actif sur cet hébergement. Utilisez un fichier PDF numérique ou déployez la route API."
+              );
+            }
+            const knownRefs = new Set<string>([
+              ...catalogIndex.byMainRef.keys(),
+              ...catalogIndex.byCompatRef.keys(),
+            ]);
+            payload = await extractInvoiceFromPdfLocally(qf.file, knownRefs);
+          } else {
+            payload = await resp.json().catch(() => ({}));
+            if (!resp.ok) {
+              throw new Error(payload?.error || `Erreur serveur (${resp.status})`);
+            }
           }
         }
 

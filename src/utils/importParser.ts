@@ -428,46 +428,84 @@ export function autoDetectMapping(cols: string[]): ImportFieldMapping {
 }
 
 /**
+ * Parses localized numbers cleanly without confusing thousand separators (",000" / ".000")
+ * with decimal separators (".50" / ",50").
+ */
+function parseLocalizedNumber(val: any): number | null {
+  if (val === null || val === undefined || val === '') return 0;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : null;
+  }
+  let str = String(val)
+    .trim()
+    .replace(/[\u00A0\u202F\s]+/g, '')
+    .replace(/(fcfa|xof|cfa|aed|dhs\.?|dh|eur|usd|€|\$)/gi, '')
+    .trim();
+  if (str === '') return 0;
+
+  const hasComma = str.includes(',');
+  const hasDot = str.includes('.');
+
+  if (hasComma && hasDot) {
+    // Whichever separator appears last is the decimal separator
+    if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
+      str = str.replace(/\./g, '').replace(',', '.');
+    } else {
+      str = str.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    // Pattern like "15,000" or "1,250,000" -> thousand separators
+    if (/^-?\d{1,3}(,\d{3})+$/.test(str)) {
+      str = str.replace(/,/g, '');
+    } else {
+      str = str.replace(',', '.');
+    }
+  } else if (hasDot) {
+    // Multiple dot groups like "1.250.000" -> thousand separators
+    if (/^-?\d{1,3}(\.\d{3}){2,}$/.test(str)) {
+      str = str.replace(/\./g, '');
+    }
+  }
+
+  const num = Number(str);
+  return Number.isFinite(num) ? num : null;
+}
+
+/**
  * Robust numeric parser for quantities.
  * Treats null, undefined, and empty string as 0 with isValid: true.
- * Treats positive numbers and formatted integers as valid.
+ * Treats positive numbers and formatted integers (including "1,200" or "1 200") as valid.
  * Treats negative numbers or non-numeric strings as invalid.
  */
 export function parseCleanQuantity(val: any): { qty: number; isValid: boolean } {
   if (val === null || val === undefined || val === '') {
     return { qty: 0, isValid: true };
   }
-  if (typeof val === 'number') {
-    if (isNaN(val) || val < 0) return { qty: 0, isValid: false };
-    return { qty: Math.floor(val), isValid: true };
-  }
-  const str = String(val).trim().replace(/\s+/g, '').replace(',', '.');
-  if (str === '') return { qty: 0, isValid: true };
-  const num = Number(str);
-  if (isNaN(num) || num < 0) {
+  const num = parseLocalizedNumber(val);
+  if (num === null || num < 0) {
     return { qty: 0, isValid: false };
   }
   return { qty: Math.floor(num), isValid: true };
 }
 
 /**
- * Robust numeric parser for prices in FCFA.
+ * Robust numeric parser for prices (FCFA integers by default, or AED with 2 decimals).
  */
-export function parseCleanPrice(val: any): { price: number; isValid: boolean } {
+export function parseCleanPrice(
+  val: any,
+  options?: { allowDecimals?: boolean }
+): { price: number; isValid: boolean } {
   if (val === null || val === undefined || val === '') {
     return { price: 0, isValid: true };
   }
-  if (typeof val === 'number') {
-    if (isNaN(val) || val < 0) return { price: 0, isValid: false };
-    return { price: Math.round(val), isValid: true };
-  }
-  const str = String(val).trim().replace(/\s+/g, '').replace(',', '.');
-  if (str === '') return { price: 0, isValid: true };
-  const num = Number(str);
-  if (isNaN(num) || num < 0) {
+  const num = parseLocalizedNumber(val);
+  if (num === null || num < 0) {
     return { price: 0, isValid: false };
   }
-  return { price: Math.round(num), isValid: true };
+  const normalized = options?.allowDecimals
+    ? Math.round(num * 100) / 100
+    : Math.round(num);
+  return { price: normalized, isValid: true };
 }
 
 /**
@@ -540,7 +578,7 @@ export function parseAndValidateImportRows(
       if (rawEq !== undefined && rawEq !== null && String(rawEq).trim() !== '') {
         hasEquivalents = true;
         equivalentReferences = String(rawEq)
-          .split(/[,;\/|]+/)
+          .split(/[,;|]+/)
           .map((s) => s.trim())
           .filter(Boolean);
       }
@@ -640,18 +678,18 @@ export function parseAndValidateImportRows(
     }
     const initialQuantity = parsedQty.qty;
 
-    // Purchase Price
+    // Purchase Price (AED — preserve up to 2 decimals)
     const rawPAVal = mapping.purchasePrice
       ? raw[mapping.purchasePrice] ?? raw[mapping.purchasePrice.trim()]
       : '';
     const hasPurchasePrice = rawPAVal !== null && rawPAVal !== undefined && String(rawPAVal).trim() !== '';
-    const parsedPA = parseCleanPrice(rawPAVal);
+    const parsedPA = parseCleanPrice(rawPAVal, { allowDecimals: true });
     if (!parsedPA.isValid) {
       errors.push(`Prix d'achat unitaire invalide ("${rawPAVal}") : doit être un nombre positif`);
     }
     const purchasePrice = parsedPA.price;
 
-    // Sale Price
+    // Sale Price (FCFA — integer)
     const rawPVVal = mapping.salePrice
       ? raw[mapping.salePrice] ?? raw[mapping.salePrice.trim()]
       : '';
@@ -662,9 +700,10 @@ export function parseAndValidateImportRows(
     }
     const salePrice = parsedPV.price;
 
+    // Only flag clearly anomalous sale prices when compared against AED purchase cost
     if (purchasePrice > 0 && salePrice > 0 && salePrice < purchasePrice) {
       warnings.push(
-        `Prix de vente (${salePrice.toLocaleString()} FCFA) inférieur au prix d'achat (${purchasePrice.toLocaleString()} FCFA)`
+        `Prix de vente (${salePrice.toLocaleString()} FCFA) anormalement bas par rapport au prix d'achat (${purchasePrice} AED)`
       );
     }
 
@@ -674,13 +713,25 @@ export function parseAndValidateImportRows(
     if (!isCatalogOnlyMode && mapping.warehouse) {
       const rawWh = String(raw[mapping.warehouse] ?? raw[mapping.warehouse.trim()] ?? '').trim();
       if (rawWh) {
-        const found = warehouses.find(
+        const normWh = rawWh.toLowerCase();
+        // Priority 1: exact match on id, code, or name
+        let found = warehouses.find(
           (w) =>
-            w.id.toLowerCase() === rawWh.toLowerCase() ||
-            w.code.toLowerCase() === rawWh.toLowerCase() ||
-            w.name.toLowerCase().includes(rawWh.toLowerCase()) ||
-            rawWh.toLowerCase().includes(w.name.toLowerCase())
+            w.id.toLowerCase() === normWh ||
+            w.code.toLowerCase() === normWh ||
+            w.name.trim().toLowerCase() === normWh
         );
+        // Priority 2: partial match preferring the longest/most specific warehouse name
+        if (!found) {
+          const partials = warehouses
+            .filter(
+              (w) =>
+                w.name.trim().toLowerCase().includes(normWh) ||
+                normWh.includes(w.name.trim().toLowerCase())
+            )
+            .sort((a, b) => b.name.trim().length - a.name.trim().length);
+          found = partials[0];
+        }
         if (found) {
           warehouseId = found.id;
           warehouseName = found.name;

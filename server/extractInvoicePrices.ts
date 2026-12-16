@@ -98,6 +98,21 @@ export async function extractInvoicePricesFromBase64(params: {
     ? dataBase64.split(',').pop() || ''
     : dataBase64;
 
+  // Reject oversized base64 payloads (~15 MB binary ceiling)
+  if (!cleanBase64 || cleanBase64.length > 20 * 1024 * 1024) {
+    throw new InvoiceExtractionHttpError(
+      413,
+      'Fichier trop volumineux (limite maximale : 15 Mo).'
+    );
+  }
+
+  // Sanitize fileName to prevent prompt injection / control characters
+  const safeFileName = String(fileName || 'facture.pdf')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^a-zA-Z0-9._\-\s()]/g, '')
+    .trim()
+    .slice(0, 120) || 'facture.pdf';
+
   const ai = getGeminiClient();
 
   const filePart = {
@@ -109,7 +124,7 @@ export async function extractInvoicePricesFromBase64(params: {
 
   const promptPart = {
     text: `Tu es un expert en extraction de factures fournisseurs de pièces détachées d'engins lourds (Dubaï / Émirats Arabes Unis : CAT, Perkins, CTP, ITR, Komatsu, Donaldson, Volvo, etc.).
-Analyse TOUTES les pages de ce document (${fileName || 'facture.pdf'}) et extrais chaque ligne de pièce détachée avec une précision maximale.
+Analyse TOUTES les pages de ce document (${safeFileName}) et extrais chaque ligne de pièce détachée avec une précision maximale.
 
 Règles strictes :
 1. "partReference" : le numéro de référence exact de la pièce (Part No / Ref / Item Code / OEM, ex: 1R-0750, 326-1644, 6I-2501, 26560143). Ne jamais omettre les tirets ou lettres s'ils figurent dans la colonne Part No.

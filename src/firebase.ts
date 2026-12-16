@@ -4,12 +4,15 @@ import {
   signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
+  connectAuthEmulator,
   User,
 } from 'firebase/auth';
 import {
   initializeFirestore,
   getFirestore,
+  connectFirestoreEmulator,
   setLogLevel,
+  LogLevel,
   doc,
   getDocFromServer,
   persistentLocalCache,
@@ -18,10 +21,17 @@ import {
 } from 'firebase/firestore';
 import defaultAppletConfig from '../firebase-applet-config.json';
 
-// Silence internal @firebase/firestore WebChannel / offline console.error logs
-// so transient network states or proxy long-polling fallbacks do not trigger runtime error overlays.
+// Use 'warn' by default so real Firestore permission/index/network anomalies are visible in console,
+// while remaining overridable via VITE_FIREBASE_LOG_LEVEL ('debug' | 'error' | 'silent' | 'warn').
 try {
-  setLogLevel('silent');
+  const rawLevel = ((import.meta.env.VITE_FIREBASE_LOG_LEVEL as string | undefined) || 'warn')
+    .trim()
+    .toLowerCase();
+  const validLevels: LogLevel[] = ['debug', 'error', 'silent', 'warn'];
+  const effectiveLevel: LogLevel = validLevels.includes(rawLevel as LogLevel)
+    ? (rawLevel as LogLevel)
+    : 'warn';
+  setLogLevel(effectiveLevel);
 } catch {
   // Ignore if unsupported
 }
@@ -73,13 +83,9 @@ export function isAiStudioPreviewEnvironment(): boolean {
   return false;
 }
 
-export function isCloudIsolationLockEnabled(): boolean {
-  return isAiStudioPreviewEnvironment();
-}
-
-export function setCloudIsolationLock(_locked: boolean): void {
-  // No-op: la déconnexion Firebase dans AI Studio est automatique selon l'environnement
-}
+const useFirebaseEmulator =
+  String(import.meta.env.VITE_USE_FIREBASE_EMULATOR || '').trim().toLowerCase() === 'true';
+const configuredAppEnv = String(import.meta.env.VITE_APP_ENV || '').trim().toUpperCase();
 
 // Read Vite environment variables if configured, otherwise use firebase-applet-config.json directly
 const envApiKey = (import.meta.env.VITE_FIREBASE_API_KEY || '').trim();
@@ -136,9 +142,15 @@ export function getFirebaseEnvironmentInfo(): FirebaseEnvironmentInfo {
     };
   }
 
+  const envSuffix = useFirebaseEmulator
+    ? ' (Émulateur Local)'
+    : configuredAppEnv === 'TEST' || configuredAppEnv === 'STAGING'
+    ? ` (${configuredAppEnv})`
+    : '';
+
   return {
     mode: 'DEPLOYED_APP',
-    label: 'Cloud Firestore Temps Réel Actif',
+    label: `Cloud Firestore Temps Réel Actif${envSuffix}`,
     projectId,
     firestoreDatabaseId: dbId,
     authDomain: resolvedFirebaseConfig.authDomain || '',
@@ -150,11 +162,27 @@ export function getFirebaseEnvironmentInfo(): FirebaseEnvironmentInfo {
 }
 
 export function isFirebaseSyncAllowed(): boolean {
-  return !isAiStudioPreviewEnvironment();
+  return !isAiStudioPreviewEnvironment() || useFirebaseEmulator;
 }
 
-// No external Google Workspace scopes are active (Google Drive has been disabled).
-export const SCOPES: string[] = [];
+export function isFirebaseAuthenticated(): boolean {
+  if (isAiStudioPreviewEnvironment()) {
+    return Boolean(auth.currentUser);
+  }
+  const sdkUser = firebaseAuth?.currentUser;
+  return Boolean(sdkUser && sdkUser.emailVerified);
+}
+
+export async function getFirebaseIdToken(forceRefresh: boolean = false): Promise<string | null> {
+  if (isAiStudioPreviewEnvironment() || !firebaseAuth?.currentUser) {
+    return null;
+  }
+  try {
+    return await firebaseAuth.currentUser.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
 
 export interface FirebaseUser {
   uid: string;
@@ -167,7 +195,7 @@ export interface FirebaseUser {
   providerData?: Array<{ providerId?: string | null; email?: string | null }>;
 }
 
-const isPreviewEnv = isAiStudioPreviewEnvironment();
+const isPreviewEnv = isAiStudioPreviewEnvironment() && !useFirebaseEmulator;
 const app = isPreviewEnv
   ? null
   : getApps().length > 0
@@ -176,103 +204,15 @@ const app = isPreviewEnv
 const firebaseAuth = app ? getAuth(app) : null;
 
 const provider = new GoogleAuthProvider();
-SCOPES.forEach((scope) => {
-  provider.addScope(scope);
-});
 provider.setCustomParameters({
-  prompt: 'consent',
+  prompt: 'select_account',
 });
-
-// Flag to indicate if we are in the middle of a sign-in flow.
-let isSigningIn = false;
-// Cache the access token in memory ONLY (never in localStorage or sessionStorage).
-let cachedAccessToken: string | null = null;
-const workspaceTokenListeners = new Set<(token: string | null, user: User | null) => void>();
-
-function notifyWorkspaceListeners(token: string | null, user: User | null) {
-  workspaceTokenListeners.forEach((cb) => {
-    try {
-      cb(token, user);
-    } catch {
-      // Ignore listener errors
-    }
-  });
-}
-
-// Initialize auth state listener for Google Workspace OAuth.
-export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
-) => {
-  if (!firebaseAuth || isAiStudioPreviewEnvironment()) {
-    if (onAuthFailure) onAuthFailure();
-    return () => {};
-  }
-  return onAuthStateChanged(firebaseAuth, async (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        if (onAuthFailure) onAuthFailure();
-      }
-    } else {
-      cachedAccessToken = null;
-      if (onAuthFailure) onAuthFailure();
-    }
-  });
-};
-
-export const subscribeToWorkspaceAuth = (
-  cb: (token: string | null, user: User | null) => void
-) => {
-  workspaceTokenListeners.add(cb);
-  cb(cachedAccessToken, firebaseAuth?.currentUser ?? null);
-  return () => {
-    workspaceTokenListeners.delete(cb);
-  };
-};
-
-// Must be called from a button click or user interaction
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
-  if (!firebaseAuth || isAiStudioPreviewEnvironment()) {
-    return null;
-  }
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(firebaseAuth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Impossible de récupérer le jeton d’accès Google depuis Firebase Auth.');
-    }
-
-    cachedAccessToken = credential.accessToken;
-    notifyWorkspaceListeners(cachedAccessToken, result.user);
-    return { user: result.user, accessToken: cachedAccessToken };
-  } catch (error: any) {
-    console.error('Sign in error:', error);
-    throw error;
-  } finally {
-    isSigningIn = false;
-  }
-};
-
-export const getAccessToken = async (): Promise<string | null> => {
-  return cachedAccessToken;
-};
-
-export const logout = async () => {
-  if (firebaseAuth) {
-    await firebaseAuth.signOut();
-  }
-  cachedAccessToken = null;
-  notifyWorkspaceListeners(null, null);
-};
 
 function createFirestoreInstance(firebaseApp: ReturnType<typeof initializeApp>): Firestore {
   const dbId = resolvedFirebaseConfig.firestoreDatabaseId;
+  let instance: Firestore;
   try {
-    return initializeFirestore(
+    instance = initializeFirestore(
       firebaseApp,
       {
         experimentalForceLongPolling: true,
@@ -284,7 +224,7 @@ function createFirestoreInstance(firebaseApp: ReturnType<typeof initializeApp>):
     );
   } catch {
     try {
-      return initializeFirestore(
+      instance = initializeFirestore(
         firebaseApp,
         {
           experimentalForceLongPolling: true,
@@ -292,14 +232,34 @@ function createFirestoreInstance(firebaseApp: ReturnType<typeof initializeApp>):
         dbId
       );
     } catch {
-      return dbId ? getFirestore(firebaseApp, dbId) : getFirestore(firebaseApp);
+      instance = dbId ? getFirestore(firebaseApp, dbId) : getFirestore(firebaseApp);
     }
+  }
+
+  if (useFirebaseEmulator) {
+    try {
+      const fsHost = (import.meta.env.VITE_FIRESTORE_EMULATOR_HOST || '127.0.0.1').trim();
+      const fsPort = Number(import.meta.env.VITE_FIRESTORE_EMULATOR_PORT) || 8080;
+      connectFirestoreEmulator(instance, fsHost, fsPort);
+    } catch {
+      // Ignore if emulator already connected
+    }
+  }
+
+  return instance;
+}
+
+if (useFirebaseEmulator && firebaseAuth) {
+  try {
+    const authUrl = (import.meta.env.VITE_AUTH_EMULATOR_URL || 'http://127.0.0.1:9099').trim();
+    connectAuthEmulator(firebaseAuth, authUrl, { disableWarnings: true });
+  } catch {
+    // Ignore if emulator already connected
   }
 }
 
 export const db: Firestore | null = app ? createFirestoreInstance(app) : null;
 export const auth: { currentUser: FirebaseUser | null } = { currentUser: null };
-export const googleProvider = provider;
 
 const LOCAL_AUTH_STORAGE_KEY = 'equipstock_local_auth_user_v1';
 const authListeners = new Set<(user: FirebaseUser | null) => void>();
@@ -523,13 +483,7 @@ export async function signInWithGoogle(): Promise<{ user: FirebaseUser }> {
   }
 
   try {
-    isSigningIn = true;
     const result = await signInWithPopup(firebaseAuth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (credential?.accessToken) {
-      cachedAccessToken = credential.accessToken;
-      notifyWorkspaceListeners(cachedAccessToken, result.user);
-    }
     const mappedUser = mapFirebaseSdkUser(result.user);
     if (!mappedUser) {
       throw new Error('Impossible de récupérer le profil utilisateur Google.');
@@ -545,8 +499,6 @@ export async function signInWithGoogle(): Promise<{ user: FirebaseUser }> {
       throw new Error('La fenêtre Google a été bloquée par le navigateur. Autorisez les pop-ups puis réessayez.');
     }
     throw new Error(err?.message || 'Échec de la connexion Google.');
-  } finally {
-    isSigningIn = false;
   }
 }
 
@@ -582,7 +534,9 @@ export async function signUpWithEmail(email: string, _pass: string): Promise<{ u
 
 export async function logoutUser(): Promise<void> {
   try {
-    await logout();
+    if (firebaseAuth) {
+      await firebaseAuth.signOut();
+    }
   } catch {
     // Ignore
   }

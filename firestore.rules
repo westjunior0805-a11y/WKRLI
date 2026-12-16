@@ -4,11 +4,13 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ===============================================================
-    // Assumed Data Model & Access Control
-    // - All business collections require verified Firebase Auth (Google Sign-In)
-    // - Global deny catch-all ensures no unconfigured path is accessible
-    // - Admin-only protection on /admins, user deletions, and role escalation to ADMIN
-    // - Schema validation helpers enforce required fields, types, and size limits
+    // EquipStock Pro (WKRLI) — Hardened Firestore Security Rules
+    // - Default-deny catch-all at top
+    // - Strictly requires verified Firebase Auth AND WKRLI staff allowlist
+    //   (bootstrapped owner email, /admins/{uid}, or active /authorizedEmails/{email})
+    // - Blocks privilege escalation & cross-user tampering on /users
+    // - Protects financial audit trails (movements, sales, payments,
+    //   cashSessions, cashMovements, returns) and locks terminal states
     // ===============================================================
 
     // Global Deny Catch-all
@@ -16,13 +18,27 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Core Auth & Validation Helpers
-    function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+    // Core Auth & Identity Helpers
+    function isVerifiedAuth() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
     }
 
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 200
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
     function incoming() {
@@ -34,14 +50,45 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isSignedIn() && (
+      return isVerifiedAuth() && (
+        authEmail() == 'westjunior0805@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'westjunior0805@gmail.com'
+        (exists(/databases/$(database)/documents/authorizedEmails/$(authEmail()))
+          && get(/databases/$(database)/documents/authorizedEmails/$(authEmail())).data.isActive == true
+          && get(/databases/$(database)/documents/authorizedEmails/$(authEmail())).data.role == 'ADMIN')
+      );
+    }
+
+    function isAuthorizedStaff() {
+      return isAdmin() || (
+        isVerifiedAuth()
+        && exists(/databases/$(database)/documents/authorizedEmails/$(authEmail()))
+        && get(/databases/$(database)/documents/authorizedEmails/$(authEmail())).data.isActive == true
+      );
+    }
+
+    function isResponsableOrAdmin() {
+      return isAdmin() || (
+        isVerifiedAuth()
+        && exists(/databases/$(database)/documents/authorizedEmails/$(authEmail()))
+        && get(/databases/$(database)/documents/authorizedEmails/$(authEmail())).data.isActive == true
+        && get(/databases/$(database)/documents/authorizedEmails/$(authEmail())).data.role == 'RESPONSABLE'
       );
     }
 
     function isValidOptionalString(data, field, maxLen) {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidAuthorizedEmail(data) {
+      return data.keys().hasAll(['email', 'role', 'isActive'])
+        && data.keys().hasOnly(['email', 'role', 'isActive', 'updatedAt', 'userId', 'name'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role in ['ADMIN', 'RESPONSABLE', 'MAGASINIER']
+        && data.isActive is bool
+        && isValidOptionalString(data, 'updatedAt', 64)
+        && isValidOptionalString(data, 'userId', 128)
+        && isValidOptionalString(data, 'name', 150);
     }
 
     function isValidUserProfile(data) {
@@ -50,9 +97,12 @@ service cloud.firestore {
         && data.name is string && data.name.size() > 0 && data.name.size() <= 150
         && data.email is string && data.email.size() > 0 && data.email.size() <= 200
         && data.role in ['ADMIN', 'RESPONSABLE', 'MAGASINIER']
-        && isValidOptionalString(data, 'pinCode', 160)
+        && (!('isActive' in data) || data.isActive is bool)
+        && isValidOptionalString(data, 'pinCode', 240)
         && isValidOptionalString(data, 'phone', 50)
-        && isValidOptionalString(data, 'assignedWarehouseId', 128);
+        && isValidOptionalString(data, 'assignedWarehouseId', 128)
+        && isValidOptionalString(data, 'createdAt', 64)
+        && isValidOptionalString(data, 'lastLoginAt', 64);
     }
 
     function isValidArticle(data) {
@@ -62,7 +112,9 @@ service cloud.firestore {
         && data.designation is string && data.designation.size() > 0 && data.designation.size() <= 300
         && (!('purchasePrice' in data) || (data.purchasePrice is number && data.purchasePrice >= 0))
         && (!('salePrice' in data) || (data.salePrice is number && data.salePrice >= 0))
-        && (!('minStockThreshold' in data) || (data.minStockThreshold is number && data.minStockThreshold >= 0));
+        && (!('minStockThreshold' in data) || (data.minStockThreshold is number && data.minStockThreshold >= 0))
+        && (!('brandOffers' in data) || (data.brandOffers is list && data.brandOffers.size() <= 100))
+        && (!('equivalentReferences' in data) || (data.equivalentReferences is list && data.equivalentReferences.size() <= 100));
     }
 
     function isValidWarehouse(data) {
@@ -70,7 +122,8 @@ service cloud.firestore {
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.name is string && data.name.size() > 0 && data.name.size() <= 160
         && isValidOptionalString(data, 'code', 64)
-        && isValidOptionalString(data, 'address', 300);
+        && isValidOptionalString(data, 'address', 300)
+        && (!('isActive' in data) || data.isActive is bool);
     }
 
     function isValidStock(data) {
@@ -96,6 +149,8 @@ service cloud.firestore {
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.name is string && data.name.size() > 0 && data.name.size() <= 200
         && (!('outstandingBalance' in data) || data.outstandingBalance is number)
+        && (!('depositBalance' in data) || data.depositBalance is number)
+        && (!('creditLimit' in data) || (data.creditLimit is number && data.creditLimit >= 0))
         && isValidOptionalString(data, 'phone', 64)
         && isValidOptionalString(data, 'email', 200);
     }
@@ -274,147 +329,188 @@ service cloud.firestore {
 
     // Connection Health Check collection (read-only for authenticated clients)
     match /test/{testId} {
-      allow read: if isSignedIn();
+      allow read: if isVerifiedAuth();
       allow write: if false;
     }
 
     // Admin authorization collection
     match /admins/{adminId} {
-      allow read: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
-      allow create, update, delete: if isAdmin() && isValidId(adminId);
+      allow get: if isVerifiedAuth() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(adminId);
+      allow delete: if isAdmin() && isValidId(adminId);
     }
 
-    // User profiles (authenticated staff access; ADMIN role escalation & deletion restricted to admins)
+    // Authorized WKRLI staff allowlist (keyed by lowercase email)
+    match /authorizedEmails/{emailKey} {
+      allow get: if isVerifiedAuth() && isValidEmailDocId(emailKey) && (emailKey == authEmail() || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidEmailDocId(emailKey) && isValidAuthorizedEmail(incoming());
+      allow delete: if isAdmin() && isValidEmailDocId(emailKey);
+    }
+
+    // User profiles (strictly admin-managed; non-admins may only upgrade their own PIN/lastLoginAt)
     match /users/{userId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn()
+      allow read: if isAuthorizedStaff();
+      allow create: if isAdmin()
+        && isValidId(userId)
+        && isValidUserProfile(incoming());
+      allow update: if isAuthorizedStaff()
         && isValidId(userId)
         && isValidUserProfile(incoming())
-        && (incoming().role != 'ADMIN' || isAdmin());
-      allow update: if isSignedIn()
-        && isValidId(userId)
-        && isValidUserProfile(incoming())
-        && (incoming().role != 'ADMIN' || isAdmin() || existing().role == 'ADMIN');
+        && (
+          isAdmin() ||
+          (
+            existing().role != 'ADMIN'
+            && incoming().role == existing().role
+            && existing().email.lower() == authEmail()
+            && incoming().email.lower() == existing().email.lower()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'pinCode', 'updatedAt'])
+          )
+        );
       allow delete: if isAdmin() && isValidId(userId);
     }
 
     // Spare parts catalog
     match /articles/{articleId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(articleId) && isValidArticle(incoming());
-      allow delete: if isSignedIn() && isValidId(articleId);
+      allow read: if isAuthorizedStaff();
+      allow create, update: if isAuthorizedStaff() && isValidId(articleId) && isValidArticle(incoming());
+      allow delete: if isResponsableOrAdmin() && isValidId(articleId);
     }
 
     // Warehouses
     match /warehouses/{warehouseId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(warehouseId) && isValidWarehouse(incoming());
-      allow delete: if isSignedIn() && isValidId(warehouseId);
+      allow read: if isAuthorizedStaff();
+      allow create, update: if isAdmin() && isValidId(warehouseId) && isValidWarehouse(incoming());
+      allow delete: if isAdmin() && isValidId(warehouseId);
     }
 
     // Warehouse stock balances
     match /stocks/{stockId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(stockId) && isValidStock(incoming());
-      allow delete: if isSignedIn() && isValidId(stockId);
+      allow read: if isAuthorizedStaff();
+      allow create, update: if isAuthorizedStaff() && isValidId(stockId) && isValidStock(incoming());
+      allow delete: if isResponsableOrAdmin() && isValidId(stockId);
     }
 
-    // Stock movements audit log
+    // Stock movements audit log (append-only for staff; update/delete admin-only)
     match /movements/{movementId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(movementId) && isValidMovement(incoming());
-      allow delete: if isSignedIn() && isValidId(movementId);
+      allow read: if isAuthorizedStaff();
+      allow create: if isAuthorizedStaff() && isValidId(movementId) && isValidMovement(incoming());
+      allow update: if isAdmin() && isValidId(movementId) && isValidMovement(incoming());
+      allow delete: if isAdmin() && isValidId(movementId);
     }
 
     // Customers and accounts receivable
     match /customers/{customerId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(customerId) && isValidCustomer(incoming());
-      allow delete: if isSignedIn() && isValidId(customerId);
+      allow read: if isAuthorizedStaff();
+      allow create, update: if isAuthorizedStaff() && isValidId(customerId) && isValidCustomer(incoming());
+      allow delete: if isResponsableOrAdmin() && isValidId(customerId);
     }
 
-    // Sales transactions
+    // Sales transactions (cancelled sales locked; deletion restricted to ADMIN)
     match /sales/{saleId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(saleId) && isValidSale(incoming());
-      allow delete: if isSignedIn() && isValidId(saleId);
+      allow read: if isAuthorizedStaff();
+      allow create: if isAuthorizedStaff() && isValidId(saleId) && isValidSale(incoming());
+      allow update: if isAuthorizedStaff()
+        && isValidId(saleId)
+        && isValidSale(incoming())
+        && (isAdmin() || existing().status != 'CANCELLED');
+      allow delete: if isAdmin() && isValidId(saleId);
     }
 
-    // Payment receipts
+    // Payment receipts (append-only for magazinier; direction confirmation for responsable/admin; delete admin-only)
     match /payments/{paymentId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(paymentId) && isValidPayment(incoming());
-      allow delete: if isSignedIn() && isValidId(paymentId);
+      allow read: if isAuthorizedStaff();
+      allow create: if isAuthorizedStaff() && isValidId(paymentId) && isValidPayment(incoming());
+      allow update: if isResponsableOrAdmin() && isValidId(paymentId) && isValidPayment(incoming());
+      allow delete: if isAdmin() && isValidId(paymentId);
     }
 
-    // Cash register sessions
+    // Cash register sessions (closed sessions locked against reopening by non-admins)
     match /cashSessions/{sessionId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(sessionId) && isValidCashSession(incoming());
-      allow delete: if isSignedIn() && isValidId(sessionId);
+      allow read: if isAuthorizedStaff();
+      allow create: if isAuthorizedStaff() && isValidId(sessionId) && isValidCashSession(incoming());
+      allow update: if isAuthorizedStaff()
+        && isValidId(sessionId)
+        && isValidCashSession(incoming())
+        && (isAdmin() || existing().status != 'CLOSED');
+      allow delete: if isAdmin() && isValidId(sessionId);
     }
 
-    // Cash register drawer movements
+    // Cash register drawer movements (append-only for staff; update/delete admin-only)
     match /cashMovements/{cashMovementId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(cashMovementId) && isValidCashMovement(incoming());
-      allow delete: if isSignedIn() && isValidId(cashMovementId);
+      allow read: if isAuthorizedStaff();
+      allow create: if isAuthorizedStaff() && isValidId(cashMovementId) && isValidCashMovement(incoming());
+      allow update: if isAdmin() && isValidId(cashMovementId) && isValidCashMovement(incoming());
+      allow delete: if isAdmin() && isValidId(cashMovementId);
     }
 
-    // Physical inventory campaigns
+    // Physical inventory campaigns (validated inventories locked against tampering)
     match /inventories/{inventoryId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(inventoryId) && isValidInventory(incoming());
-      allow delete: if isSignedIn() && isValidId(inventoryId);
+      allow read: if isAuthorizedStaff();
+      allow create: if isAuthorizedStaff() && isValidId(inventoryId) && isValidInventory(incoming());
+      allow update: if isAuthorizedStaff()
+        && isValidId(inventoryId)
+        && isValidInventory(incoming())
+        && (isAdmin() || existing().status != 'VALIDATED');
+      allow delete: if isAdmin() && isValidId(inventoryId);
     }
 
     // Suppliers
     match /suppliers/{supplierId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(supplierId) && isValidSupplier(incoming());
-      allow delete: if isSignedIn() && isValidId(supplierId);
+      allow read: if isAuthorizedStaff();
+      allow create, update: if isAuthorizedStaff() && isValidId(supplierId) && isValidSupplier(incoming());
+      allow delete: if isResponsableOrAdmin() && isValidId(supplierId);
     }
 
     // Purchase orders
     match /supplierOrders/{orderId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(orderId) && isValidSupplierOrder(incoming());
-      allow delete: if isSignedIn() && isValidId(orderId);
+      allow read: if isAuthorizedStaff();
+      allow create, update: if isAuthorizedStaff() && isValidId(orderId) && isValidSupplierOrder(incoming());
+      allow delete: if isResponsableOrAdmin() && isValidId(orderId);
     }
 
     // Customer quotes / proformas
     match /quotes/{quoteId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(quoteId) && isValidQuote(incoming());
-      allow delete: if isSignedIn() && isValidId(quoteId);
+      allow read: if isAuthorizedStaff();
+      allow create, update: if isAuthorizedStaff() && isValidId(quoteId) && isValidQuote(incoming());
+      allow delete: if isResponsableOrAdmin() && isValidId(quoteId);
     }
 
-    // Customer returns and credit notes
+    // Customer returns and credit notes (append-only for staff; update/delete admin-only)
     match /returns/{returnId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(returnId) && isValidReturn(incoming());
-      allow delete: if isSignedIn() && isValidId(returnId);
+      allow read: if isAuthorizedStaff();
+      allow create: if isAuthorizedStaff() && isValidId(returnId) && isValidReturn(incoming());
+      allow update: if isAdmin() && isValidId(returnId) && isValidReturn(incoming());
+      allow delete: if isAdmin() && isValidId(returnId);
     }
 
-    // Company information and settings
+    // Company information and settings (admin full control; responsable may toggle stock freeze / boutique depot)
     match /companyInfo/{docId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(docId) && isValidCompanyInfo(incoming());
+      allow read: if isAuthorizedStaff();
+      allow create: if isAdmin() && isValidId(docId) && isValidCompanyInfo(incoming());
+      allow update: if isAuthorizedStaff()
+        && isValidId(docId)
+        && isValidCompanyInfo(incoming())
+        && (
+          isAdmin() ||
+          (isResponsableOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isStockFrozen', 'boutiqueWarehouseId', 'updatedAt']))
+        );
       allow delete: if isAdmin() && isValidId(docId);
     }
 
     // Real-time shared boutique replenishment transfer queue
     match /replenishmentQueue/{itemId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(itemId) && isValidReplenishmentQueueItem(incoming());
-      allow delete: if isSignedIn() && isValidId(itemId);
+      allow read: if isAuthorizedStaff();
+      allow create, update: if isAuthorizedStaff() && isValidId(itemId) && isValidReplenishmentQueueItem(incoming());
+      allow delete: if isAuthorizedStaff() && isValidId(itemId);
     }
 
     // Real-time shared pending/held POS sale drafts
     match /pendingSales/{draftId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(draftId) && isValidPendingSale(incoming());
-      allow delete: if isSignedIn() && isValidId(draftId);
+      allow read: if isAuthorizedStaff();
+      allow create, update: if isAuthorizedStaff() && isValidId(draftId) && isValidPendingSale(incoming());
+      allow delete: if isAuthorizedStaff() && isValidId(draftId);
     }
   }
 }

@@ -24,7 +24,6 @@ interface SidebarProps {
   onOpenStockOut: () => void;
   onOpenTransfer: () => void;
   onResetDemo: () => void;
-  onWipeData: () => void;
   onOpenLogin?: () => void;
 }
 

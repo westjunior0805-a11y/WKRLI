@@ -2,11 +2,17 @@ import {
   extractInvoicePricesFromBase64,
   InvoiceExtractionHttpError,
 } from '../server/extractInvoicePrices.ts';
+import {
+  checkRateLimit,
+  extractBearerToken,
+  getClientIp,
+  verifyFirebaseIdToken,
+} from '../server/authMiddleware.ts';
 
 export const config = {
   api: {
     bodyParser: {
-      sizeLimit: '25mb',
+      sizeLimit: '20mb',
     },
   },
 };
@@ -23,6 +29,34 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
+    const token = extractBearerToken(req.headers?.authorization);
+    if (!token) {
+      res.status(401).json({
+        error: 'Authentification Google Cloud requise pour utiliser l’analyse de factures.',
+      });
+      return;
+    }
+
+    let verifiedUser;
+    try {
+      verifiedUser = await verifyFirebaseIdToken(token);
+    } catch (authErr: any) {
+      res.status(401).json({
+        error: String(authErr?.message || 'Session Google invalide ou expirée.'),
+      });
+      return;
+    }
+
+    const rateKey = `extract:${verifiedUser.uid}:${getClientIp(req)}`;
+    const limitStatus = checkRateLimit(rateKey, 25, 15 * 60 * 1000);
+    if (!limitStatus.allowed) {
+      res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
+      res.status(429).json({
+        error: `Trop de requêtes d’analyse. Réessayez dans ${limitStatus.retryAfterSec} secondes.`,
+      });
+      return;
+    }
+
     const body =
       typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
 

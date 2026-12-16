@@ -6,15 +6,22 @@ import {
   extractInvoicePricesFromBase64,
   InvoiceExtractionHttpError,
 } from './server/extractInvoicePrices.ts';
+import {
+  checkRateLimit,
+  extractBearerToken,
+  getClientIp,
+  verifyFirebaseIdToken,
+} from './server/authMiddleware.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
 
-  // Support large PDF invoices encoded as base64
-  app.use(express.json({ limit: '25mb' }));
+  // Support PDF invoices encoded as base64 (bounded to 20mb)
+  app.use(express.json({ limit: '20mb' }));
 
   // Health check
   app.get('/api/health', (_req, res) => {
@@ -24,6 +31,34 @@ async function startServer() {
   // Extract part references & purchase prices (AED) from a supplier PDF or image invoice
   app.post('/api/extract-invoice-prices', async (req, res) => {
     try {
+      const token = extractBearerToken(req.headers.authorization);
+      if (!token) {
+        res.status(401).json({
+          error: 'Authentification Google Cloud requise pour utiliser l’analyse de factures.',
+        });
+        return;
+      }
+
+      let verifiedUser;
+      try {
+        verifiedUser = await verifyFirebaseIdToken(token);
+      } catch (authErr: any) {
+        res.status(401).json({
+          error: String(authErr?.message || 'Session Google invalide ou expirée.'),
+        });
+        return;
+      }
+
+      const rateKey = `extract:${verifiedUser.uid}:${getClientIp(req)}`;
+      const limitStatus = checkRateLimit(rateKey, 25, 15 * 60 * 1000);
+      if (!limitStatus.allowed) {
+        res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
+        res.status(429).json({
+          error: `Trop de requêtes d’analyse. Réessayez dans ${limitStatus.retryAfterSec} secondes.`,
+        });
+        return;
+      }
+
       const result = await extractInvoicePricesFromBase64({
         fileName: req.body?.fileName,
         mimeType: req.body?.mimeType,

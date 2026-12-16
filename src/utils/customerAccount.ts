@@ -379,7 +379,50 @@ export function isCreditPurchase(sale: Sale): boolean {
 }
 
 /**
+ * Normalise un nom client (minuscules, sans accents ni espaces superflus)
+ * pour la correspondance canonique des archives sans `customerId`.
+ */
+export function normalizeCustomerName(str?: string): string {
+  return (str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function buildCustomerNameIndex(customers: Customer[]): Map<string, string[]> {
+  const index = new Map<string, string[]>();
+  for (const c of customers || []) {
+    if (!c?.id) continue;
+    const norm = normalizeCustomerName(c.name);
+    if (!norm) continue;
+    const list = index.get(norm) || [];
+    list.push(c.id);
+    index.set(norm, list);
+  }
+  return index;
+}
+
+/**
+ * Résout de manière canonique l'identifiant client d'une vente ou d'un règlement :
+ * 1. `customerId` explicite en priorité absolue
+ * 2. À défaut, repli sur correspondance exacte par nom normalisé uniquement si le nom est unique.
+ */
+export function resolveCustomerIdForRecord(
+  record: { customerId?: string; customerName?: string },
+  nameIndex: Map<string, string[]>
+): string | undefined {
+  if (record.customerId) return record.customerId;
+  const norm = normalizeCustomerName(record.customerName);
+  if (!norm) return undefined;
+  const matches = nameIndex.get(norm);
+  return matches && matches.length === 1 ? matches[0] : undefined;
+}
+
+/**
  * Calcule de manière stricte la situation crédit d'un client :
+ * - Utilise exactement la même règle d'attribution client que `computeEffectiveSaleCreditMap`
  * - Exclut tous les achats payés directement au comptoir
  * - Les remboursements (Espèces, Wave, Orange Money) sur retour de pièce ne sont JAMAIS comptabilisés en avoir
  * - Seuls les retours avec modalité AVOIR_CLIENT créent un avoir sur le compte client
@@ -387,10 +430,25 @@ export function isCreditPurchase(sale: Sale): boolean {
 export function getCustomerCreditSummary(
   customer: Customer,
   sales: Sale[],
-  payments: PaymentRecord[]
+  payments: PaymentRecord[],
+  allCustomers?: Customer[]
 ): CustomerCreditSummary {
+  const targetNormName = normalizeCustomerName(customer.name);
+  const nameIndex = allCustomers ? buildCustomerNameIndex(allCustomers) : null;
+  const isUniqueTargetName =
+    Boolean(targetNormName) &&
+    (!nameIndex || (nameIndex.get(targetNormName)?.length ?? 0) === 1);
+
+  const belongsToCustomer = (rec: { customerId?: string; customerName?: string }): boolean => {
+    if (rec.customerId) {
+      return rec.customerId === customer.id;
+    }
+    if (!isUniqueTargetName) return false;
+    return normalizeCustomerName(rec.customerName) === targetNormName;
+  };
+
   const customerSales = (sales || []).filter(
-    (s) => s && s.customerId === customer.id && s.status !== 'CANCELLED'
+    (s) => s && s.status !== 'CANCELLED' && belongsToCustomer(s)
   );
 
   // 1. Filtrer uniquement les achats non payés directement (achats à crédit)
@@ -416,7 +474,7 @@ export function getCustomerCreditSummary(
   const rawPayments = (payments || []).filter((p) => {
     if (!p || (Number(p.amount) || 0) <= 0) return false;
     if (!p.saleId) {
-      return p.customerId === customer.id;
+      return belongsToCustomer(p);
     }
     return creditSaleIds.has(p.saleId);
   });
@@ -580,25 +638,10 @@ export function computeEffectiveSaleCreditMap(
 ): Map<string, EffectiveSaleCreditInfo> {
   const result = new Map<string, EffectiveSaleCreditInfo>();
   const customerById = new Map<string, Customer>();
-  const customerIdsByNormalizedName = new Map<string, string[]>();
-
-  const normalizeName = (str?: string) =>
-    (str || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .trim()
-      .toLowerCase();
-
   (customers || []).forEach((c) => {
-    if (!c?.id) return;
-    customerById.set(c.id, c);
-    const norm = normalizeName(c.name);
-    if (norm) {
-      const list = customerIdsByNormalizedName.get(norm) || [];
-      list.push(c.id);
-      customerIdsByNormalizedName.set(norm, list);
-    }
+    if (c?.id) customerById.set(c.id, c);
   });
+  const customerIdsByNormalizedName = buildCustomerNameIndex(customers || []);
 
   // 1. Calcul de base pour toutes les ventes + regroupement des ventes à crédit par client
   const creditSalesByCustomer = new Map<string, Sale[]>();
@@ -606,6 +649,7 @@ export function computeEffectiveSaleCreditMap(
 
   for (const s of sales || []) {
     if (!s || !s.id) continue;
+    const resolvedCustomerId = resolveCustomerIdForRecord(s, customerIdsByNormalizedName);
 
     if (s.status === 'CANCELLED' || s.status === 'REFUNDED') {
       result.set(s.id, {
@@ -619,10 +663,10 @@ export function computeEffectiveSaleCreditMap(
         effectivePaymentStatus: 'PAID',
       });
       // Une vente REFUNDED en AVOIR_CLIENT génère un avoir utilisable sur les autres créances (cohérent avec getCustomerCreditSummary)
-      if (s.status === 'REFUNDED' && s.customerId) {
-        const list = nonCreditSalesByCustomer.get(s.customerId) || [];
+      if (s.status === 'REFUNDED' && resolvedCustomerId) {
+        const list = nonCreditSalesByCustomer.get(resolvedCustomerId) || [];
         list.push(s);
-        nonCreditSalesByCustomer.set(s.customerId, list);
+        nonCreditSalesByCustomer.set(resolvedCustomerId, list);
       }
       continue;
     }
@@ -649,13 +693,6 @@ export function computeEffectiveSaleCreditMap(
     };
     result.set(s.id, baseInfo);
 
-    const resolvedCustomerId =
-      s.customerId ||
-      (() => {
-        const matches = customerIdsByNormalizedName.get(normalizeName(s.customerName));
-        return matches && matches.length === 1 ? matches[0] : undefined;
-      })();
-
     if (resolvedCustomerId) {
       if (isCreditPurchase(s)) {
         const list = creditSalesByCustomer.get(resolvedCustomerId) || [];
@@ -669,20 +706,14 @@ export function computeEffectiveSaleCreditMap(
     }
   }
 
-  // 2. Collecter les acomptes / règlements autonomes (!p.saleId) par client (avec repli par nom exact unique si customerId manquant)
+  // 2. Collecter les acomptes / règlements autonomes (!p.saleId) par client (règle unifiée)
   const standalonePaymentRecordsByCustomer = new Map<string, PaymentRecord[]>();
   for (const p of payments || []) {
     if (!p || p.saleId) continue;
     const amt = Number(p.amount) || 0;
     if (amt <= 0) continue;
 
-    let targetCustomerId = p.customerId;
-    if (!targetCustomerId && p.customerName) {
-      const matches = customerIdsByNormalizedName.get(normalizeName(p.customerName));
-      if (matches && matches.length === 1) {
-        targetCustomerId = matches[0];
-      }
-    }
+    const targetCustomerId = resolveCustomerIdForRecord(p, customerIdsByNormalizedName);
     if (!targetCustomerId) continue;
 
     const list = standalonePaymentRecordsByCustomer.get(targetCustomerId) || [];
