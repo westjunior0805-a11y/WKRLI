@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useStock } from '../../context/StockContext';
-import { isAiStudioPreviewEnvironment } from '../../firebase';
+import { getFirebaseEnvironmentInfo, isAiStudioPreviewEnvironment } from '../../firebase';
 import { getCompanyDisplayName } from '../../utils/companyDisplay';
 import {
   Lock,
@@ -15,6 +15,8 @@ import {
   EyeOff,
   Cloud,
   CheckCircle2,
+  Copy,
+  ExternalLink,
 } from 'lucide-react';
 import { UserProfile, UserRole } from '../../types';
 
@@ -45,6 +47,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
+
+  const firebaseEnvInfo = getFirebaseEnvironmentInfo();
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isUnauthorizedDomainError = Boolean(
+    errorMessage &&
+      (errorMessage.includes('auth/unauthorized-domain') || errorMessage.includes('Domaine non autorisé'))
+  );
 
   // Operator PIN verification state
   const [selectedOperator, setSelectedOperator] = useState<UserProfile | null>(null);
@@ -521,9 +531,45 @@ export const LoginView: React.FC<LoginViewProps> = ({ onSuccess }) => {
 
           {/* Error Message if any */}
           {errorMessage && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded text-xs text-rose-700 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>{errorMessage}</span>
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded text-xs text-rose-800 space-y-2.5">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{errorMessage}</span>
+              </div>
+              {isUnauthorizedDomainError && currentHostname && (
+                <div className="pt-2 border-t border-rose-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2 bg-white border border-rose-200 rounded px-2.5 py-1.5">
+                    <code className="text-[11px] font-mono text-[#111111] truncate">
+                      {currentHostname}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(currentHostname);
+                          setCopiedDomain(true);
+                          setTimeout(() => setCopiedDomain(false), 2000);
+                        } catch {
+                          // Ignore clipboard errors
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#111111] hover:text-[#7A5C00] shrink-0 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>{copiedDomain ? 'Copié' : 'Copier'}</span>
+                    </button>
+                  </div>
+                  <a
+                    href={`https://console.firebase.google.com/project/${firebaseEnvInfo.projectId}/authentication/settings`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-rose-900 underline hover:text-rose-700"
+                  >
+                    <span>Ouvrir Domaines autorisés dans Firebase Console</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              )}
             </div>
           )}
         </div>

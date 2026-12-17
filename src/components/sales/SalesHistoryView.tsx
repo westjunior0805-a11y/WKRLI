@@ -198,7 +198,10 @@ export const SalesHistoryView: React.FC = () => {
           s.customerPhone,
           s.userName,
           s.notes,
-          ...s.items.map((it) => `${it.mainReference} ${it.designation} ${it.brand}`),
+          ...s.items.map((it) => {
+            const art = articles.find((a) => a.id === it.articleId);
+            return `${it.mainReference} ${it.designation} ${art?.description || ''} ${art?.notes || ''} ${it.brand}`;
+          }),
         ];
         if (!fuzzyMatch(deferredSearchQuery, fields)) return false;
       }
@@ -406,6 +409,8 @@ export const SalesHistoryView: React.FC = () => {
         fuzzyMatch(q, [
           a.mainReference,
           a.designation,
+          a.description,
+          a.notes,
           a.brand,
           ...(a.equivalentReferences || []),
           ...(a.brandOffers?.map((bo) => bo.brand) || []),
@@ -1611,6 +1616,14 @@ export const SalesHistoryView: React.FC = () => {
                                   <div className="font-cormorant text-[15px] font-semibold text-[#595959] leading-tight truncate">
                                     {art.designation}
                                   </div>
+                                  {(art.description || art.notes) && (
+                                    <div
+                                      className="text-[11px] text-[#737373] leading-snug truncate mt-0.5"
+                                      title={art.description || art.notes}
+                                    >
+                                      {art.description || art.notes}
+                                    </div>
+                                  )}
                                 </div>
                                 <div className="text-right shrink-0">
                                   <div className="font-mono font-bold text-emerald-700 text-[11px]">
@@ -1656,6 +1669,14 @@ export const SalesHistoryView: React.FC = () => {
                                   {line.designation}
                                 </span>
                               </div>
+                              {(catalogArt?.description || catalogArt?.notes) && (
+                                <p
+                                  className="text-[11px] text-[#595959] dark:text-slate-400 leading-snug mt-0.5 line-clamp-2"
+                                  title={catalogArt.description || catalogArt.notes}
+                                >
+                                  {catalogArt.description || catalogArt.notes}
+                                </p>
+                              )}
                             </div>
                             <button
                               type="button"
@@ -2140,6 +2161,18 @@ export const SalesHistoryView: React.FC = () => {
                                 <span className="block font-cormorant text-[15px] font-semibold text-slate-600 dark:text-slate-300 leading-tight">
                                   {it.designation}
                                 </span>
+                                {(() => {
+                                  const returnArt = articles.find((a) => a.id === it.articleId);
+                                  const desc = returnArt?.description || returnArt?.notes;
+                                  return desc ? (
+                                    <span
+                                      className="block text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5"
+                                      title={desc}
+                                    >
+                                      {desc}
+                                    </span>
+                                  ) : null;
+                                })()}
                                 <span className="text-[10px] text-slate-400 font-mono">
                                   {(() => {
                                     const { netUnitPrice } = getSaleItemReturnRefund(

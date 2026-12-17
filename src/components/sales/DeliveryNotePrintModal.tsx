@@ -218,6 +218,11 @@ export const DeliveryNotePrintModal: React.FC<DeliveryNotePrintModalProps> = ({
                         <td className="py-3 px-2 font-mono text-[12.5px] font-semibold text-[#111111] tabular-nums">{item.mainReference}</td>
                         <td className="py-3 px-2">
                           <div className="font-medium text-[#111111] leading-snug">{item.designation}</div>
+                          {(articleObj?.description || articleObj?.notes) && (
+                            <div className="text-[11px] text-neutral-600 leading-snug mt-0.5">
+                              {articleObj.description || articleObj.notes}
+                            </div>
+                          )}
                           {item.brand && <div className="text-[11.5px] text-neutral-500 mt-0.5">{item.brand}</div>}
                         </td>
                         <td className="py-3 px-2">

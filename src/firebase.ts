@@ -516,13 +516,21 @@ export async function signInWithGoogle(): Promise<{ user: FirebaseUser }> {
     return { user: mappedUser };
   } catch (err: any) {
     const code = String(err?.code || '');
+    const rawMessage = String(err?.message || '');
+    if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'ce domaine';
+      const projectId = resolvedFirebaseConfig.projectId || 'fair-ability-gc70r';
+      throw new Error(
+        `Domaine non autorisé par Firebase Auth (auth/unauthorized-domain) : "${currentHost}". Ajoutez "${currentHost}" dans Firebase Console (${projectId}) → Authentication → Settings → Domaines autorisés.`
+      );
+    }
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
       throw new Error('Fenêtre de connexion Google fermée avant validation.');
     }
     if (code === 'auth/popup-blocked') {
       throw new Error('La fenêtre Google a été bloquée par le navigateur. Autorisez les pop-ups puis réessayez.');
     }
-    throw new Error(err?.message || 'Échec de la connexion Google.');
+    throw new Error(rawMessage || 'Échec de la connexion Google.');
   }
 }
 

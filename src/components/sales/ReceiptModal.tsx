@@ -399,6 +399,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                                   <div className="font-medium text-[#111111] leading-snug">
                                     {item.designation}
                                   </div>
+                                  {(() => {
+                                    const art = articles.find((a) => a.id === item.articleId);
+                                    const desc = art?.description || art?.notes;
+                                    return desc ? (
+                                      <div className="text-[11px] text-neutral-600 leading-snug mt-0.5">
+                                        {desc}
+                                      </div>
+                                    ) : null;
+                                  })()}
                                   {item.brand && (
                                     <div className="text-[11.5px] text-neutral-500 mt-0.5">
                                       {item.brand}
@@ -684,6 +693,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                                 {it.mainReference}
                               </span>
                               <span className="text-black font-bold text-xs block leading-snug">{it.designation}</span>
+                              {(art?.description || art?.notes) && (
+                                <span className="text-black text-[11px] block leading-snug">
+                                  {art.description || art.notes}
+                                </span>
+                              )}
 
                               {/* Shelf location for BL picker */}
                               {format === 'BL' && (

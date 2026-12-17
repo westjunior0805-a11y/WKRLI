@@ -2451,6 +2451,14 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                           >
                             {art.designation}
                           </h3>
+                          {(art.description || art.notes) && (
+                            <p
+                              className="text-xs text-[#595959] leading-snug mt-0.5 line-clamp-2"
+                              title={art.description || art.notes}
+                            >
+                              {art.description || art.notes}
+                            </p>
+                          )}
                           {cleanMachines.length > 0 && (
                             <div
                               className="flex items-baseline gap-1.5 flex-wrap mt-1 text-[11px] text-[#595959]"
@@ -3219,8 +3227,16 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                               </div>
                             </div>
 
-                            {(cleanMachines.length > 0 || cleanEquivalents.length > 0) && (
+                            {(art.description || art.notes || cleanMachines.length > 0 || cleanEquivalents.length > 0) && (
                               <div className="space-y-0.5 text-[11px] text-[#595959]">
+                                {(art.description || art.notes) && (
+                                  <p
+                                    className="text-[11px] text-[#595959] leading-snug line-clamp-2"
+                                    title={art.description || art.notes}
+                                  >
+                                    {art.description || art.notes}
+                                  </p>
+                                )}
                                 {cleanMachines.length > 0 && (
                                   <p
                                     className="text-[11px] text-[#333333] truncate"
@@ -3515,6 +3531,14 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                         <div className="font-cormorant text-base font-semibold text-[#111111] leading-snug mt-0.5">
                           {item.article.designation}
                         </div>
+                        {(item.article.description || item.article.notes) && (
+                          <div
+                            className="text-[11px] text-[#595959] leading-snug mt-0.5 line-clamp-2"
+                            title={item.article.description || item.article.notes}
+                          >
+                            {item.article.description || item.article.notes}
+                          </div>
+                        )}
                         <div className="text-[11px] text-[#595959] mt-0.5 flex flex-wrap items-center gap-2">
                           <span>{cleanBrandName(activeBrand) || 'Sans marque'}</span>
                           <span>• {activeWhName}</span>
@@ -3703,8 +3727,23 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                         </td>
 
                         {/* Désignation */}
-                        <td className="py-2.5 px-2.5 font-cormorant text-[16px] font-semibold text-[#1B1B1B] leading-snug" title={item.article.designation}>
+                        <td
+                          className="py-2.5 px-2.5 font-cormorant text-[16px] font-semibold text-[#1B1B1B] leading-snug"
+                          title={
+                            item.article.description || item.article.notes
+                              ? `${item.article.designation} — ${item.article.description || item.article.notes}`
+                              : item.article.designation
+                          }
+                        >
                           <div className="truncate">{item.article.designation}</div>
+                          {(item.article.description || item.article.notes) && (
+                            <div
+                              className="font-sans font-normal text-[11px] text-[#595959] leading-snug truncate mt-0.5"
+                              title={item.article.description || item.article.notes}
+                            >
+                              {item.article.description || item.article.notes}
+                            </div>
+                          )}
                           {(() => {
                             const lineSlotsMd = getWarehouseBrandLocationSlots(
                               currentWhStockObj,
@@ -5084,6 +5123,11 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                 <p className="font-cormorant text-base font-semibold text-[#333333] dark:text-slate-200 leading-snug">
                   {pendingZeroPriceItem.article.designation}
                 </p>
+                {(pendingZeroPriceItem.article.description || pendingZeroPriceItem.article.notes) && (
+                  <p className="text-xs text-[#595959] dark:text-slate-300 leading-snug">
+                    {pendingZeroPriceItem.article.description || pendingZeroPriceItem.article.notes}
+                  </p>
+                )}
                 <p className="text-[11px] text-[#7A5C00] dark:text-[#FFCD11]">
                   Cette pièce n’a pas encore de prix de vente enregistré.
                 </p>
@@ -5205,6 +5249,11 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
                 <p className="text-xs font-semibold text-[#333333] dark:text-slate-200 leading-snug">
                   {pendingSlotSelection.article.designation}
                 </p>
+                {(pendingSlotSelection.article.description || pendingSlotSelection.article.notes) && (
+                  <p className="text-[11px] text-[#595959] dark:text-slate-300 leading-snug">
+                    {pendingSlotSelection.article.description || pendingSlotSelection.article.notes}
+                  </p>
+                )}
                 <p className="text-[11px] text-[#595959] dark:text-slate-300">
                   Cette pièce est stockée dans plusieurs emplacements. Sélectionnez manuellement celui à déduire :
                 </p>
