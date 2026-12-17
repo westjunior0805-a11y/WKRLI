@@ -4,6 +4,7 @@ import { Article, ReplenishmentQueueItem, Warehouse } from '../../types';
 import { SearchField } from '../common/SearchField';
 import { NumericInput } from '../common/NumericInput';
 import { OrderStatusBadge } from '../common/OrderStatusBadge';
+import { InStockEquivalentBadge } from '../common/InStockEquivalentBadge';
 import { TablePagination, usePagination } from '../common/TablePagination';
 import {
   getSingleWarehouseBrandLocation,
@@ -122,6 +123,7 @@ export const BoutiqueReplenishmentView: React.FC<BoutiqueReplenishmentViewProps>
     getBoutiqueMinThreshold,
     getStockForArticleAndWarehouse,
     getActiveOrderForArticle,
+    getInStockEquivalentsForArticle,
     recordBatchTransfer,
     bulkUpdateWarehouseMinThresholds,
     replenishmentQueue,
@@ -1656,6 +1658,10 @@ export const BoutiqueReplenishmentView: React.FC<BoutiqueReplenishmentViewProps>
                     const isSelected = selectedIds.has(row.article.id);
                     const canTransfer = Boolean(sourceDepot && qty > 0);
                     const activeOrder = getActiveOrderForArticle(row.article.id);
+                    const rowEquivalents =
+                      row.isUnderNorm || row.isRuptureBoutique
+                        ? getInStockEquivalentsForArticle(row.article.id)
+                        : [];
                     const existingQueueItem = sourceDepot
                       ? queueLookupByArticleAndSource.get(
                           `${row.article.id}__${sourceDepot.warehouse.id}`
@@ -1721,6 +1727,14 @@ export const BoutiqueReplenishmentView: React.FC<BoutiqueReplenishmentViewProps>
                             <div className="text-[10.5px] font-mono text-[#595959] mt-0.5">
                               Rayon boutique : {row.boutiqueLocation}
                             </div>
+                          )}
+                          {rowEquivalents.length > 0 && (
+                            <InStockEquivalentBadge
+                              equivalents={rowEquivalents}
+                              maxShown={2}
+                              includeWarehouse
+                              className="mt-1"
+                            />
                           )}
                         </td>
 
@@ -1935,6 +1949,10 @@ export const BoutiqueReplenishmentView: React.FC<BoutiqueReplenishmentViewProps>
                 const isSelected = selectedIds.has(row.article.id);
                 const canTransfer = Boolean(sourceDepot && qty > 0);
                 const activeOrder = getActiveOrderForArticle(row.article.id);
+                const rowEquivalents =
+                  row.isUnderNorm || row.isRuptureBoutique
+                    ? getInStockEquivalentsForArticle(row.article.id)
+                    : [];
                 const existingQueueItem = sourceDepot
                   ? queueLookupByArticleAndSource.get(
                       `${row.article.id}__${sourceDepot.warehouse.id}`
@@ -1993,6 +2011,14 @@ export const BoutiqueReplenishmentView: React.FC<BoutiqueReplenishmentViewProps>
                         <p className="text-xs font-medium text-[#333333] mt-0.5">
                           {row.article.designation}
                         </p>
+                        {rowEquivalents.length > 0 && (
+                          <InStockEquivalentBadge
+                            equivalents={rowEquivalents}
+                            maxShown={2}
+                            includeWarehouse
+                            className="mt-1"
+                          />
+                        )}
                         {activeOrder && (
                           <div className="mt-1.5">
                             <OrderStatusBadge

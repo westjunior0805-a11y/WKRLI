@@ -39,6 +39,7 @@ import {
 import { TablePagination, SortableTh, usePagination } from '../common/TablePagination';
 import { RowActionsMenu } from '../common/RowActionsMenu';
 import { OrderStatusBadge } from '../common/OrderStatusBadge';
+import { InStockEquivalentBadge } from '../common/InStockEquivalentBadge';
 
 export interface DashboardViewProps {
   onNavigateToCatalog: () => void;
@@ -114,6 +115,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     getArticleById,
     getWarehouseById,
     getActiveOrderForArticle,
+    getInStockEquivalentsForArticle,
     getBoutiqueMinThreshold,
     addToReplenishmentQueue,
     repairStructuralStockIntegrity,
@@ -1400,6 +1402,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       {paginatedAlerts.map((alert) => {
                         const linkedOrder = getActiveOrderForArticle(alert.articleId);
                         const donor = findDonorWarehouseForAlert(alert.articleId);
+                        const inStockEquivalents = getInStockEquivalentsForArticle(alert.articleId);
                         return (
                           <tr
                             key={alert.articleId}
@@ -1412,10 +1415,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               </span>
                             </td>
                             <td
-                              className="text-[#111111] dark:text-[#F4F4F4] font-medium truncate"
+                              className="text-[#111111] dark:text-[#F4F4F4] font-medium"
                               title={alert.designation}
                             >
-                              {alert.designation}
+                              <span className="block truncate">{alert.designation}</span>
+                              {inStockEquivalents.length > 0 && (
+                                <InStockEquivalentBadge
+                                  equivalents={inStockEquivalents}
+                                  maxShown={1}
+                                  className="mt-0.5"
+                                />
+                              )}
                             </td>
                             <td className="text-right mono font-bold text-[#111111] dark:text-[#F4F4F4] tabular-nums whitespace-nowrap">
                               {alert.currentStock}{' '}

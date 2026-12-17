@@ -64,6 +64,13 @@ import {
   reconcileReplenishmentQueueForIncomingStock,
 } from '../utils/replenishmentReconciler';
 import {
+  InStockEquivalentItem,
+  buildInStockEquivalentsIndex,
+  computeCatalogReciprocalBackfill,
+  computeReciprocalEquivalenceUpdates,
+  sanitizeEquivalentReferences,
+} from '../utils/equivalenceHelpers';
+import {
   INITIAL_ARTICLES,
   INITIAL_WAREHOUSES,
   INITIAL_WAREHOUSE_STOCKS,
@@ -552,12 +559,27 @@ interface StockContextType {
   dismissStockSyncError: () => void;
 
   // Article Management
-  createArticle: (articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>) => {
+  createArticle: (
+    articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>,
+    options?: { syncReciprocalEquivalences?: boolean }
+  ) => {
     success: boolean;
     error?: string;
     article?: Article;
+    reciprocalUpdatedCount?: number;
   };
-  updateArticle: (id: string, updates: Partial<Article>) => { success: boolean; error?: string };
+  updateArticle: (
+    id: string,
+    updates: Partial<Article>,
+    options?: { syncReciprocalEquivalences?: boolean }
+  ) => { success: boolean; error?: string; reciprocalUpdatedCount?: number };
+  syncAllReciprocalEquivalences: () => Promise<{
+    success: boolean;
+    updatedArticlesCount: number;
+    addedLinksCount: number;
+    error?: string;
+  }>;
+  getInStockEquivalentsForArticle: (articleId: string) => InStockEquivalentItem[];
   bulkUpdateWarehouseMinThresholds: (
     warehouseId: string,
     updates: Array<{ articleId: string; threshold: number | null }>
@@ -9388,8 +9410,22 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { fixedCount, removedOrphans: orphanKeys.length };
   }, [articles, warehouses, stocks]);
 
+  const inStockEquivalentsIndex = useMemo(
+    () => buildInStockEquivalentsIndex(articles, stocks, warehouses),
+    [articles, stocks, warehouses]
+  );
+
+  const getInStockEquivalentsForArticle = useCallback(
+    (articleId: string): InStockEquivalentItem[] =>
+      inStockEquivalentsIndex.getForArticle(articleId),
+    [inStockEquivalentsIndex]
+  );
+
   // Article Management
-  const createArticle = (articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>) => {
+  const createArticle = (
+    articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>,
+    options?: { syncReciprocalEquivalences?: boolean }
+  ) => {
     const targetRef = articleData.mainReference.toLowerCase().trim();
 
     // In the master catalog model, mainReference is the unique pivot reference
@@ -9412,6 +9448,11 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       'Non renseigné';
 
     const newId = generateArticleId(articles.length);
+    const nowIso = new Date().toISOString();
+    const cleanEquivalents = sanitizeEquivalentReferences(
+      articleData.equivalentReferences,
+      articleData.mainReference
+    );
     const initialBrandOffers = articleData.brandOffers && articleData.brandOffers.length > 0
       ? articleData.brandOffers.map((bo) => ({
           ...bo,
@@ -9435,15 +9476,24 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const newArticle: Article = {
       ...articleData,
+      equivalentReferences: cleanEquivalents,
       id: newId,
       defaultLocation: pureDefaultLoc,
       warehouseLocation: defaultWh.name,
       brandOffers: initialBrandOffers,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
-    const nextArticles = [newArticle, ...articles];
+    const baseNextArticles = [newArticle, ...articles];
+    const syncReciprocal = options?.syncReciprocalEquivalences ?? true;
+    const reciprocalRes = computeReciprocalEquivalenceUpdates({
+      sourceArticle: newArticle,
+      allArticles: baseNextArticles,
+      syncReciprocal,
+      nowIso,
+    });
+    const nextArticles = reciprocalRes.nextArticles;
     setArticles(nextArticles);
     safeSetLocalStorage('articles', nextArticles);
 
@@ -9473,13 +9523,27 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setStocks(nextStocks);
     safeSetLocalStorage('stocks', nextStocks);
 
-    saveArticleToFirebase(newArticle).catch(console.warn);
+    if (reciprocalRes.changedArticles.length > 0) {
+      saveMultipleArticlesToFirebase([newArticle, ...reciprocalRes.changedArticles]).catch(
+        console.warn
+      );
+    } else {
+      saveArticleToFirebase(newArticle).catch(console.warn);
+    }
     saveMultipleStocksToFirebase(initialStocksForNewArticle).catch(console.warn);
 
-    return { success: true, article: newArticle };
+    return {
+      success: true,
+      article: newArticle,
+      reciprocalUpdatedCount: reciprocalRes.changedArticles.length,
+    };
   };
 
-  const updateArticle = (id: string, updates: Partial<Article>) => {
+  const updateArticle = (
+    id: string,
+    updates: Partial<Article>,
+    options?: { syncReciprocalEquivalences?: boolean }
+  ) => {
     const existing = articles.find((a) => a.id === id);
     if (!existing) return { success: false, error: 'Article introuvable.' };
 
@@ -9507,16 +9571,81 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         normalizeSlotLocation(normalizedUpdates.defaultLocation, warehouses, defaultWh.name) ||
         'Non renseigné';
     }
+    if (normalizedUpdates.equivalentReferences !== undefined) {
+      normalizedUpdates.equivalentReferences = sanitizeEquivalentReferences(
+        normalizedUpdates.equivalentReferences,
+        normalizedUpdates.mainReference || existing.mainReference
+      );
+    }
 
     const nowIso = new Date().toISOString();
     const savedArticle: Article = { ...existing, ...normalizedUpdates, updatedAt: nowIso };
-    const nextArticles = articles.map((a) => (a.id === id ? savedArticle : a));
+    const baseNextArticles = articles.map((a) => (a.id === id ? savedArticle : a));
+
+    const touchedEquivalencesOrRef =
+      updates.equivalentReferences !== undefined || updates.mainReference !== undefined;
+    const syncReciprocal =
+      options?.syncReciprocalEquivalences !== undefined
+        ? options.syncReciprocalEquivalences
+        : touchedEquivalencesOrRef;
+
+    const reciprocalRes = computeReciprocalEquivalenceUpdates({
+      sourceArticle: savedArticle,
+      previousEquivalentReferences: existing.equivalentReferences,
+      previousMainReference: existing.mainReference,
+      allArticles: baseNextArticles,
+      syncReciprocal,
+      nowIso,
+    });
+
+    const nextArticles = reciprocalRes.nextArticles;
     setArticles(nextArticles);
     safeSetLocalStorage('articles', nextArticles);
-    saveArticleToFirebase(savedArticle).catch(console.warn);
 
-    return { success: true };
+    if (reciprocalRes.changedArticles.length > 0) {
+      saveMultipleArticlesToFirebase([savedArticle, ...reciprocalRes.changedArticles]).catch(
+        console.warn
+      );
+    } else {
+      saveArticleToFirebase(savedArticle).catch(console.warn);
+    }
+
+    return {
+      success: true,
+      reciprocalUpdatedCount: reciprocalRes.changedArticles.length,
+    };
   };
+
+  const syncAllReciprocalEquivalences = useCallback(async () => {
+    const nowIso = new Date().toISOString();
+    const plan = computeCatalogReciprocalBackfill(articles, nowIso);
+    if (plan.changedArticles.length === 0) {
+      return {
+        success: true,
+        updatedArticlesCount: 0,
+        addedLinksCount: 0,
+      };
+    }
+
+    setArticles(plan.nextArticles);
+    safeSetLocalStorage('articles', plan.nextArticles);
+    try {
+      await saveMultipleArticlesToFirebase(plan.changedArticles);
+      return {
+        success: true,
+        updatedArticlesCount: plan.changedArticles.length,
+        addedLinksCount: plan.missingLinkCount,
+      };
+    } catch (err: any) {
+      console.warn('Sync reciprocal equivalences Firebase warning:', err);
+      return {
+        success: false,
+        updatedArticlesCount: plan.changedArticles.length,
+        addedLinksCount: plan.missingLinkCount,
+        error: err?.message || 'Erreur lors de la synchronisation Firestore.',
+      };
+    }
+  }, [articles]);
 
   // Bulk update per-warehouse minimum stock norms (e.g. Boutique replenishment thresholds)
   const bulkUpdateWarehouseMinThresholds = (
@@ -12386,6 +12515,21 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    // Mirror reciprocal equivalences for any articles created or updated during this import
+    const prevArticlesSet = new Set(articles);
+    const importedTouchedArticles = nextArticles.filter(
+      (a) => !prevArticlesSet.has(a) && (a.equivalentReferences?.length || 0) > 0
+    );
+    for (const touched of importedTouchedArticles) {
+      const syncRes = computeReciprocalEquivalenceUpdates({
+        sourceArticle: touched,
+        allArticles: nextArticles,
+        syncReciprocal: true,
+        nowIso,
+      });
+      nextArticles = syncRes.nextArticles;
+    }
+
     setArticles(nextArticles);
     setStocks(nextStocks);
     setMovements(nextMovements);
@@ -12396,7 +12540,6 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     safeSetLocalStorage('movements', nextMovements);
 
     // Automatically persist ONLY modified/new articles, stocks & movements to Firebase (avoids rewriting all 13 collections)
-    const prevArticlesSet = new Set(articles);
     const prevStocksSet = new Set(stocks);
     const prevMovementsSet = new Set(movements);
     const changedArticles = nextArticles.filter((a) => !prevArticlesSet.has(a));
@@ -16081,6 +16224,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       dismissStockSyncError,
       createArticle,
       updateArticle,
+      syncAllReciprocalEquivalences,
+      getInStockEquivalentsForArticle,
       bulkUpdateWarehouseMinThresholds,
       addMachineApplication,
       updateMachineApplication,

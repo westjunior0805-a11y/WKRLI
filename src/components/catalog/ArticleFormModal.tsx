@@ -1,18 +1,24 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Article, ArticleCategory, ARTICLE_CATEGORY_GROUPS, MachineApplication } from '../../types';
-import { X, Plus, Trash2, Image as ImageIcon, Upload, Link as LinkIcon, Camera, Tractor } from 'lucide-react';
+import { X, Plus, Trash2, Image as ImageIcon, Upload, Link as LinkIcon, Link2, Tractor } from 'lucide-react';
 import { compressImageFile } from '../../utils/imageCompressor';
 import { NumericInput } from '../common/NumericInput';
 import { cleanBrandName } from '../../utils/articleHelpers';
 import { formatAED, formatFCFA } from '../../utils/formatters';
+import { useStock } from '../../context/StockContext';
+import { normalizeEquivalenceRef } from '../../utils/equivalenceHelpers';
 
 interface ArticleFormModalProps {
   isOpen: boolean;
   articleToEdit?: Article | null;
   onClose: () => void;
-  onSubmit: (articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>) => {
+  onSubmit: (
+    articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>,
+    options?: { syncReciprocalEquivalences?: boolean }
+  ) => {
     success: boolean;
     error?: string;
+    reciprocalUpdatedCount?: number;
   };
   catalogOnlyMode?: boolean;
 }
@@ -57,6 +63,7 @@ export const ArticleFormModal: React.FC<ArticleFormModalProps> = ({
   onSubmit,
   catalogOnlyMode = true,
 }) => {
+  const { articles } = useStock();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [mainReference, setMainReference] = useState('');
   const [designation, setDesignation] = useState('');
@@ -64,6 +71,7 @@ export const ArticleFormModal: React.FC<ArticleFormModalProps> = ({
   const [category, setCategory] = useState<ArticleCategory>('Filtration');
   const [equivalentInput, setEquivalentInput] = useState('');
   const [equivalents, setEquivalents] = useState<string[]>([]);
+  const [syncReciprocalEquivalences, setSyncReciprocalEquivalences] = useState(true);
   const [machineInput, setMachineInput] = useState('');
   const [machines, setMachines] = useState<string[]>([]);
   const [machineApplications, setMachineApplications] = useState<MachineApplication[]>([]);
@@ -174,8 +182,22 @@ export const ArticleFormModal: React.FC<ArticleFormModalProps> = ({
         },
       ]);
     }
+    setSyncReciprocalEquivalences(true);
     setErrorMessage('');
   }, [articleToEdit, isOpen]);
+
+  const catalogArticleByNormRef = useMemo(() => {
+    const map = new Map<string, Article>();
+    for (const art of articles) {
+      if (articleToEdit && art.id === articleToEdit.id) continue;
+      if (art.status === 'archived') continue;
+      const norm = normalizeEquivalenceRef(art.mainReference);
+      if (norm && !map.has(norm)) {
+        map.set(norm, art);
+      }
+    }
+    return map;
+  }, [articles, articleToEdit]);
 
   if (!isOpen) return null;
 
@@ -347,64 +369,67 @@ export const ArticleFormModal: React.FC<ArticleFormModalProps> = ({
         ? [...machines, machineInput.trim()]
         : machines;
 
-    const result = onSubmit({
-      mainReference: mainReference.trim().toUpperCase(),
-      designation: designation.trim(),
-      description: description.trim() || notes.trim() || undefined,
-      brand:
-        catalogOnlyMode && articleToEdit
-          ? cleanBrandName(articleToEdit.brand)
-          : cleanBrandName(defaultOffer.brand),
-      category,
-      machineApplications: finalMachineApplications,
-      compatibleMachines: Array.from(
-        new Set([
-          ...finalMachines,
-          ...finalMachineApplications.map((m) => m.model),
-          ...finalMachineApplications.filter((m) => m.serialPrefix).map((m) => `${m.model} (${m.serialPrefix})`),
-        ])
-      ),
-      equivalentReferences: finalEquivalents,
-      purchasePrice: catalogOnlyMode && articleToEdit
-        ? articleToEdit.purchasePrice
-        : Number(defaultOffer.purchasePrice) || 0,
-      salePrice: catalogOnlyMode && articleToEdit
-        ? articleToEdit.salePrice
-        : Number(defaultOffer.salePrice) || 0,
-      minStockThreshold: Number(minStockThreshold) || 0,
-      brandOffers:
-        catalogOnlyMode && articleToEdit?.brandOffers && articleToEdit.brandOffers.length > 0
-          ? articleToEdit.brandOffers
-          : brandOffers.map((bo) => ({
-              id: bo.id,
-              brand: cleanBrandName(bo.brand),
-              brandReference: bo.brandReference.trim() || mainReference.trim().toUpperCase(),
-              purchasePrice: Number(bo.purchasePrice) || 0,
-              salePrice: Number(bo.salePrice) || 0,
-              preferredSupplier: bo.preferredSupplier.trim() || undefined,
-              stockQuantity: bo.stockQuantity,
-              location: bo.location?.trim() || undefined,
-              locations: bo.locations,
-              invoiceNumber: bo.invoiceNumber?.trim() || undefined,
-              invoiceNumbers: bo.invoiceNumbers,
-              isDefault: bo.id === defaultOffer.id,
-            })),
-      defaultLocation:
-        catalogOnlyMode && articleToEdit
-          ? articleToEdit.defaultLocation
-          : defaultLocation.trim() || defaultOffer.location?.trim() || 'Rayon général',
-      invoiceNumber:
-        catalogOnlyMode && articleToEdit
-          ? articleToEdit.invoiceNumber
-          : defaultOffer.invoiceNumber?.trim() || articleToEdit?.invoiceNumber,
-      unit,
-      barcode: barcode.trim() || undefined,
-      weightKg: weightKg ? Number(weightKg) : undefined,
-      imageUrl: imageUrl.trim() || undefined,
-      imageType: imageUrl.trim() ? imageType : undefined,
-      status,
-      notes: notes.trim() || description.trim() || undefined,
-    });
+    const result = onSubmit(
+      {
+        mainReference: mainReference.trim().toUpperCase(),
+        designation: designation.trim(),
+        description: description.trim() || notes.trim() || undefined,
+        brand:
+          catalogOnlyMode && articleToEdit
+            ? cleanBrandName(articleToEdit.brand)
+            : cleanBrandName(defaultOffer.brand),
+        category,
+        machineApplications: finalMachineApplications,
+        compatibleMachines: Array.from(
+          new Set([
+            ...finalMachines,
+            ...finalMachineApplications.map((m) => m.model),
+            ...finalMachineApplications.filter((m) => m.serialPrefix).map((m) => `${m.model} (${m.serialPrefix})`),
+          ])
+        ),
+        equivalentReferences: finalEquivalents,
+        purchasePrice: catalogOnlyMode && articleToEdit
+          ? articleToEdit.purchasePrice
+          : Number(defaultOffer.purchasePrice) || 0,
+        salePrice: catalogOnlyMode && articleToEdit
+          ? articleToEdit.salePrice
+          : Number(defaultOffer.salePrice) || 0,
+        minStockThreshold: Number(minStockThreshold) || 0,
+        brandOffers:
+          catalogOnlyMode && articleToEdit?.brandOffers && articleToEdit.brandOffers.length > 0
+            ? articleToEdit.brandOffers
+            : brandOffers.map((bo) => ({
+                id: bo.id,
+                brand: cleanBrandName(bo.brand),
+                brandReference: bo.brandReference.trim() || mainReference.trim().toUpperCase(),
+                purchasePrice: Number(bo.purchasePrice) || 0,
+                salePrice: Number(bo.salePrice) || 0,
+                preferredSupplier: bo.preferredSupplier.trim() || undefined,
+                stockQuantity: bo.stockQuantity,
+                location: bo.location?.trim() || undefined,
+                locations: bo.locations,
+                invoiceNumber: bo.invoiceNumber?.trim() || undefined,
+                invoiceNumbers: bo.invoiceNumbers,
+                isDefault: bo.id === defaultOffer.id,
+              })),
+        defaultLocation:
+          catalogOnlyMode && articleToEdit
+            ? articleToEdit.defaultLocation
+            : defaultLocation.trim() || defaultOffer.location?.trim() || 'Rayon général',
+        invoiceNumber:
+          catalogOnlyMode && articleToEdit
+            ? articleToEdit.invoiceNumber
+            : defaultOffer.invoiceNumber?.trim() || articleToEdit?.invoiceNumber,
+        unit,
+        barcode: barcode.trim() || undefined,
+        weightKg: weightKg ? Number(weightKg) : undefined,
+        imageUrl: imageUrl.trim() || undefined,
+        imageType: imageUrl.trim() ? imageType : undefined,
+        status,
+        notes: notes.trim() || description.trim() || undefined,
+      },
+      { syncReciprocalEquivalences }
+    );
 
     if (!result.success) {
       setErrorMessage(result.error || 'Erreur lors de l’enregistrement.');
@@ -547,24 +572,52 @@ export const ArticleFormModal: React.FC<ArticleFormModalProps> = ({
                 </button>
               </div>
               {equivalents.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {equivalents.map((eq, i) => (
-                    <span
-                      key={i}
-                      className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-white border border-slate-300 text-slate-800 text-xs font-mono rounded shadow-2xs"
-                    >
-                      {eq}
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveEquivalent(i)}
-                        className="text-slate-400 hover:text-rose-600"
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {equivalents.map((eq, i) => {
+                    const matchedCatalogArt = catalogArticleByNormRef.get(
+                      normalizeEquivalenceRef(eq)
+                    );
+                    return (
+                      <span
+                        key={i}
+                        title={
+                          matchedCatalogArt
+                            ? `Fiche catalogue : ${matchedCatalogArt.mainReference} — ${matchedCatalogArt.designation}`
+                            : undefined
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-mono rounded shadow-2xs border ${
+                          matchedCatalogArt
+                            ? 'bg-teal-50/70 border-teal-300 text-teal-950'
+                            : 'bg-white border-slate-300 text-slate-800'
+                        }`}
                       >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </span>
-                  ))}
+                        {matchedCatalogArt && (
+                          <Link2 className="w-3 h-3 text-teal-600 shrink-0" aria-hidden="true" />
+                        )}
+                        {eq}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveEquivalent(i)}
+                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
                 </div>
               )}
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={syncReciprocalEquivalences}
+                  onChange={(e) => setSyncReciprocalEquivalences(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300 accent-slate-900 cursor-pointer"
+                />
+                <span className="font-medium">
+                  Synchroniser en miroir sur les fiches équivalentes
+                </span>
+              </label>
             </div>
 
             {/* Where Used (Caterpillar SIS 2.0) - Applications Engins */}

@@ -18,8 +18,10 @@ import {
   ArrowUp,
   ArrowDown,
   CheckCircle2,
+  Link2,
 } from 'lucide-react';
 import { NumericInput } from '../common/NumericInput';
+import { InStockEquivalentBadge } from '../common/InStockEquivalentBadge';
 
 interface CreatePurchaseOrderModalProps {
   isOpen: boolean;
@@ -54,6 +56,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
     createSupplierOrder,
     updateSupplierOrder,
     getTotalStockForArticle,
+    getInStockEquivalentsForArticle,
   } = useStock();
 
   // Mode selector when clicking "Commander": 'EXISTING' (Ajouter sur une liste déjà existante) vs 'NEW' (Créer une nouvelle liste)
@@ -290,6 +293,14 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
   };
 
   const selectedArtObj = articles.find((a) => a.id === selectedArticleIdToAdd);
+  const selectedArtEquivalents = useMemo(
+    () => (selectedArtObj ? getInStockEquivalentsForArticle(selectedArtObj.id) : []),
+    [selectedArtObj, getInStockEquivalentsForArticle]
+  );
+  const orderLinesWithEquivalentsCount = useMemo(
+    () => orderLines.filter((l) => getInStockEquivalentsForArticle(l.articleId).length > 0).length,
+    [orderLines, getInStockEquivalentsForArticle]
+  );
   const selectedArtKnownBrands = selectedArtObj
     ? Array.from(
         new Set([
@@ -815,13 +826,19 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
             {/* Order Lines Table with Search & Sort (Placed FIRST so pre-selected piece is immediately visible without searching again) */}
             <div className="border-2 border-amber-300/80 rounded-xl overflow-hidden shadow-xs bg-white">
               <div className="p-3 bg-amber-50/70 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-bold text-slate-900">
                     Liste des pièces de la commande ({orderLines.length})
                   </span>
                   {initialItems && initialItems.length > 0 && (
                     <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
                       ✓ Pièce pré-remplie automatiquement
+                    </span>
+                  )}
+                  {orderLinesWithEquivalentsCount > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10.5px] font-bold whitespace-nowrap">
+                      <Link2 className="w-3 h-3 text-teal-600 shrink-0" />
+                      {orderLinesWithEquivalentsCount} ligne{orderLinesWithEquivalentsCount > 1 ? 's' : ''} avec équiv. en stock
                     </span>
                   )}
                 </div>
@@ -889,6 +906,7 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
                       const isNewlyAdded =
                         initialItems?.some((init) => init.articleId === line.articleId) ?? false;
                       const lineArt = articles.find((a) => a.id === line.articleId);
+                      const lineEquivalents = getInStockEquivalentsForArticle(line.articleId);
                       const lineKnownBrands = lineArt
                         ? Array.from(
                             new Set([
@@ -917,6 +935,14 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
                               )}
                             </div>
                             <div className="text-slate-600 font-medium">{designation}</div>
+                            {lineEquivalents.length > 0 && (
+                              <InStockEquivalentBadge
+                                equivalents={lineEquivalents}
+                                maxShown={2}
+                                includeWarehouse
+                                className="mt-1"
+                              />
+                            )}
                           </td>
                           <td className="py-2.5 px-3">
                             <input
@@ -1036,28 +1062,39 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
                   />
                   {isArticleDropdownOpen && filteredArticles.length > 0 && (
                     <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-slate-200 rounded-lg shadow-lg z-20 max-h-52 overflow-y-auto">
-                      {filteredArticles.map((art) => (
-                        <div
-                          key={art.id}
-                          onClick={() => {
-                            handleSelectArticleToAdd(art.id);
-                            setArticleSearchQuery(`${art.mainReference} - ${art.designation}`);
-                          }}
-                          className="p-2 hover:bg-amber-50 cursor-pointer border-b border-slate-100 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <span className="font-mono font-bold text-slate-900 block">
-                              {art.mainReference}
-                            </span>
-                            <span className="text-slate-600 truncate block text-[11px]">
-                              {art.designation}
+                      {filteredArticles.map((art) => {
+                        const artEqs = getInStockEquivalentsForArticle(art.id);
+                        return (
+                          <div
+                            key={art.id}
+                            onClick={() => {
+                              handleSelectArticleToAdd(art.id);
+                              setArticleSearchQuery(`${art.mainReference} - ${art.designation}`);
+                            }}
+                            className="p-2 hover:bg-amber-50 cursor-pointer border-b border-slate-100 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono font-bold text-slate-900">
+                                  {art.mainReference}
+                                </span>
+                                {artEqs.length > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-teal-700">
+                                    <Link2 className="w-2.5 h-2.5" />
+                                    Équiv. dispo ({artEqs.reduce((s, e) => s + e.totalStock, 0)})
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-slate-600 truncate block text-[11px]">
+                                {art.designation}
+                              </span>
+                            </div>
+                            <span className="font-mono text-slate-500 text-[11px] shrink-0">
+                              {formatAmount(art.purchasePrice)}
                             </span>
                           </div>
-                          <span className="font-mono text-slate-500 text-[11px] shrink-0">
-                            {formatAmount(art.purchasePrice)}
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1129,6 +1166,16 @@ export const CreatePurchaseOrderModal: React.FC<CreatePurchaseOrderModalProps> =
                   </button>
                 </div>
               </div>
+
+              {selectedArtEquivalents.length > 0 && (
+                <div className="px-2.5 py-1.5 bg-teal-50/80 border border-teal-200 rounded-lg">
+                  <InStockEquivalentBadge
+                    equivalents={selectedArtEquivalents}
+                    maxShown={3}
+                    includeWarehouse
+                  />
+                </div>
+              )}
 
               {/* Quick chips for known brands on selected reference */}
               {selectedArtKnownBrands.length > 0 && (

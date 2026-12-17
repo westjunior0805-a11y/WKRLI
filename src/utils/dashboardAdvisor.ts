@@ -1079,39 +1079,16 @@ export function buildBestPracticeRecommendations(
       }
     }
 
-    // Cross-reference overlap: mainReference of A appears in equivalentReferences of B
-    for (const art of activeArticles) {
-      for (const eq of art.equivalentReferences || []) {
-        const eqNorm = normalizeRefKey(eq);
-        if (!eqNorm) continue;
-        const matches = byNormMain.get(eqNorm);
-        if (!matches) continue;
-        for (const other of matches) {
-          if (other.id === art.id) continue;
-          const pairId = [art.id, other.id].sort().join('__');
-          if (seenDupIds.has(pairId)) continue;
-          seenDupIds.add(pairId);
-          dupItems.push({
-            id: `dup_eq_${pairId}`,
-            reference: `${art.mainReference} ↔ ${other.mainReference}`,
-            label: art.designation,
-            detail: `Référence ${other.mainReference} présente dans les équivalences de ${art.mainReference}`,
-            articleId: art.id,
-          });
-        }
-      }
-    }
-
     if (dupItems.length > 0) {
       recommendations.push({
         id: 'catalog_potential_duplicates',
         domain: 'CATALOG',
         priority: 'OPTIMIZATION',
-        title: `${dupItems.length} doublon${dupItems.length > 1 ? 's' : ''} ou chevauchement${dupItems.length > 1 ? 's' : ''} de référence détecté${dupItems.length > 1 ? 's' : ''}`,
-        summary: `Plusieurs fiches partagent la même référence normalisée ou se recoupent via leurs références équivalentes.`,
+        title: `${dupItems.length} doublon${dupItems.length > 1 ? 's' : ''} de référence détecté${dupItems.length > 1 ? 's' : ''}`,
+        summary: `Plusieurs fiches partagent la même référence principale normalisée.`,
         bestPracticeTip:
           'Fusionnez ou archivez les fiches en doublon afin de regrouper l’historique de vente et d’éviter les ruptures artificielles.',
-        impactMetric: `${dupItems.length} conflit${dupItems.length > 1 ? 's' : ''} catalogue`,
+        impactMetric: `${dupItems.length} doublon${dupItems.length > 1 ? 's' : ''} catalogue`,
         affectedCount: dupItems.length,
         affectedItems: dupItems.slice(0, 12),
         primaryAction: {

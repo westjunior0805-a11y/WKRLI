@@ -36,6 +36,7 @@ import {
   ExternalLink,
   Tractor,
   FileText,
+  Link2,
 } from 'lucide-react';
 import { ArticleDetailModal } from './ArticleDetailModal';
 import { ArticleFormModal } from './ArticleFormModal';
@@ -62,6 +63,7 @@ import {
   getBrandInvoiceNumber,
 } from '../../utils/articleHelpers';
 import { extractMissingPriceRows, hasMissingSalePrice } from '../../utils/pricingHelpers';
+import { countAsymmetricEquivalenceLinks } from '../../utils/equivalenceHelpers';
 
 interface ArticleCatalogViewProps {
   onOpenStockIn: (articleId?: string) => void;
@@ -85,6 +87,7 @@ export const ArticleCatalogView: React.FC<ArticleCatalogViewProps> = ({
     selectedWarehouseId,
     createArticle,
     updateArticle,
+    syncAllReciprocalEquivalences,
     deleteArticle,
     deleteMultipleArticles,
     currentUser,
@@ -111,6 +114,11 @@ export const ArticleCatalogView: React.FC<ArticleCatalogViewProps> = ({
     () => extractMissingPriceRows(articles, stocks, selectedWarehouseId).filter((r) => r.missingSale).length,
     [articles, stocks, selectedWarehouseId]
   );
+  const asymmetricEquivalences = useMemo(
+    () => countAsymmetricEquivalenceLinks(articles),
+    [articles]
+  );
+  const [isSyncingEquivalences, setIsSyncingEquivalences] = useState(false);
   const [sortBy, setSortBy] = useState<
     | 'ref'
     | 'designation'
@@ -550,24 +558,59 @@ export const ArticleCatalogView: React.FC<ArticleCatalogViewProps> = ({
     }
   };
 
-  const handleCreateOrUpdate = (
-    articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>
-  ) => {
-    if (editingArticle) {
-      const res = updateArticle(editingArticle.id, articleData);
-      if (res.success) {
+  const handleSyncAllEquivalences = async () => {
+    if (isSyncingEquivalences) return;
+    setIsSyncingEquivalences(true);
+    try {
+      const res = await syncAllReciprocalEquivalences();
+      if (!res.success) {
+        setActionFeedback({
+          type: 'error',
+          message: res.error || 'Erreur lors de la synchronisation des équivalences.',
+        });
+      } else if (res.updatedArticlesCount === 0) {
+        setActionFeedback({
+          type: 'info',
+          message: 'Toutes les équivalences du catalogue sont déjà synchronisées.',
+        });
+      } else {
         setActionFeedback({
           type: 'success',
-          message: `La fiche catalogue de la référence ${articleData.mainReference} a été mise à jour.`,
+          message: `${res.updatedArticlesCount} fiche${res.updatedArticlesCount > 1 ? 's' : ''} synchronisée${res.updatedArticlesCount > 1 ? 's' : ''} (${res.addedLinksCount} lien${res.addedLinksCount > 1 ? 's' : ''} réciproque${res.addedLinksCount > 1 ? 's' : ''}).`,
+        });
+      }
+    } finally {
+      setIsSyncingEquivalences(false);
+    }
+  };
+
+  const handleCreateOrUpdate = (
+    articleData: Omit<Article, 'id' | 'createdAt' | 'updatedAt'>,
+    options?: { syncReciprocalEquivalences?: boolean }
+  ) => {
+    if (editingArticle) {
+      const res = updateArticle(editingArticle.id, articleData, options);
+      if (res.success) {
+        const syncSuffix =
+          res.reciprocalUpdatedCount && res.reciprocalUpdatedCount > 0
+            ? ` · ${res.reciprocalUpdatedCount} fiche${res.reciprocalUpdatedCount > 1 ? 's' : ''} équivalente${res.reciprocalUpdatedCount > 1 ? 's' : ''} synchronisée${res.reciprocalUpdatedCount > 1 ? 's' : ''}`
+            : '';
+        setActionFeedback({
+          type: 'success',
+          message: `Fiche ${articleData.mainReference} mise à jour${syncSuffix}.`,
         });
       }
       return res;
     } else {
-      const res = createArticle(articleData);
+      const res = createArticle(articleData, options);
       if (res.success) {
+        const syncSuffix =
+          res.reciprocalUpdatedCount && res.reciprocalUpdatedCount > 0
+            ? ` · ${res.reciprocalUpdatedCount} fiche${res.reciprocalUpdatedCount > 1 ? 's' : ''} équivalente${res.reciprocalUpdatedCount > 1 ? 's' : ''} synchronisée${res.reciprocalUpdatedCount > 1 ? 's' : ''}`
+            : '';
         setActionFeedback({
           type: 'success',
-          message: `La référence ${articleData.mainReference} a été ajoutée au catalogue.`,
+          message: `Référence ${articleData.mainReference} ajoutée${syncSuffix}.`,
         });
       }
       return res;
@@ -736,6 +779,29 @@ export const ArticleCatalogView: React.FC<ArticleCatalogViewProps> = ({
                 title="Filtrer uniquement les pièces sans prix de vente dans le tableau"
               >
                 <span>{stockStatusFilter === 'NO_PRICE' ? 'Filtre : Sans prix ✕' : 'Filtrer sans prix'}</span>
+              </button>
+            )}
+
+            {currentUser.role !== 'MAGASINIER' && articles.length > 0 && (
+              <button
+                type="button"
+                onClick={handleSyncAllEquivalences}
+                disabled={isSyncingEquivalences}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                  asymmetricEquivalences.missingLinkCount > 0
+                    ? 'bg-teal-700 hover:bg-teal-800 text-white border-teal-800'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+                title="Compléter automatiquement les équivalences réciproques sur les fiches existantes du catalogue"
+              >
+                <Link2 className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isSyncingEquivalences
+                    ? 'Synchronisation...'
+                    : asymmetricEquivalences.missingLinkCount > 0
+                    ? `Sync équiv. (${asymmetricEquivalences.missingLinkCount})`
+                    : 'Sync équiv.'}
+                </span>
               </button>
             )}
           </div>

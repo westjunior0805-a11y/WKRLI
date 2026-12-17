@@ -5065,11 +5065,15 @@ export const NewSaleView: React.FC<NewSaleViewProps> = ({
           isOpen={true}
           articleToEdit={editingArticle}
           onClose={() => setEditingArticle(null)}
-          onSubmit={(data) => {
-            const res = updateArticle(editingArticle.id, data);
+          onSubmit={(data, options) => {
+            const res = updateArticle(editingArticle.id, data, options);
             if (res.success) {
               setEditingArticle(null);
-              setSuccessBanner(`Fiche "${data.mainReference}" mise à jour.`);
+              const syncSuffix =
+                res.reciprocalUpdatedCount && res.reciprocalUpdatedCount > 0
+                  ? ` · ${res.reciprocalUpdatedCount} équiv. synchronisée${res.reciprocalUpdatedCount > 1 ? 's' : ''}`
+                  : '';
+              setSuccessBanner(`Fiche "${data.mainReference}" mise à jour${syncSuffix}.`);
             }
             return res;
           }}

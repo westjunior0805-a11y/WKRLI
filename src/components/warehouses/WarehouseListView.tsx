@@ -3101,9 +3101,9 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
           setIsCreatingArticle(false);
           setEditingArticleFromStock(null);
         }}
-        onSubmit={(payload) => {
+        onSubmit={(payload, options) => {
           if (editingArticleFromStock) {
-            const res = updateArticle(editingArticleFromStock.id, payload);
+            const res = updateArticle(editingArticleFromStock.id, payload, options);
             if (!res.success) {
               return res;
             }
@@ -3112,7 +3112,7 @@ export const WarehouseListView: React.FC<WarehouseListViewProps> = ({
               message: `La fiche produit "${payload.mainReference}" a été mise à jour.`,
             });
           } else {
-            const res = createArticle(payload);
+            const res = createArticle(payload, options);
             if (!res.success) {
               return res;
             }

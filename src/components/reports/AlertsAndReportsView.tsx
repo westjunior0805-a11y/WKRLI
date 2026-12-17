@@ -26,6 +26,8 @@ import { TablePagination, SortableTh, usePagination } from '../common/TablePagin
 import { RowActionsMenu } from '../common/RowActionsMenu';
 import { OrderStatusBadge } from '../common/OrderStatusBadge';
 import { SearchField } from '../common/SearchField';
+import { InStockEquivalentBadge } from '../common/InStockEquivalentBadge';
+import { formatEquivalentCompactSummary } from '../../utils/equivalenceHelpers';
 
 interface AlertsAndReportsViewProps {
   onOpenStockIn: (articleId?: string) => void;
@@ -59,6 +61,7 @@ export const AlertsAndReportsView: React.FC<AlertsAndReportsViewProps> = ({
     getStockValueTotal,
     getSaleValueTotal,
     getActiveOrderForArticle,
+    getInStockEquivalentsForArticle,
   } = useStock();
 
   const [activeReportTab, setActiveReportTab] = useState<
@@ -73,6 +76,7 @@ export const AlertsAndReportsView: React.FC<AlertsAndReportsViewProps> = ({
     | 'RUPTURES_ONLY'
     | 'LOW_STOCK_ONLY'
     | 'UNORDERED_ALERTS'
+    | 'WITH_EQ_IN_STOCK'
     | 'ORDERED_ONLY'
     | 'ALL_CATALOG'
   >('ALERTS_ONLY');
@@ -160,12 +164,18 @@ export const AlertsAndReportsView: React.FC<AlertsAndReportsViewProps> = ({
           estimatedTotal: suggestedQty * art.purchasePrice,
           activeOrder,
           orderedQtyInActiveOrder,
+          inStockEquivalents: getInStockEquivalentsForArticle(art.id),
         };
       });
-  }, [articles, getTotalStockForArticle, getActiveOrderForArticle]);
+  }, [articles, getTotalStockForArticle, getActiveOrderForArticle, getInStockEquivalentsForArticle]);
 
   const replenishmentSuggestionsCount = useMemo(
     () => allPiecesData.filter((p) => p.status !== 'OK').length,
+    [allPiecesData]
+  );
+
+  const alertsWithEquivalentCount = useMemo(
+    () => allPiecesData.filter((p) => p.status !== 'OK' && p.inStockEquivalents.length > 0).length,
     [allPiecesData]
   );
 
@@ -176,6 +186,12 @@ export const AlertsAndReportsView: React.FC<AlertsAndReportsViewProps> = ({
       if (pieceFilterMode === 'RUPTURES_ONLY' && item.status !== 'RUPTURE') return false;
       if (pieceFilterMode === 'LOW_STOCK_ONLY' && item.status !== 'SOUS_SEUIL') return false;
       if (pieceFilterMode === 'ORDERED_ONLY' && !item.activeOrder) return false;
+      if (
+        pieceFilterMode === 'WITH_EQ_IN_STOCK' &&
+        (item.status === 'OK' || item.inStockEquivalents.length === 0)
+      ) {
+        return false;
+      }
       if (
         pieceFilterMode === 'UNORDERED_ALERTS' &&
         (item.status === 'OK' || Boolean(item.activeOrder))
@@ -420,6 +436,7 @@ export const AlertsAndReportsView: React.FC<AlertsAndReportsViewProps> = ({
       'Qté Conseillée',
       'Fournisseur',
       'Prix Achat Unit. (AED)',
+      'Équivalences en stock',
       'Statut Commande',
     ];
 
@@ -434,6 +451,7 @@ export const AlertsAndReportsView: React.FC<AlertsAndReportsViewProps> = ({
       s.suggestedQty,
       s.preferredSupplier,
       s.purchasePrice,
+      formatEquivalentCompactSummary(s.inStockEquivalents, { maxShown: 3 }),
       s.activeOrder ? `Commandé (${s.activeOrder.orderNumber})` : 'Non commandé',
     ]);
 
@@ -579,21 +597,31 @@ export const AlertsAndReportsView: React.FC<AlertsAndReportsViewProps> = ({
               {(
                 [
                   {
-                    id: 'ALERTS_ONLY',
+                    id: 'ALERTS_ONLY' as const,
                     label: `Ruptures & Sous seuil (${replenishmentSuggestionsCount})`,
                   },
-                  { id: 'UNORDERED_ALERTS', label: 'Alertes non commandées' },
-                  { id: 'ORDERED_ONLY', label: 'Pièces déjà commandées' },
-                  { id: 'ALL_CATALOG', label: `Tout le catalogue (${allPiecesData.length})` },
-                ] as const
+                  { id: 'UNORDERED_ALERTS' as const, label: 'Alertes non commandées' },
+                  ...(alertsWithEquivalentCount > 0
+                    ? [
+                        {
+                          id: 'WITH_EQ_IN_STOCK' as const,
+                          label: `Équiv. en stock (${alertsWithEquivalentCount})`,
+                        },
+                      ]
+                    : []),
+                  { id: 'ORDERED_ONLY' as const, label: 'Pièces déjà commandées' },
+                  { id: 'ALL_CATALOG' as const, label: `Tout le catalogue (${allPiecesData.length})` },
+                ]
               ).map((f) => (
                 <button
                   key={f.id}
                   type="button"
                   onClick={() => setPieceFilterMode(f.id)}
-                  className={`px-2.5 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     pieceFilterMode === f.id
                       ? 'bg-slate-900 text-white'
+                      : f.id === 'WITH_EQ_IN_STOCK'
+                      ? 'bg-teal-50 text-teal-800 border border-teal-200 hover:bg-teal-100'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
@@ -814,6 +842,13 @@ export const AlertsAndReportsView: React.FC<AlertsAndReportsViewProps> = ({
                               {s.article.designation}
                             </div>
                             <div className="text-[10px] text-slate-400 truncate">{s.article.category}</div>
+                            {s.status !== 'OK' && s.inStockEquivalents.length > 0 && (
+                              <InStockEquivalentBadge
+                                equivalents={s.inStockEquivalents}
+                                maxShown={2}
+                                className="mt-0.5"
+                              />
+                            )}
                           </td>
                           <td className="hidden md:table-cell py-2.5 px-2 font-semibold text-slate-700 truncate">
                             {s.primaryBrand || '—'}
