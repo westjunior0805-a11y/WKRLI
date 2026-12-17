@@ -59,6 +59,10 @@ import {
   getEffectiveSaleCreditInfo,
 } from '../utils/customerAccount';
 import {
+  IncomingStockFulfillment,
+  reconcileReplenishmentQueueForIncomingStock,
+} from '../utils/replenishmentReconciler';
+import {
   INITIAL_ARTICLES,
   INITIAL_WAREHOUSES,
   INITIAL_WAREHOUSE_STOCKS,
@@ -7434,6 +7438,38 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true, returnRecord };
   };
 
+  const autoReconcileReplenishmentQueue = useCallback(
+    (fulfillments: IncomingStockFulfillment[]) => {
+      if (!fulfillments || fulfillments.length === 0) return;
+      if (replenishmentQueueRef.current.length === 0) return;
+
+      const reconciled = reconcileReplenishmentQueueForIncomingStock(
+        replenishmentQueueRef.current,
+        fulfillments
+      );
+      if (!reconciled.changed) return;
+
+      replenishmentQueueRef.current = reconciled.nextQueue;
+      setReplenishmentQueue(reconciled.nextQueue);
+      safeSetLocalStorage('replenishment_queue', reconciled.nextQueue);
+
+      if (reconciled.deletedIds.length === 1) {
+        deleteReplenishmentQueueItemFromFirebase(reconciled.deletedIds[0]).catch(console.warn);
+      } else if (reconciled.deletedIds.length > 1) {
+        deleteMultipleReplenishmentQueueItemsFromFirebase(reconciled.deletedIds).catch(
+          console.warn
+        );
+      }
+
+      if (reconciled.updatedItems.length === 1) {
+        saveReplenishmentQueueItemToFirebase(reconciled.updatedItems[0]).catch(console.warn);
+      } else if (reconciled.updatedItems.length > 1) {
+        saveMultipleReplenishmentQueueItemsToFirebase(reconciled.updatedItems).catch(console.warn);
+      }
+    },
+    []
+  );
+
   // Operation: ENTRÉE DE STOCK
   const recordStockIn = (params: {
     articleId: string;
@@ -7659,6 +7695,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       movements: [newMovement],
       warehouses,
     }).catch(console.warn);
+
+    autoReconcileReplenishmentQueue([
+      {
+        articleId: params.articleId,
+        targetWarehouseId: params.warehouseId,
+        quantity: params.quantity,
+      },
+    ]);
 
     return { success: true };
   };
@@ -8192,6 +8236,15 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       warehouses,
     }).catch(console.warn);
 
+    autoReconcileReplenishmentQueue([
+      {
+        articleId: params.articleId,
+        sourceWarehouseId: params.sourceWarehouseId,
+        targetWarehouseId: params.targetWarehouseId,
+        quantity: params.quantity,
+      },
+    ]);
+
     return { success: true };
   };
 
@@ -8583,6 +8636,17 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       warehouses,
     }).catch(console.warn);
 
+    autoReconcileReplenishmentQueue(
+      createdMovements
+        .filter((m) => Boolean(m.targetWarehouseId))
+        .map((m) => ({
+          articleId: m.articleId,
+          sourceWarehouseId: m.sourceWarehouseId,
+          targetWarehouseId: m.targetWarehouseId!,
+          quantity: m.quantity,
+        }))
+    );
+
     return {
       success: true,
       transferredCount: createdMovements.length,
@@ -8767,16 +8831,20 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const removeFromReplenishmentQueue = useCallback((itemIds: string[]) => {
     if (!itemIds || itemIds.length === 0) return;
-    const idSet = new Set(itemIds);
+    const existingIds = new Set(replenishmentQueueRef.current.map((it) => it.id));
+    const actualIdsToRemove = itemIds.filter((id) => existingIds.has(id));
+    if (actualIdsToRemove.length === 0) return;
+
+    const idSet = new Set(actualIdsToRemove);
     const nextQueue = replenishmentQueueRef.current.filter((it) => !idSet.has(it.id));
     replenishmentQueueRef.current = nextQueue;
     setReplenishmentQueue(nextQueue);
     safeSetLocalStorage('replenishment_queue', nextQueue);
 
-    if (itemIds.length === 1) {
-      deleteReplenishmentQueueItemFromFirebase(itemIds[0]).catch(console.warn);
+    if (actualIdsToRemove.length === 1) {
+      deleteReplenishmentQueueItemFromFirebase(actualIdsToRemove[0]).catch(console.warn);
     } else {
-      deleteMultipleReplenishmentQueueItemsFromFirebase(itemIds).catch(console.warn);
+      deleteMultipleReplenishmentQueueItemsFromFirebase(actualIdsToRemove).catch(console.warn);
     }
   }, []);
 
@@ -14173,6 +14241,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       supplierOrder: updatedOrder,
       warehouses,
     }).catch(console.warn);
+
+    autoReconcileReplenishmentQueue(
+      newMovements.map((m) => ({
+        articleId: m.articleId,
+        targetWarehouseId: wh.id,
+        quantity: m.quantity,
+      }))
+    );
 
     return { success: true };
   };
