@@ -806,9 +806,6 @@ export const BoutiqueReplenishmentView: React.FC<BoutiqueReplenishmentViewProps>
                 Réapprovisionnement Boutique
               </h1>
             </div>
-            <p className="text-xs text-[#595959] mt-1">
-              Détecte les pièces sous votre norme minimum en boutique, prépare une liste de pièces à transférer partagée en temps réel et permet la validation dépôt par dépôt.
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -978,10 +975,6 @@ export const BoutiqueReplenishmentView: React.FC<BoutiqueReplenishmentViewProps>
             <span className="font-bold text-[#111111] whitespace-nowrap">
               Liste de pièces à transférer (0)
             </span>
-            <span className="text-[#595959] hidden sm:inline">·</span>
-            <span className="text-[#595959]">
-              Cliquez sur « + À transférer » dans le tableau ci-dessous pour préparer vos transferts vers {boutiqueWarehouse.name}.
-            </span>
           </div>
         </div>
       ) : (
@@ -1022,8 +1015,6 @@ export const BoutiqueReplenishmentView: React.FC<BoutiqueReplenishmentViewProps>
                     {queueByDepot.length} dépôt{queueByDepot.length > 1 ? 's' : ''} source
                     {queueByDepot.length > 1 ? 's' : ''} ➔ {boutiqueWarehouse.code} — {boutiqueWarehouse.name}
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span>Partagée en temps réel</span>
                 </div>
               </div>
             </div>

@@ -60,6 +60,7 @@ import {
 } from '../utils/customerAccount';
 import {
   IncomingStockFulfillment,
+  pruneSatisfiedReplenishmentQueue,
   reconcileReplenishmentQueueForIncomingStock,
 } from '../utils/replenishmentReconciler';
 import {
@@ -7438,15 +7439,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true, returnRecord };
   };
 
-  const autoReconcileReplenishmentQueue = useCallback(
-    (fulfillments: IncomingStockFulfillment[]) => {
-      if (!fulfillments || fulfillments.length === 0) return;
-      if (replenishmentQueueRef.current.length === 0) return;
+  const lastPrunedQueueSigRef = useRef<string>('');
 
-      const reconciled = reconcileReplenishmentQueueForIncomingStock(
-        replenishmentQueueRef.current,
-        fulfillments
-      );
+  const applyReplenishmentReconcileResult = useCallback(
+    (reconciled: ReturnType<typeof reconcileReplenishmentQueueForIncomingStock>) => {
       if (!reconciled.changed) return;
 
       replenishmentQueueRef.current = reconciled.nextQueue;
@@ -7469,6 +7465,37 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     },
     []
   );
+
+  const autoReconcileReplenishmentQueue = useCallback(
+    (fulfillments: IncomingStockFulfillment[]) => {
+      if (!fulfillments || fulfillments.length === 0) return;
+      if (replenishmentQueueRef.current.length === 0) return;
+
+      const reconciled = reconcileReplenishmentQueueForIncomingStock(
+        replenishmentQueueRef.current,
+        fulfillments
+      );
+      applyReplenishmentReconcileResult(reconciled);
+    },
+    [applyReplenishmentReconcileResult]
+  );
+
+  // Automatically prune queued transfer entries whenever target warehouse stock reaches or exceeds its threshold
+  useEffect(() => {
+    if (replenishmentQueue.length === 0 || articles.length === 0 || stocks.length === 0) return;
+    const pruned = pruneSatisfiedReplenishmentQueue(
+      replenishmentQueue,
+      articles,
+      stocks,
+      getBoutiqueMinThreshold
+    );
+    if (!pruned.changed) return;
+
+    const sig = [...pruned.deletedIds].sort().join('|');
+    if (sig && sig === lastPrunedQueueSigRef.current) return;
+    lastPrunedQueueSigRef.current = sig;
+    applyReplenishmentReconcileResult(pruned);
+  }, [replenishmentQueue, articles, stocks, getBoutiqueMinThreshold, applyReplenishmentReconcileResult]);
 
   // Operation: ENTRÉE DE STOCK
   const recordStockIn = (params: {
@@ -7701,6 +7728,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         articleId: params.articleId,
         targetWarehouseId: params.warehouseId,
         quantity: params.quantity,
+        newTargetStock: stockAfterIn ? stockAfterIn.quantity : undefined,
+        targetMinThreshold: getBoutiqueMinThreshold(article, params.warehouseId),
       },
     ]);
 
@@ -8236,12 +8265,17 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       warehouses,
     }).catch(console.warn);
 
+    const targetAfterTransfer = nextTransferStocks.find(
+      (s) => s.articleId === params.articleId && s.warehouseId === params.targetWarehouseId
+    );
     autoReconcileReplenishmentQueue([
       {
         articleId: params.articleId,
         sourceWarehouseId: params.sourceWarehouseId,
         targetWarehouseId: params.targetWarehouseId,
         quantity: params.quantity,
+        newTargetStock: targetAfterTransfer ? targetAfterTransfer.quantity : undefined,
+        targetMinThreshold: getBoutiqueMinThreshold(article, params.targetWarehouseId),
       },
     ]);
 
@@ -8639,12 +8673,22 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     autoReconcileReplenishmentQueue(
       createdMovements
         .filter((m) => Boolean(m.targetWarehouseId))
-        .map((m) => ({
-          articleId: m.articleId,
-          sourceWarehouseId: m.sourceWarehouseId,
-          targetWarehouseId: m.targetWarehouseId!,
-          quantity: m.quantity,
-        }))
+        .map((m) => {
+          const artObj = articles.find((a) => a.id === m.articleId);
+          const tgtRec = workingStocks.find(
+            (s) => s.articleId === m.articleId && s.warehouseId === m.targetWarehouseId
+          );
+          return {
+            articleId: m.articleId,
+            sourceWarehouseId: m.sourceWarehouseId,
+            targetWarehouseId: m.targetWarehouseId!,
+            quantity: m.quantity,
+            newTargetStock: tgtRec ? tgtRec.quantity : undefined,
+            targetMinThreshold: artObj
+              ? getBoutiqueMinThreshold(artObj, m.targetWarehouseId)
+              : undefined,
+          };
+        })
     );
 
     return {
@@ -10375,6 +10419,16 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     safeSetLocalStorage('articles', nextArticles);
     saveArticleToFirebase(updatedArticle).catch(console.warn);
 
+    autoReconcileReplenishmentQueue([
+      {
+        articleId: existing.id,
+        targetWarehouseId: targetWh.id,
+        quantity: 0,
+        newTargetStock: cleanQty,
+        targetMinThreshold: getBoutiqueMinThreshold(updatedArticle, targetWh.id),
+      },
+    ]);
+
     return {
       success: true,
       message: `Mise à jour enregistrée pour ${existing.mainReference} (${targetBrand}) : Qté ${cleanQty}, Empl. "${cleanLocation}", Achat ${cleanPurchasePrice.toLocaleString('fr-FR')} F, Vente ${cleanSalePrice.toLocaleString('fr-FR')} F.`,
@@ -11029,6 +11083,16 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       article: updatedArticle,
       warehouses: effectiveWarehouses,
     }).catch(console.warn);
+
+    autoReconcileReplenishmentQueue(
+      affectedStocks.map((st) => ({
+        articleId: existing.id,
+        targetWarehouseId: st.warehouseId,
+        quantity: 0,
+        newTargetStock: st.quantity,
+        targetMinThreshold: getBoutiqueMinThreshold(updatedArticle, st.warehouseId),
+      }))
+    );
 
     const totalPieceQty = affectedStocks.reduce(
       (sum, st) => sum + Math.max(0, Number(st.quantity) || 0),
@@ -13337,6 +13401,19 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       warehouses,
     }).catch(console.warn);
 
+    autoReconcileReplenishmentQueue(
+      touchedInventoryStocks.map((st) => {
+        const artObj = articles.find((a) => a.id === st.articleId);
+        return {
+          articleId: st.articleId,
+          targetWarehouseId: st.warehouseId,
+          quantity: 0,
+          newTargetStock: st.quantity,
+          targetMinThreshold: artObj ? getBoutiqueMinThreshold(artObj, st.warehouseId) : undefined,
+        };
+      })
+    );
+
     return { success: true };
   };
 
@@ -14243,11 +14320,19 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }).catch(console.warn);
 
     autoReconcileReplenishmentQueue(
-      newMovements.map((m) => ({
-        articleId: m.articleId,
-        targetWarehouseId: wh.id,
-        quantity: m.quantity,
-      }))
+      newMovements.map((m) => {
+        const artObj = articles.find((a) => a.id === m.articleId);
+        const tgtRec = updatedStocks.find(
+          (s) => s.articleId === m.articleId && s.warehouseId === wh.id
+        );
+        return {
+          articleId: m.articleId,
+          targetWarehouseId: wh.id,
+          quantity: m.quantity,
+          newTargetStock: tgtRec ? tgtRec.quantity : undefined,
+          targetMinThreshold: artObj ? getBoutiqueMinThreshold(artObj, wh.id) : undefined,
+        };
+      })
     );
 
     return { success: true };

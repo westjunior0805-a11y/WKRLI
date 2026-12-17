@@ -274,7 +274,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     onNotify?.(
       'info',
       'Recommandation reportée',
-      `« ${rec.title} » est masquée pour ${durationHours === 24 ? '24 heures' : '7 jours'} (réapparaîtra si la situation s’aggrave).`
+      `${durationHours === 24 ? '24 heures' : '7 jours'}`
     );
   };
 
@@ -282,7 +282,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const next = unsnoozePractice(snoozeMap, recId);
     setSnoozeMap(next);
     saveSnoozedPractices(currentUser?.id, next);
-    onNotify?.('info', 'Recommandation rétablie', 'Elle est de nouveau visible dans votre liste active.');
   };
 
   const handleExecuteRecommendation = (rec: BestPracticeRecommendation) => {
@@ -976,13 +975,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <CheckCircle2 className="w-7 h-7 text-emerald-700 dark:text-emerald-400 mx-auto mb-2.5" />
               <p className="text-sm font-semibold text-[#111111] dark:text-[#F4F4F4]">
                 {activeTab === 'ALL'
-                  ? 'Toutes les bonnes pratiques sont au vert sur ce périmètre.'
-                  : `Aucune recommandation active dans « ${
+                  ? 'Toutes les bonnes pratiques sont au vert.'
+                  : `Aucune recommandation dans « ${
                       activeTab === 'SNOOZED' ? 'Reportées' : DOMAIN_LABELS[activeTab]
                     } ».`}
-              </p>
-              <p className="text-xs text-[#595959] dark:text-[#A3A3A3] mt-1">
-                Stock, qualité catalogue, caisse, créances et commandes sont contrôlés en temps réel.
               </p>
               {activeTab === 'ALL' && snoozedRecommendations.length > 0 && (
                 <button
@@ -1051,13 +1047,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <h3 className="text-sm sm:text-[15px] font-semibold text-[#111111] dark:text-[#F4F4F4] leading-snug">
                           {rec.title}
                         </h3>
-
-                        <p className="text-xs text-[#595959] dark:text-[#A3A3A3] leading-relaxed">
-                          {rec.summary}{' '}
-                          <span className="text-[#111111] dark:text-[#E5E5E5]">
-                            {rec.bestPracticeTip}
-                          </span>
-                        </p>
                       </div>
 
                       {/* Right: 1-Click Primary Action + Detail Toggle + Reporter */}
@@ -1276,9 +1265,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Répartition du stock par magasin
             </h3>
           </div>
-          <span className="text-xs text-[#595959] dark:text-[#A3A3A3]">
-            Cliquez sur un magasin pour filtrer le tableau de bord
-          </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
@@ -1702,9 +1688,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          <div className="mt-4 pt-4 border-t border-[#E0E0E0] dark:border-[#2E2E2E] flex flex-wrap items-center justify-between gap-2 text-xs text-[#595959] dark:text-[#A3A3A3]">
-            <span>Traçabilité atomique des flux physiques</span>
-            {currentPermissions.canManageStockMovements && (
+          {currentPermissions.canManageStockMovements && (
+            <div className="mt-4 pt-4 border-t border-[#E0E0E0] dark:border-[#2E2E2E] flex items-center justify-end text-xs">
               <button
                 type="button"
                 onClick={() => onOpenTransfer()}
@@ -1712,8 +1697,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               >
                 Effectuer un transfert
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
     </div>
