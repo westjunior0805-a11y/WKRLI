@@ -728,11 +728,20 @@ function AppContent() {
                   onNavigateToImport={() => setActiveView('import_catalog')}
                   onNavigateToMovements={() => setActiveView('movements')}
                   onNavigateToReports={() => setActiveView('reports')}
+                  onNavigateToCash={() => setActiveView('cash_register')}
+                  onNavigateToNewSale={() => setActiveView('new_sale')}
+                  onNavigateToSalesHistory={() => setActiveView('sales_history')}
+                  onNavigateToCustomers={() => setActiveView('customers')}
+                  onNavigateToQuotes={() => setActiveView('quotes')}
+                  onNavigateToInventory={() => setActiveView('inventory')}
+                  onNavigateToReplenishment={() => setActiveView('boutique_replenishment')}
+                  onNavigateToPurchaseOrders={() => setActiveView('purchase_orders')}
                   onOpenStockIn={(artId) => handleOpenStockIn(artId)}
                   onOpenStockOut={(artId) => handleOpenStockOut(artId)}
-                  onOpenTransfer={(artId) => handleOpenTransfer(artId)}
+                  onOpenTransfer={(artId, prefill) => handleOpenTransfer(artId, prefill)}
                   onOpenPurchaseOrder={(artId, brand) => handleOpenPurchaseOrder(artId, brand)}
                   onNavigateToPurchaseOrder={(orderId) => handleNavigateToPurchaseOrder(orderId)}
+                  onNotify={addToast}
                 />
               )}
 
